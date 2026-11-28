@@ -87,8 +87,12 @@ and keep the one the board drops into without rattling. `pebble-front-prg-key.st
 
 Rebuild one with `openscad -D 'PART="front"' -D 'STYLE="pebble"' -D 'PRG_KEY=true' -D 'VARIANT="2"' -o front.stl satoshipet_case.scad`.
 
-The rails the board rests on are 1.2 mm wide (under the outer pin pads), so they stay clear of the
-OLED's ribbon cable, which wraps around the glass's long edge down to the board.
+The OLED's ribbon cable (~12 mm wide, centred on the display) wraps around the glass's long edge
+down to the board on the long side **away from the keyring corner**. On that side the rail is 1.2 mm
+wide and left out entirely from 12 to 30 mm in from the board's keyring end, so nothing presses on the
+ribbon (orange in the picture). The rail on the keyring-corner side is 2 mm.
+
+![ribbon gap](previews/ribbon-gap.png)
 
 Earlier wiring (buzzer on GPIO 48 + GND, wired button on GPIO 2) still works with the same firmware.
 

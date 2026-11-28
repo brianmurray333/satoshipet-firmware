@@ -60,9 +60,13 @@ pcb_t     = 1.6;
 oled_stack= 5.2;   // gap from the front wall to the PCB: the OLED glass and
                    // the USB-C socket sit on this side. Measured glass on a
                    // V3: 5 mm tall x 33 x 19 mm, plus 0.2 mm clearance.
-rail_w    = 1.2;   // PCB rests on these along its long edges (under the outer pin pads;
-                   // narrow so they stay clear of the OLED ribbon, which wraps around
-                   // the glass's long edge down to the board)
+rail_w    = 2.0;   // PCB rests on these along its long edges (keyring-corner side)
+rail_w_hi = 1.2;   // ...on the other long side: narrower, clear of the OLED ribbon
+// OLED ribbon cable: on the long side away from the keyring corner (high x),
+// centred on the display, ~12 mm wide; it wraps around the glass's long edge
+// down to the board, in the ~2.4 mm between the glass and that board edge.
+// The rail on that side is left out over this span (from the PCB's middle flat).
+ribbon_y0 = 12;  ribbon_y1 = 30;
 // Board retention. Assembly: USB-C end first (the socket slides into its
 // opening, which holds that end down), then lower the keyring end into a
 // pocket: one continuous wall, fused to the floor and the buzzer ring, that
@@ -297,12 +301,21 @@ module front_half() {
       }
       // board rails + side guides
       for (s = [0, 1]) {
-        xr = s == 0 ? board_x0 : board_x0 + board_w - rail_w;
-        translate([xr, board_y0, floor_f - eps]) cube([rail_w, board_l, oled_stack + eps]);
+        rw = s == 0 ? rail_w : rail_w_hi;
+        xr = s == 0 ? board_x0 : board_x0 + board_w - rw;
+        difference() {
+          translate([xr, board_y0, floor_f - eps]) cube([rw, board_l, oled_stack + eps]);
+          // no rail beside the OLED ribbon
+          if (s == 1) translate([xr - 1, board_y0 + ribbon_y0, floor_f - 1]) cube([rw + 2, ribbon_y1 - ribbon_y0, oled_stack + 2]);
+        }
         // side guide fused to the rail and the outer wall (one solid ledge)
         xg = s == 0 ? wall - eps : board_x0 + board_w - 0.5;
         gw = s == 0 ? board_x0 + 0.5 - wall + eps : W - wall - xg + eps;
-        translate([xg, board_y0, floor_f - eps]) cube([gw, board_l, min(oled_stack + pcb_t, split - lip_h - 0.3 - floor_f) + eps]);
+        difference() {
+          translate([xg, board_y0, floor_f - eps]) cube([gw, board_l, min(oled_stack + pcb_t, split - lip_h - 0.3 - floor_f) + eps]);
+          // beside the ribbon, keep the ledge out from under the board
+          if (s == 1) translate([xg - 1, board_y0 + ribbon_y0, floor_f]) cube([board_x0 + board_w - xg + 1, ribbon_y1 - ribbon_y0, oled_stack + 2]);
+        }
       }
       board_retention();
       // keyring tube
