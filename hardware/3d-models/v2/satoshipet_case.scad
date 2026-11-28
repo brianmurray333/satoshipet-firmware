@@ -59,27 +59,31 @@ oled_stack= 5.2;   // gap from the front wall to the PCB: the OLED glass and
                    // V3: 5 mm tall x 33 x 19 mm, plus 0.2 mm clearance.
 rail_w    = 2.0;   // PCB rests on these along its long edges
 // Board retention. Assembly: USB-C end first (the socket slides into its
-// opening, which holds that end down), then lower the keyring end until it
-// clicks under a snap beam that spans the case from side wall to side wall,
-// just past the board's end. The beam is clear of the floor, so it bends
-// sideways along its layer lines (the strong direction for a print) instead
-// of across them; it reaches over the board only along the middle flat.
-// Rigid stops in front of the corner flats hold the board lengthwise (a cable
-// being plugged in pushes it toward the keyring). The back half's lip is
-// notched where the beam meets the side walls. Keep everything at the keyring
-// end clear of the OLED's glass/frame, which sits under the PCB and sticks
-// out past the cut corners (see oled_* below).
-kw_play   = 0.15;  // gap from snap beam / stops to the PCB edge
-beam_t    = 1.0;   // beam thickness along the case (bending ~12*t*d/L^2 = ~0.6%)
-beam_z0   = 5.0;   // beam underside (clear of the floor, printed as a bridge)
-beam_top  = 9.4;   // beam top (just under the back half's lip bridge at 9.5)
-snap_inset= 0.6;   // lip ends this far in from each end of the 10 mm middle flat
-snap_lip  = 0.4;   // lip reach over the PCB (= how far the beam bends)
-snap_zgap = 0.1;   // vertical play under the lip
-notch_clr = 0.3;   // back half lip notch: clearance around the beam
-stop_len  = 1.5;   // corner stops: depth along the case
-stop_in   = 0.3;   // corner stops start this far in from the PCB's long edge
-stop_glass= 0.4;   // corner stops end this far short of the OLED glass
+// opening, which holds that end down), then lower the keyring end into a
+// pocket: one continuous wall, fused to the floor and the buzzer ring, that
+// wraps the keyring end of the board *and* the OLED glass under it (the
+// glass sticks out past the board's cut corners, so where it does the wall
+// steps around the glass; a wall over the glass would trap it on the way
+// down). It touches the board at the middle flat, the start of the angled
+// edges and the outer corner flats. Above the board it rises only along the
+// middle section (the two screw heads sit near the corners). VARIANT picks
+// how the pocket grips the board.
+VARIANT = "A";
+//            gap     wall above   crush ribs   lip     mid wall
+//            to PCB  PCB top      protrusion   reach   thickness
+V = VARIANT == "B" ? [0.15, 1.0, 0.25, 0,    1.6] :   // ribs bite the middle flat
+    VARIANT == "C" ? [0.15, 1.0, 0,    0.25, 1.0] :   // small lip, thinner mid wall
+    VARIANT == "D" ? [0.30, 2.0, 0.40, 0,    1.6] :   // roomy (if measurements are off), tall, ribs
+    VARIANT == "E" ? [0.05, 1.0, 0,    0,    1.6] :   // tight friction fit
+                     [0.15, 1.0, 0,    0,    1.6];    // A: snug
+kw_play   = V[0];  // gap from the pocket wall to the PCB edge
+kw_above  = V[1];  // wall height above the PCB's top face (middle section)
+rib_h     = V[2];  // crush ribs: protrusion from the middle-flat wall face
+lip_reach = V[3];  // lip reach over the PCB at the middle flat
+mid_t     = V[4];  // wall thickness at the middle flat
+kw_t      = 1.6;   // wall thickness elsewhere
+kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the PCB's low-x edge
+glass_clr = 0.25;  // extra gap around the OLED glass (on top of kw_play)
 // OLED glass + clear frame, under the PCB (measured from a photo with a ruler):
 // starts 2.4 mm in from the PCB's middle flat, spans 3.0-23.1 mm across from
 // the PCB's low-x long edge.
@@ -102,7 +106,7 @@ win_chamfer = true;            // 45 deg bevel out to the front face
 
 /* ---------- other parts ---------- */
 key_c   = [6, 6.6];  key_d = 5.5; key_od = 9;    // keyring tube through both halves
-buz_c   = [16.3, 8.6]; buz_d = 12.4; buz_h = 4.8;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
+buz_c   = [16.3, 9.6]; buz_d = 12.4; buz_h = 4.8;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
 buz_grip = 11.9;     // three crush ribs inside the ring: a 12 mm buzzer presses in snug
 btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 tactile
 btn_body_h = 3.5;    // switch body height (6x6 switches: 3.5 mm whatever the plunger length)
@@ -216,32 +220,54 @@ module key_nub() {
   translate([prg_c[0], prg_c[1], floor_f - eps]) cylinder(d = key_nub_d, h = nub_end - floor_f + eps, $fn = 24);
 }
 
-/* ---------- keyring end: snap beam + corner stops ---------- */
-function kw_dx() = (board_w - pcb_mid_w) / 2 - pcb_corner_w;   // 3.75 across each angled edge
-function beam_y1() = board_y0 - kw_play;              // beam face toward the board
-function beam_y0() = beam_y1() - beam_t;
-module board_retention() {
-  z_lip = pcb_z0 + pcb_t + snap_zgap;                 // lip underside
-  // snap beam: side wall to side wall, clear of the floor
-  translate([wall - eps, beam_y0(), beam_z0]) cube([W - 2*wall + 2*eps, beam_t, beam_top - beam_z0]);
-  // lip over the middle flat, ramped on top so the board pushes the beam back
-  xm0 = board_x0 + pcb_corner_w + kw_dx() + snap_inset;
-  wlen = pcb_mid_w - 2 * snap_inset;
-  translate([xm0, 0, 0]) hull() {
-    translate([0, beam_y0(), z_lip]) cube([wlen, beam_t + kw_play + snap_lip, 0.3]);
-    translate([0, beam_y0(), beam_top - eps]) cube([wlen, beam_t, eps]);
-  }
-  // rigid corner stops in front of the corner flats, clear of the OLED glass
-  ys = board_y0 + pcb_corner_back - kw_play;          // stop face
-  zs = pcb_z0 + pcb_t;                                // stop top = PCB top
-  translate([board_x0 + stop_in, ys - stop_len, floor_f - eps])
-    cube([oled_x0 - stop_glass - stop_in, stop_len, zs - floor_f + eps]);
-  translate([board_x0 + oled_x1 + stop_glass, ys - stop_len, floor_f - eps])
-    cube([board_w - stop_in - oled_x1 - stop_glass, stop_len, zs - floor_f + eps]);
+/* ---------- keyring end pocket ---------- */
+// what the pocket must clear: the PCB's keyring end (corner flats, angled
+// edges, middle flat) plus the OLED glass under it, extended well into the
+// board so offsets only act on the end
+module kw_end_2d() {
+  c = pcb_corner_w; m = pcb_mid_w; b = pcb_corner_back;
+  translate([board_x0, board_y0]) polygon([[0, b], [c, b], [board_w/2 - m/2, 0], [board_w/2 + m/2, 0],
+                                           [board_w - c, b], [board_w, b], [board_w, 30], [0, 30]]);
+  translate([board_x0 + oled_x0 - glass_clr, board_y0 + oled_y0 - glass_clr])
+    square([oled_x1 - oled_x0 + 2*glass_clr, 30]);
 }
-// cut from the back half's lip where the beam meets the side walls
-module beam_notch() {
-  translate([-1, beam_y0() - notch_clr, beam_z0 - 1]) cube([W + 2, beam_t + 2*notch_clr, beam_top - beam_z0 + 1 + notch_clr]);
+// band from a to b outside that outline, kept in front of the corner flats'
+// line and within the PCB's width
+module kw_band_2d(a, b) {
+  intersection() {
+    difference() { offset(delta = b) kw_end_2d(); offset(delta = a) kw_end_2d(); }
+    translate([board_x0, board_y0 - 10]) square([board_w, 10 + pcb_corner_back]);
+  }
+}
+module kw_mid_2d() {  // the middle-flat stretch
+  translate([board_x0 + board_w/2 - pcb_mid_w/2, board_y0 - 5]) square([pcb_mid_w, 5]);
+}
+module board_retention() {
+  z_pcb = pcb_z0 + pcb_t;          // PCB top face
+  z_top = z_pcb + kw_above;
+  module band() {
+    difference() { kw_band_2d(kw_play, kw_play + kw_t); kw_mid_2d(); }
+    intersection() { kw_band_2d(kw_play, kw_play + mid_t); kw_mid_2d(); }
+  }
+  // floor to the PCB's top face: continuous, fused to the floor
+  translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
+  // above the PCB: the middle section only (clear of the screw heads)
+  translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
+    intersection() { band(); translate([board_x0 + kw_top_x[0], board_y0 - 10]) square([kw_top_x[1] - kw_top_x[0], 10 + pcb_corner_back]); }
+  // fill between the pocket wall and the buzzer ring so they are one piece
+  translate([board_x0 + board_w/2 - pcb_mid_w/2, board_y0 - kw_play - mid_t - 1.5, floor_f - eps])
+    cube([pcb_mid_w, 1.5 + eps, buz_h + eps]);
+  // crush ribs on the middle-flat wall face (variants B, D)
+  if (rib_h > 0)
+    for (f = [0.15, 0.5, 0.85])
+      translate([board_x0 + board_w/2 - pcb_mid_w/2 + f * pcb_mid_w, board_y0 - kw_play - 0.4 + rib_h, floor_f])
+        cylinder(r = 0.4, h = z_top - floor_f - 0.4, $fn = 16);
+  // small lip over the middle flat, ramped on top (variant C)
+  if (lip_reach > 0)
+    translate([board_x0 + board_w/2 - pcb_mid_w/2 + 0.6, 0, 0]) hull() {
+      translate([0, board_y0 - kw_play - mid_t, z_pcb + 0.05]) cube([pcb_mid_w - 1.2, mid_t + kw_play + lip_reach, 0.3]);
+      translate([0, board_y0 - kw_play - mid_t, z_top - eps]) cube([pcb_mid_w - 1.2, mid_t, eps]);
+    }
 }
 
 /* ---------- front half (screen side) ---------- */
@@ -257,8 +283,9 @@ module front_half() {
       for (s = [0, 1]) {
         xr = s == 0 ? board_x0 : board_x0 + board_w - rail_w;
         translate([xr, board_y0, floor_f - eps]) cube([rail_w, board_l, oled_stack + eps]);
-        xg = s == 0 ? wall - eps : board_x0 + board_w + 0.15;
-        gw = s == 0 ? board_x0 - 0.15 - wall + eps : W - wall - xg + eps;
+        // side guide fused to the rail and the outer wall (one solid ledge)
+        xg = s == 0 ? wall - eps : board_x0 + board_w - 0.5;
+        gw = s == 0 ? board_x0 + 0.5 - wall + eps : W - wall - xg + eps;
         translate([xg, board_y0, floor_f - eps]) cube([gw, board_l, min(oled_stack + pcb_t, split - lip_h - 0.3 - floor_f) + eps]);
       }
       board_retention();
@@ -275,7 +302,6 @@ module front_half() {
           for (a = [30, 150, 270]) rotate(a) translate([buz_grip/2 + 0.6, 0, 0])
             hull() { cylinder(r = 0.6, h = buz_h - 1, $fn = 12); translate([0.5, 0, 0]) cylinder(r = 0.6, h = buz_h, $fn = 12); }
         }
-        rotate(-90) translate([-1.5, 0, 1]) cube([3, 10, buz_h]);  // wire exit, sideways (the end wall is toward the board)
       }
       // tactile button socket (not needed with the PRG key)
       if (!PRG_KEY) translate([btn_c[0] - btn_sock/2 - 1, btn_c[1] - btn_sock/2 - 1, floor_f - eps])
@@ -286,7 +312,7 @@ module front_half() {
         }
     }
     // solder wells in both rails under the first holes at the keyring end
-    for (xr = [board_x0, board_x0 + board_w - rail_w])
+    for (xr = [board_x0])  // GPIO 46/45 row only
       translate([xr - eps, board_y0 + pcb_corner_back, floor_f])
         cube([rail_w + 2*eps, pin_first + (well_holes - 1) * pin_pitch + well_pad - pcb_corner_back, oled_stack + 1]);
     // screen window (+ bevel)
@@ -340,7 +366,6 @@ module back_half() {
           }
         }
         translate([key_c[0], key_c[1], split - lip_h - 1]) cylinder(d = key_od + 2*clr + 0.4, h = lip_h + 2);
-        beam_notch();  // the front half's snap beam passes through here
         // clear the PCB end at the USB-C wall
         translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
       }

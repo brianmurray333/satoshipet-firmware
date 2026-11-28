@@ -16,9 +16,9 @@ what didn't work in v1.
 | Closing | friction only | snap ridges on both long sides (`snap`) |
 | USB-C opening | 10 × 4 mm (most cable plugs don't seat) | 9.8 × 4.2 mm around the socket, which reaches to 0.9 mm from the outside |
 | Battery | loose in the back cavity | 5.5 mm ribs hold an 802540 (8 × 25 × 40 mm); the wire end has open corners so the leads can't jam |
-| Buzzer | glued | press-fit ring (crush ribs) + 7-hole sound grille; solder wells under its two pin holes |
+| Buzzer | glued | press-fit ring (crush ribs), fused to the board pocket, + 7-hole sound grille; a solder well under GPIO 46/45 |
 | Button | glued | socket for a 6 × 6 mm tactile switch |
-| Board | 0.7 mm pin holes in rails | rails + side guides; USB-C end slides into its opening, the keyring end clicks under a snap beam spanning side wall to side wall (bends along its layer lines, ~0.6%); rigid stops at the corner flats hold it lengthwise. Clear of the OLED glass |
+| Board | 0.7 mm pin holes in rails | rails fused to the side walls; USB-C end slides into its opening, the keyring end drops into a pocket: one continuous wall fused to the floor that wraps the board's end and the OLED glass under it (5 grip variants, see below) |
 
 ## Files
 
@@ -30,7 +30,7 @@ what didn't work in v1.
 | `stl/classic-front-prg-key.stl` | Same, in the classic box shape (use with `stl/classic-back.stl`) |
 | `stl/prg-test-A.stl`, `-B`, `-C` | The USB-C end of that front (~12 min each), with the key's nub 0.3 / 0.6 / 0.9 mm above the button. Pick the one that clicks when pressed and not at rest |
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |
-| `stl/screen-test.stl` | Front wall + rails + snap beam and corner stops (~10 min). Click the board in (USB-C end first) to check the snap, screen depth and window position before printing a full case |
+| `stl/screen-test.stl` | Front wall + rails + board pocket, variant A (~10 min). Drop the board in (USB-C end first) to check the pocket, screen depth and window position before printing a full case |
 | `stl/fit-test.stl` | The USB-C end of both halves (~15 min). Checks the lip/snap fit and the USB-C opening |
 | `satoshipet_case.scad`, `artwork.scad` | OpenSCAD source; every dimension is a named parameter at the top |
 
@@ -50,32 +50,41 @@ All parts are already oriented for printing (outside face down, no supports need
 
 ## Assembly (PRG-key front)
 
-1. Press the buzzer into its ring (face toward the grille, leads out through the slot toward the
-   board). Three crush ribs hold it snug.
+1. Press the buzzer into its ring (face toward the grille). Three crush ribs hold it snug.
 2. Put the board in screen-first, **USB-C end first**: tilt it so the socket slides into its opening,
-   then lower the keyring end until it clicks under the snap beam just past the board's end. The beam
-   runs from side wall to side wall, clear of the floor, so it bends sideways along its layer lines
-   (the strong direction for a print) and only ~0.6 %; its ramped lip reaches 0.4 mm over the board's
-   10 mm middle flat (measured on a V3.1: corners set back 4 mm, angled edges between). Two rigid stops
-   in front of the corner flats hold the board lengthwise when a cable is plugged in. The back half's
-   lip is notched where the beam meets the side walls.
-   Everything at that end is kept clear of the OLED glass, which sits under the board and sticks out
-   past its cut corners. The corner flats stay open for the buzzer wires and the solder wells.
-3. Wire the buzzer to the last two holes on that header at the keyring end: **red (+) to GPIO 46**
-   (the end hole, tone) and **white (−) to GPIO 45** (next to it, held low as ground). Solder the
-   wires to the buzzer's prongs first, run them flat over the top of the board, push each end
-   **down** through its hole and solder on top. The rails are cut away under those holes (and under
-   the matching holes on the other row), so the wire ends drop into the well instead of hitting the
-   rail; trim them to ~2 mm. Keep the wires flat: the battery sits ~3 mm above the board just past
-   these holes. Nothing runs to the GND pin at the far end.
+   then lower the keyring end into the pocket at the buzzer end. The pocket is one continuous wall,
+   fused to the floor and the buzzer ring, that wraps the board's end (measured on a V3.1: 10 mm
+   middle flat, corners set back 4 mm, angled edges between) and the OLED glass under it, which
+   sticks out past the board's cut corners; where it does, the wall steps around the glass. The wall
+   rises above the board along the middle (not at the corners, where the two screw heads sit).
+3. Wire the buzzer to the last two holes at the keyring end: **red (+) to GPIO 46** (the end hole,
+   tone) and **white (−) to GPIO 45** (next to it, held low as ground). Solder the wires to the
+   buzzer's prongs first, run them flat over the top of the board, push each end **down** through its
+   hole and solder on top. The rail is cut away under those two holes, so the wire ends drop into the
+   well; trim them to ~2 mm. Keep the wires flat: the battery sits ~3 mm above the board there.
 4. Put the battery in the back half with its **wire end toward the keyring** (the end with the single
    centre stop); the leads leave through either open corner. A thin foam pad on top keeps it from
    rattling. Plug it in.
 5. Snap the halves together and thread the keyring through the corner tube.
 
-To take the board out, ease the middle of the beam back toward the buzzer with a fingernail and lift the keyring end.
+To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.
 
-![snap beam and corner stops](previews/board-hooks.png) ![top: board green, OLED glass light purple](previews/board-hooks-top.png) ![solder wells and buzzer ribs](previews/solder-wells.png) ![battery pocket](previews/battery-pocket.png)
+![pocket variants](previews/variants-sheet.png) ![solder well](previews/solder-wells.png) ![battery pocket](previews/battery-pocket.png)
+
+## Pocket variants (`stl/variants/`)
+
+Five fronts that differ only in how the pocket grips the board. Print them all with one
+`pebble-back.stl` and keep the one that holds best. `pebble-front-prg-key.stl` is variant A.
+
+| File | Gap to the board | Grip |
+|---|---|---|
+| `front-A-snug.stl` | 0.15 mm | the wall alone; rises 1 mm above the board |
+| `front-B-ribs.stl` | 0.15 mm | three crush ribs on the middle wall bite 0.1 mm into the board's end |
+| `front-C-lip.stl` | 0.15 mm | 0.25 mm ramped lip over the middle flat on a 1 mm wall: a gentle click |
+| `front-D-roomy-tall.stl` | 0.30 mm | in case the board measurements are off; wall 2 mm above the board, ribs |
+| `front-E-tight.stl` | 0.05 mm | friction fit |
+
+Rebuild one with `openscad -D 'PART="front"' -D 'STYLE="pebble"' -D 'PRG_KEY=true' -D 'VARIANT="B"' -o front.stl satoshipet_case.scad`.
 
 Earlier wiring (buzzer on GPIO 48 + GND, wired button on GPIO 2) still works with the same firmware.
 
