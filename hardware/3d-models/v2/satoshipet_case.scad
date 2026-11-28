@@ -42,9 +42,12 @@ snap_len = 14;   // snap ridge length on each long side
 
 /* ---------- board ---------- */
 board_w   = 25.5;  // Heltec V3 PCB width
-board_l   = 50.2;  // Heltec V3 PCB length (datasheet), measured through the middle of the ends.
-                   // The USB-C end of the PCB rests against the inside of the end wall; the
-                   // socket sticks out 0.9 mm past the PCB into the USB opening.
+board_l   = 51.0;  // PCB length, keyring-end middle flat to the USB-C end's side extensions
+                   // (measured: the USB-C end's middle is recessed ~1 mm, so it is 50 mm
+                   // through the middle; the two side extensions rest against the end wall,
+                   // and the socket in the recess ends about level with them).
+usb_recess   = 1.0;   // USB-C end: middle recessed this far behind the side extensions
+usb_recess_w = 11.0;  // ...over this width (socket 8.9 + angled transitions)
 pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm
 // Keyring end (measured on a V3.1): a 10 mm flat in the middle; 4 mm flats at
 // the corners, set back 4 mm from it; angled edges (~5.5 mm) between them.
@@ -57,7 +60,9 @@ pcb_t     = 1.6;
 oled_stack= 5.2;   // gap from the front wall to the PCB: the OLED glass and
                    // the USB-C socket sit on this side. Measured glass on a
                    // V3: 5 mm tall x 33 x 19 mm, plus 0.2 mm clearance.
-rail_w    = 2.0;   // PCB rests on these along its long edges
+rail_w    = 1.2;   // PCB rests on these along its long edges (under the outer pin pads;
+                   // narrow so they stay clear of the OLED ribbon, which wraps around
+                   // the glass's long edge down to the board)
 // Board retention. Assembly: USB-C end first (the socket slides into its
 // opening, which holds that end down), then lower the keyring end into a
 // pocket: one continuous wall, fused to the floor and the buzzer ring, that
@@ -68,14 +73,14 @@ rail_w    = 2.0;   // PCB rests on these along its long edges
 // edges and the outer corner flats. Above the board it rises only along the
 // middle section (the two screw heads sit near the corners). VARIANT picks
 // how the pocket grips the board.
-VARIANT = "A";
+VARIANT = "2";
+// Pocket distance beyond the board's end (room for the swing-down). Print all
+// three and keep the one the board drops into without rattling.
 //            gap     wall above   crush ribs   lip     mid wall
 //            to PCB  PCB top      protrusion   reach   thickness
-V = VARIANT == "B" ? [0.15, 1.0, 0.25, 0,    1.6] :   // ribs bite the middle flat
-    VARIANT == "C" ? [0.15, 1.0, 0,    0.25, 1.0] :   // small lip, thinner mid wall
-    VARIANT == "D" ? [0.30, 2.0, 0.40, 0,    1.6] :   // roomy (if measurements are off), tall, ribs
-    VARIANT == "E" ? [0.05, 1.0, 0,    0,    1.6] :   // tight friction fit
-                     [0.15, 1.0, 0,    0,    1.6];    // A: snug
+V = VARIANT == "1" ? [0.3, 1.0, 0, 0, 1.6] :
+    VARIANT == "3" ? [1.3, 1.0, 0, 0, 1.6] :
+                     [0.8, 1.0, 0, 0, 1.6];
 kw_play   = V[0];  // gap from the pocket wall to the PCB edge
 kw_above  = V[1];  // wall height above the PCB's top face (middle section)
 rib_h     = V[2];  // crush ribs: protrusion from the middle-flat wall face
@@ -83,7 +88,7 @@ lip_reach = V[3];  // lip reach over the PCB at the middle flat
 mid_t     = V[4];  // wall thickness at the middle flat
 kw_t      = 1.6;   // wall thickness elsewhere
 kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the PCB's low-x edge
-glass_clr = 0.25;  // extra gap around the OLED glass (on top of kw_play)
+glass_clr = 0.15;  // extra gap around the OLED glass (on top of kw_play)
 // OLED glass + clear frame, under the PCB (measured from a photo with a ruler):
 // starts 2.4 mm in from the PCB's middle flat, spans 3.0-23.1 mm across from
 // the PCB's low-x long edge.
@@ -106,7 +111,7 @@ win_chamfer = true;            // 45 deg bevel out to the front face
 
 /* ---------- other parts ---------- */
 key_c   = [6, 6.6];  key_d = 5.5; key_od = 9;    // keyring tube through both halves
-buz_c   = [16.3, 9.6]; buz_d = 12.4; buz_h = 4.8;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
+buz_c   = [16.8, wall + 12.4/2]; buz_d = 12.4; buz_h = 4.8;  // ring hole touches the end wall, clear of the keyring tube;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
 buz_grip = 11.9;     // three crush ribs inside the ring: a 12 mm buzzer presses in snug
 btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 tactile
 btn_body_h = 3.5;    // switch body height (6x6 switches: 3.5 mm whatever the plunger length)
@@ -262,8 +267,12 @@ module board_retention() {
   translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
     intersection() { band(); translate([board_x0 + kw_top_x[0], board_y0 - 10]) square([kw_top_x[1] - kw_top_x[0], 10 + pcb_corner_back]); }
   // fill between the pocket wall and the buzzer ring so they are one piece
-  translate([board_x0 + board_w/2 - pcb_mid_w/2, board_y0 - kw_play - mid_t - 1.5, floor_f - eps])
-    cube([pcb_mid_w, 1.5 + eps, buz_h + eps]);
+  // (never inside the ring's hole)
+  difference() {
+    translate([board_x0 + board_w/2 - pcb_mid_w/2, buz_c[1], floor_f - eps])
+      cube([pcb_mid_w, board_y0 - kw_play - mid_t - buz_c[1] + eps, buz_h + eps]);
+    translate([buz_c[0], buz_c[1], floor_f - 1]) cylinder(d = buz_d, h = buz_h + 2);
+  }
   // crush ribs on the middle-flat wall face (variants B, D)
   if (rib_h > 0)
     for (f = [0.15, 0.5, 0.85])
@@ -306,7 +315,7 @@ module front_half() {
             translate([0, 0, -eps]) cylinder(d = buz_d, h = buz_h + 1);
           }
           // crush ribs, chamfered at the top so the buzzer starts in easily
-          for (a = [30, 150, 270]) rotate(a) translate([buz_grip/2 + 0.6, 0, 0])
+          for (a = [90, 210, 330]) rotate(a) translate([buz_grip/2 + 0.6, 0, 0])
             hull() { cylinder(r = 0.6, h = buz_h - 1, $fn = 12); translate([0.5, 0, 0]) cylinder(r = 0.6, h = buz_h, $fn = 12); }
         }
       }

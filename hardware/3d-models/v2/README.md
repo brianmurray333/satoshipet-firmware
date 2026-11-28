@@ -73,18 +73,22 @@ To take the board out, lift the keyring end out of the pocket, then slide the US
 
 ## Pocket variants (`stl/variants/`)
 
-Five fronts that differ only in how the pocket grips the board. Print them all with one
-`pebble-back.stl` and keep the one that holds best. `pebble-front-prg-key.stl` is variant A.
+Three fronts that differ only in how much room the pocket leaves beyond the board's end (the
+board is 51 mm from its keyring-end middle flat to the USB-C end's side extensions, which rest
+against the end wall; the USB-C end's middle is recessed ~1 mm). Tilting the board in USB-C end
+first needs a little extra room at the keyring end. Print all three with one `pebble-back.stl`
+and keep the one the board drops into without rattling. `pebble-front-prg-key.stl` is variant 2.
 
-| File | Gap to the board | Grip |
-|---|---|---|
-| `front-A-snug.stl` | 0.15 mm | the wall alone; rises 1 mm above the board |
-| `front-B-ribs.stl` | 0.15 mm | three crush ribs on the middle wall bite 0.1 mm into the board's end |
-| `front-C-lip.stl` | 0.15 mm | 0.25 mm ramped lip over the middle flat on a 1 mm wall: a gentle click |
-| `front-D-roomy-tall.stl` | 0.30 mm | in case the board measurements are off; wall 2 mm above the board, ribs |
-| `front-E-tight.stl` | 0.05 mm | friction fit |
+| File | Room beyond the board |
+|---|---|
+| `front-1-room-0.3mm.stl` | 0.3 mm (snug; may be tight to tilt in) |
+| `front-2-room-0.8mm.stl` | 0.8 mm |
+| `front-3-room-1.3mm.stl` | 1.3 mm (easiest to tilt in) |
 
-Rebuild one with `openscad -D 'PART="front"' -D 'STYLE="pebble"' -D 'PRG_KEY=true' -D 'VARIANT="B"' -o front.stl satoshipet_case.scad`.
+Rebuild one with `openscad -D 'PART="front"' -D 'STYLE="pebble"' -D 'PRG_KEY=true' -D 'VARIANT="2"' -o front.stl satoshipet_case.scad`.
+
+The rails the board rests on are 1.2 mm wide (under the outer pin pads), so they stay clear of the
+OLED's ribbon cable, which wraps around the glass's long edge down to the board.
 
 Earlier wiring (buzzer on GPIO 48 + GND, wired button on GPIO 2) still works with the same firmware.
 
