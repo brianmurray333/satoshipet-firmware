@@ -70,13 +70,11 @@ ribbon_y0 = 12;  ribbon_y1 = 30;
 // Board retention. Assembly: USB-C end first (the socket slides into its
 // opening, which holds that end down), then lower the keyring end into a
 // pocket: one continuous wall, fused to the floor and the buzzer ring, that
-// wraps the keyring end of the board *and* the OLED glass under it (the
-// glass sticks out past the board's cut corners, so where it does the wall
-// steps around the glass; a wall over the glass would trap it on the way
-// down). It touches the board at the middle flat, the start of the angled
-// edges and the outer corner flats. Above the board it rises only along the
-// middle section (the two screw heads sit near the corners). VARIANT picks
-// how the pocket grips the board.
+// hugs the keyring end of the board (corner flats, angled edges, middle
+// flat). The OLED glass stays inside the board's outline, but it sits below
+// the board and swings ~0.25 mm further out as the board is lowered USB-C end
+// first; VARIANT sets the room for that. Above the board the wall rises only
+// along the middle section (the two screw heads sit near the corners).
 VARIANT = "2";
 // Pocket distance beyond the board's end (room for the swing-down). Print all
 // three and keep the one the board drops into without rattling.
@@ -92,11 +90,11 @@ lip_reach = V[3];  // lip reach over the PCB at the middle flat
 mid_t     = V[4];  // wall thickness at the middle flat
 kw_t      = 1.6;   // wall thickness elsewhere
 kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the PCB's low-x edge
-glass_clr = 0.15;  // extra gap around the OLED glass (on top of kw_play)
-// OLED glass + clear frame, under the PCB (measured from a photo with a ruler):
-// starts 2.4 mm in from the PCB's middle flat, spans 3.0-23.1 mm across from
-// the PCB's low-x long edge.
-oled_y0 = 2.4;  oled_x0 = 3.0;  oled_x1 = 23.1;
+// OLED glass + clear frame, under the PCB. It stays inside the board's outline
+// at the keyring end (checked on the board); across it spans ~3.0-23.1 mm from
+// the PCB's low-x long edge, so it starts behind the corner flats. Used by the
+// checks and the ribbon gap; the pocket follows the board itself.
+oled_y0 = 4.2;  oled_x0 = 3.0;  oled_x1 = 23.1;
 // Solder wells: the rails are cut away under the last two pin holes at the
 // keyring end (GPIO 46/45 on one row, 1/2 on the other), so the buzzer leads
 // can come up through the holes from the screen side and be soldered on top.
@@ -244,8 +242,6 @@ module kw_end_2d() {
   c = pcb_corner_w; m = pcb_mid_w; b = pcb_corner_back;
   translate([board_x0, board_y0]) polygon([[0, b], [c, b], [board_w/2 - m/2, 0], [board_w/2 + m/2, 0],
                                            [board_w - c, b], [board_w, b], [board_w, 30], [0, 30]]);
-  translate([board_x0 + oled_x0 - glass_clr, board_y0 + oled_y0 - glass_clr])
-    square([oled_x1 - oled_x0 + 2*glass_clr, 30]);
 }
 // band from a to b outside that outline, kept in front of the corner flats'
 // line and within the PCB's width

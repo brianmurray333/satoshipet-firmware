@@ -53,10 +53,11 @@ All parts are already oriented for printing (outside face down, no supports need
 1. Press the buzzer into its ring (face toward the grille). Three crush ribs hold it snug.
 2. Put the board in screen-first, **USB-C end first**: tilt it so the socket slides into its opening,
    then lower the keyring end into the pocket at the buzzer end. The pocket is one continuous wall,
-   fused to the floor and the buzzer ring, that wraps the board's end (measured on a V3.1: 10 mm
-   middle flat, corners set back 4 mm, angled edges between) and the OLED glass under it, which
-   sticks out past the board's cut corners; where it does, the wall steps around the glass. The wall
-   rises above the board along the middle (not at the corners, where the two screw heads sit).
+   fused to the floor and the buzzer ring, that hugs the board's end (measured on a V3.1: 10 mm
+   middle flat, corners set back 4 mm, angled edges between). The OLED glass stays inside the
+   board's outline but sits below it, so it swings a little further out as the board comes down;
+   the pocket variants below leave room for that. The wall rises above the board along the middle
+   (not at the corners, where the two screw heads sit).
 3. Wire the buzzer to the last two holes at the keyring end: **red (+) to GPIO 46** (the end hole,
    tone) and **white (−) to GPIO 45** (next to it, held low as ground). Solder the wires to the
    buzzer's prongs first, run them flat over the top of the board, push each end **down** through its
