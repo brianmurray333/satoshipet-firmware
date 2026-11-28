@@ -115,11 +115,18 @@ stop_tip   = 3.2;    // backstop tip (square); fits between the 2 legs at the bo
 pin_c   = [25, 63.6]; pin_d = 2.0;               // pinhole (kept from v1)
 usb_w   = 9.8;  usb_h = 4.2;                      // USB-C opening: the socket's metal shell (8.9 x 3.2) + ~0.45 mm a side
 usb_z0  = floor_f + oled_stack - 1.6 - usb_h/2;   // centred on the socket (3.2 mm tall, under the PCB)
-bat     = [25.6, 40.6, 8.6];                     // battery pocket (802540 + clearance)
-bat_cy  = 43;                                    // pocket centre along y
+// Battery pocket. Its USB-C end stays 5 mm short of the end wall: the board's
+// battery connector (JST, with its plug) sits under there and stands taller
+// than the ~2.9 mm between the board and the battery.
+bat_usb_end = 63.3;                              // pocket end at the USB-C side (y)
+bat     = [25.6, 42.0, 8.6];                     // 802540 is 40 mm; its wire end (protection
+                                                 // board + tape) needs the extra length
+bat_cy  = bat_usb_end - bat[1]/2;                // pocket centre along y
 bat_rib_h  = 5.5;   // pocket ribs (the battery is 8 mm thick)
-bat_stop_w = 8;     // wire end (keyring end): one centre stop, both corners open
+bat_stop_w = 10;    // wire end (keyring end): one centre stop, both corners open
                     // so the leads can leave from either corner
+bat_stop_t = 2.0;   // stop thickness; a sloped brace behind it ties it to the back wall
+bat_brace  = 3.0;   // brace length at the back wall
 engrave = 0.7;                                   // artwork depth
 
 /* ---------- PRG key (PRG_KEY = true) ---------- */
@@ -391,7 +398,11 @@ module back_half() {
         for (cx = [0, 1])
           translate([cx * bat[0] - (cx ? 0 : 1.2), 8, 0]) cube([1.2, 14, bat_rib_h + eps]);
         // centre stop at the wire end
-        translate([bat[0]/2 - bat_stop_w/2, -1.2, 0]) cube([bat_stop_w, 1.2, bat_rib_h + eps]);
+        // centre stop at the wire end, braced toward the keyring
+        translate([bat[0]/2 - bat_stop_w/2, 0, 0]) hull() {
+          translate([0, -bat_stop_t, 0]) cube([bat_stop_w, bat_stop_t, bat_rib_h + eps]);
+          translate([0, -bat_stop_t - bat_brace, bat_rib_h - eps]) cube([bat_stop_w, bat_stop_t + bat_brace, 2*eps]);
+        }
       }
     }
     translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);

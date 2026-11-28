@@ -15,7 +15,7 @@ what didn't work in v1.
 | Lip fit | 0 mm clearance (lip 29.0 × 66.3 into a 29.0 × 66.2 opening) | 0.2 mm per side (`clr`) |
 | Closing | friction only | snap ridges on both long sides (`snap`) |
 | USB-C opening | 10 × 4 mm (most cable plugs don't seat) | 9.8 × 4.2 mm around the socket, which reaches to 0.9 mm from the outside |
-| Battery | loose in the back cavity | 5.5 mm ribs hold an 802540 (8 × 25 × 40 mm); the wire end has open corners so the leads can't jam |
+| Battery | loose in the back cavity | 5.5 mm ribs hold an 802540 (8 × 25 × 40 mm) in a 42 mm pocket (room for its wire end); the wire end has open corners and a braced centre stop. The USB-C end stays 5 mm short of the wall: the board's battery connector sits under there |
 | Buzzer | glued | press-fit ring (crush ribs), fused to the board pocket, + 7-hole sound grille; a solder well under GPIO 46/45 |
 | Button | glued | socket for a 6 × 6 mm tactile switch |
 | Board | 0.7 mm pin holes in rails | rails fused to the side walls; USB-C end slides into its opening, the keyring end drops into a pocket: one continuous wall fused to the floor that wraps the board's end and the OLED glass under it (5 grip variants, see below) |
