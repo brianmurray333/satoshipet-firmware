@@ -246,10 +246,13 @@ static bool responseSucceeded(HTTPClient& http) {
 }
 
 // The sync blocks the screen and buttons, so a press ends the round early;
-// whatever is left goes on the next sync.
-static bool userIsPressing() {
+// whatever is left goes on the next sync. netSyncSawPress() covers presses
+// made at any point during this sync (sampled by a timer while it blocks),
+// including during the config fetch before the first upload.
+static bool userIsPressing(int requestsSoFar) {
   extern bool anyButtonDown();
-  return anyButtonDown();
+  extern bool netSyncSawPress();
+  return netSyncSawPress() || (requestsSoFar > 0 && anyButtonDown());
 }
 
 // Transient failures (no connection, rate limit, server error): stop this
@@ -584,7 +587,7 @@ int syncPendingSpends() {
   for (int i = 0; i < spendState.hdr.count && requests < MAX_SYNC_REQUESTS_PER_CALL; i++) {
     esp_task_wdt_reset();
     soundUpdate();  // keep a playing chirp advancing during sync
-    if (requests > 0 && userIsPressing()) {  // don't keep the pet frozen while someone uses it
+    if (userIsPressing(requests)) {  // don't keep the pet frozen while someone uses it
       Serial.println("Sync paused for button press; the rest go next sync");
       break;
     }
@@ -737,7 +740,7 @@ int syncPendingGameScores() {
   for (int i = 0; i < scoreState.hdr.count && requests < MAX_SYNC_REQUESTS_PER_CALL; i++) {
     esp_task_wdt_reset();
     soundUpdate();  // keep a playing chirp advancing during sync
-    if (requests > 0 && userIsPressing()) {  // don't keep the pet frozen while someone uses it
+    if (userIsPressing(requests)) {  // don't keep the pet frozen while someone uses it
       Serial.println("Sync paused for button press; the rest go next sync");
       break;
     }

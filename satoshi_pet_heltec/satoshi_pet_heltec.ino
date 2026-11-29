@@ -18,6 +18,7 @@
   #include <esp_sleep.h>
   #include <esp_wifi.h>
   #include <driver/gpio.h>
+  #include <esp_timer.h>
   #include "sound.h"
   #include "hold_press.h"
 
@@ -192,6 +193,10 @@
   const unsigned long HOLD_PRESS_MIN = HOLD_SELECT_MS;
   const unsigned long SHORT_PRESS_MAX = HOLD_PRESS_MIN - 1;
   const unsigned long VERY_LONG_PRESS = 10000; // 10 seconds to prevent accidental factory reset
+  // A scheduled sync waits until the buttons have been idle this long...
+  const unsigned long SYNC_QUIET_AFTER_PRESS_MS = 3000;
+  // ...but no longer than this after it was scheduled.
+  const unsigned long SYNC_MAX_DEFER_MS = 60000;
 
   bool notificationActive = false;
   bool notificationReturnToSleep = false;
@@ -681,6 +686,90 @@
     return prgDown || externalDown;
   }
 
+  // ===== Presses during a blocking sync =====
+  // A server sync (TLS handshake + requests) blocks the main loop for one to
+  // several seconds, so loop() can't see the buttons meanwhile and a quick
+  // click that starts and ends inside that window used to be lost. While a
+  // sync runs, a 10 ms timer (no GPIO interrupts: those would clash with the
+  // light-sleep GPIO wake) samples the buttons; a click it records is
+  // replayed through the normal button handling once the sync returns, and
+  // tells the spend/score uploads to stop early and leave the rest for later.
+  const unsigned long NET_CLICK_MIN_MS = 30;   // shorter = contact noise
+  esp_timer_handle_t netBtnTimer = nullptr;
+  volatile bool netSyncActive = false;
+  volatile bool netClickLatched = false;
+  volatile bool netSawPress = false;
+  volatile uint8_t netClickSource = 0;         // bit 0 = PRG, bit 1 = external
+  volatile unsigned long netClickDuration = 0;
+  unsigned long netDownSince[2] = {0, 0};
+  bool netIgnoreRelease[2] = {false, false};   // already held when the sync began
+
+  void netBtnSample(void*) {
+    static const uint8_t pins[2] = {BUTTON_PIN_PRG, BUTTON_PIN_EXTERNAL};
+    unsigned long now = millis();
+    for (int i = 0; i < 2; i++) {
+      bool down = digitalRead(pins[i]) == LOW;
+      if (down) {
+        if (!netDownSince[i]) netDownSince[i] = now ? now : 1;
+        if (!netIgnoreRelease[i] && now - netDownSince[i] >= NET_CLICK_MIN_MS) netSawPress = true;
+      } else if (netDownSince[i]) {
+        unsigned long held = now - netDownSince[i];
+        if (!netIgnoreRelease[i] && held >= NET_CLICK_MIN_MS && !netClickLatched) {
+          netClickSource = 1 << i;
+          netClickDuration = held;
+          netClickLatched = true;   // one click is replayed; more are ignored
+        }
+        netDownSince[i] = 0;
+        netIgnoreRelease[i] = false;
+      }
+    }
+  }
+
+  void netSyncBegin() {
+    if (netSyncActive) return;
+    netClickLatched = netSawPress = false;
+    netClickSource = 0;
+    netDownSince[0] = netDownSince[1] = 0;
+    netIgnoreRelease[0] = digitalRead(BUTTON_PIN_PRG) == LOW;
+    netIgnoreRelease[1] = digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
+    if (!netBtnTimer) {
+      esp_timer_create_args_t args = {};
+      args.callback = &netBtnSample;
+      args.name = "netbtn";
+      if (esp_timer_create(&args, &netBtnTimer) != ESP_OK) netBtnTimer = nullptr;
+    }
+    if (netBtnTimer && esp_timer_start_periodic(netBtnTimer, 10000) == ESP_OK) netSyncActive = true;
+  }
+
+  void netSyncEnd() {
+    if (!netSyncActive) return;
+    esp_timer_stop(netBtnTimer);
+    netSyncActive = false;
+  }
+
+  struct NetSyncGuard {
+    NetSyncGuard() { netSyncBegin(); }
+    ~NetSyncGuard() { netSyncEnd(); }
+  };
+
+  // For the upload loops: did the user press anything during this sync?
+  bool netSyncSawPress() {
+    return netSyncActive && (netSawPress || netClickLatched);
+  }
+
+  // Take the click recorded during the last sync, if any (one-shot).
+  bool takeNetClick(uint8_t &source, unsigned long &duration) {
+    if (netSyncActive || !netClickLatched) return false;
+    netClickLatched = false;
+    source = netClickSource;
+    duration = netClickDuration;
+    return true;
+  }
+
+  void discardNetClick() {
+    if (!netSyncActive) netClickLatched = false;
+  }
+
   // Poll interval: server value is seconds, clamped; idle polls at least every 5 minutes.
   unsigned long currentPollIntervalMs() {
     long seconds = ganamosConfig.pollInterval > 0 ? ganamosConfig.pollInterval : DEFAULT_POLL_INTERVAL_S;
@@ -1073,6 +1162,7 @@
   // One config sync + economy reconciliation. Requires an IP (wifiReady()).
   // The render chain in loop() redraws afterwards.
   void runConfigSync() {
+    NetSyncGuard netGuard;  // keeps listening to the buttons while this blocks
     unsigned long fetchStart = millis();
     // Always restore idle radio state, including early returns and HTTP errors.
     struct IdleRadioCleanup {
@@ -1491,10 +1581,18 @@
       }
 
       if (syncPending) {
-        if (wifiReady()) {
+        // The sync blocks the buttons for a moment, so hold it while someone
+        // is using the pet (a few seconds after the last press) - but never
+        // for more than a minute.
+        bool userActive = buttonPressed || consumeButtonUntilRelease ||
+                          now - lastButtonPress < SYNC_QUIET_AFTER_PRESS_MS;
+        bool heldTooLong = now - lastUpdate >= SYNC_MAX_DEFER_MS;
+        if (wifiReady() && (!userActive || heldTooLong)) {
           syncPending = false;
           runConfigSync();
           if (!isPaired) return;  // Device was reset to pairing mode
+        } else if (wifiReady()) {
+          // waiting for a pause in button presses
         } else if (!wifiConnecting) {
           // Connect attempt gave up (radio already turned off by wifiService)
           syncPending = false;
@@ -1638,6 +1736,24 @@
     readButtons(prgButtonState, externalButtonState);
     bool currentButtonState = prgButtonState || externalButtonState;
 
+    // A click made while a sync blocked the loop: replay it now as a press
+    // here and the release on the next pass, with the duration it was held
+    // (capped below the factory-reset hold, so a replay can never start one).
+    unsigned long replayHeldMs = 0;
+    if (!currentButtonState && !buttonPressed && !consumeButtonUntilRelease) {
+      uint8_t src;
+      unsigned long held;
+      if (takeNetClick(src, held)) {
+        prgButtonState = src & 1;
+        externalButtonState = src & 2;
+        currentButtonState = true;
+        replayHeldMs = held < VERY_LONG_PRESS ? held : VERY_LONG_PRESS - 1;
+        Serial.printf("Replaying a %lums press made during sync\n", replayHeldMs);
+      }
+    } else {
+      discardNetClick();  // the loop is seeing the buttons itself
+    }
+
     if (consumeButtonUntilRelease) {
       if (!currentButtonState) consumeButtonUntilRelease = false;
       delay(10);
@@ -1645,7 +1761,7 @@
     }
     if (currentButtonState && !buttonPressed) {
       buttonPressed = true;
-      buttonPressTime = millis();
+      buttonPressTime = millis() - replayHeldMs;
       lastButtonPress = millis();
       notificationActive = notificationReturnToSleep = false;
       petWarning = 0;
