@@ -80,11 +80,16 @@ against the end wall; the USB-C end's middle is recessed ~1 mm). Tilting the boa
 first needs a little extra room at the keyring end. Print all three with one `pebble-back.stl`
 and keep the one the board drops into without rattling. `pebble-front-prg-key.stl` is variant 2.
 
-| File | Room beyond the board |
-|---|---|
-| `front-1-room-0.3mm.stl` | 0.3 mm (snug; may be tight to tilt in) |
-| `front-2-room-0.8mm.stl` | 0.8 mm |
-| `front-3-room-1.3mm.stl` | 1.3 mm (easiest to tilt in) |
+**Variant 2 (0.8 mm) won** on the printed test, so it is now the only front: `pebble-front-prg-key.stl`.
+(The 0.3 mm and 1.3 mm fronts were removed.)
+
+**Corner locating post.** The back half has a thick crescent post in the keyring corner (about 2 mm
+through, 3 mm long, stepped tip) that drops into a slot cut into the front's keyring tube, with
+0.3 mm clearance per side. It replaces the thin sliver of lip that used to sit there and kept
+snapping. To make room, the keyring hole is 4.5 mm (was 5.5); a normal split ring still fits.
+
+**Depth.** The case is 22.5 mm thick (was 21.5): the back half is 1 mm deeper so the battery
+stack closes without forcing. The front is unchanged.
 
 Rebuild one with `openscad -D 'PART="front"' -D 'STYLE="pebble"' -D 'PRG_KEY=true' -D 'VARIANT="2"' -o front.stl satoshipet_case.scad`.
 

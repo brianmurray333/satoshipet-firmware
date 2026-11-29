@@ -25,7 +25,8 @@ PRG_KEY = true;    // true: a flexing key in the front wall presses the Heltec's
 W      = 33;     // outer width  (same as v1)
 L      = 70.2;   // outer length (same as v1)
 R      = 3;      // corner radius (top view)
-T      = 21.5;   // total closed thickness (v1 was ~27)
+T      = 22.5;   // total closed thickness (v1 was ~27). 21.5 -> 22.5: the back half is 1 mm
+                 // deeper so the battery stack closes without forcing (the front is unchanged)
 split  = 9.5;    // front-half height; back half = T - split
 wall   = 1.8;    // side walls
 floor_f= 1.6;    // front wall (thinner = screen closer to the surface)
@@ -112,7 +113,16 @@ win_x  = 13.5; win_y  = 25;    // the OLED's dark area measured 25 mm long on th
 win_chamfer = true;            // 45 deg bevel out to the front face
 
 /* ---------- other parts ---------- */
-key_c   = [6, 6.6];  key_d = 5.5; key_od = 9;    // keyring tube through both halves
+key_c   = [6, 6.6];  key_d = 4.5; key_od = 9;    // keyring tube through both halves
+                                                 // (hole 5.5 -> 4.5 to make room for the corner post; still takes a split ring)
+// Corner locating post: a thick crescent on the back half that drops into a
+// matching slot in the front half, between the keyring tube and the corner
+// wall. (It replaces the thin sliver of lip that was left there and kept breaking.)
+post_r_in = 3.55;        // post's inner face, from the keyring centre
+post_clr  = 0.3;         // clearance per side in the slot
+post_a    = [195, 262];  // angular span around the keyring centre (229 = the corner)
+post_h    = 3.0;         // how far it reaches below the split
+post_slot = post_h + 0.5;
 buz_c   = [16.8, wall + 12.4/2]; buz_d = 12.4; buz_h = 4.8;  // ring hole touches the end wall, clear of the keyring tube;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
 buz_grip = 11.9;     // three crush ribs inside the ring: a 12 mm buzzer presses in snug
 btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 tactile
@@ -201,6 +211,23 @@ module lip_ring(grow = 0) {
   difference() {
     translate([o, o, 0]) rrect(ow, ol, R - wall, lip_h);
     translate([o + lip_t, o + lip_t, -eps]) rrect(ow - 2*lip_t, ol - 2*lip_t, R - wall - lip_t, lip_h + 2*eps);
+  }
+}
+
+module cavity_2d() {
+  translate([R, R]) offset(r = R - wall) square([W - 2*R, L - 2*R]);
+}
+module wedge_2d(a0, a1, r = 20) {
+  translate(key_c) polygon(concat([[0, 0]], [for (a = [a0:3:a1]) r * [cos(a), sin(a)]], [r * [cos(a1), sin(a1)]]));
+}
+// post outline; grow = post_clr gives the slot (from the eaten tube to the wall)
+module post_2d(grow = 0) {
+  intersection() {
+    difference() {
+      offset(delta = grow - post_clr) cavity_2d();
+      translate(key_c) circle(r = post_r_in - grow);
+    }
+    wedge_2d(post_a[0] - (grow > 0 ? 4 : 0), post_a[1] + (grow > 0 ? 4 : 0));
   }
 }
 
@@ -351,6 +378,8 @@ module front_half() {
     }
     // keyring hole
     translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
+    // slot for the back half's corner post (eats into the keyring tube)
+    translate([0, 0, split - post_slot]) linear_extrude(post_slot + 1) post_2d(post_clr);
     // buzzer sound grille
     translate([buz_c[0], buz_c[1], -1])
       for (a = [0:60:359]) rotate(a) translate([3, 0, 0]) cylinder(d = 1.4, h = floor_f + 2, $fn = 12);
@@ -391,10 +420,17 @@ module back_half() {
           }
         }
         translate([key_c[0], key_c[1], split - lip_h - 1]) cylinder(d = key_od + 2*clr + 0.4, h = lip_h + 2);
+        // the thin leftover of lip in the keyring corner (the post replaces it)
+        translate([0, 0, split - lip_h - 1]) linear_extrude(lip_h + 2) intersection() { wedge_2d(170, 280); translate(key_c) circle(r = 7); }
         // clear the PCB end at the USB-C wall
         translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
       }
       snap_ridges();
+      // corner locating post, rooted in a block that fills the corner between
+      // the keyring tube and the wall; the tip is stepped in for an easy start
+      translate([0, 0, split - eps]) linear_extrude(2.5) post_2d(post_clr);
+      translate([0, 0, split - post_h + 0.9]) linear_extrude(post_h - 0.9 + eps) post_2d();
+      for (i = [0:2]) translate([0, 0, split - post_h + 0.3 * i]) linear_extrude(0.3 + eps) offset(delta = -0.15 * (3 - i)) post_2d();
       // keyring tube
       translate([key_c[0], key_c[1], split]) cylinder(d = key_od, h = T - split);
       // button backstop: tapered post from the back wall down to just above the
