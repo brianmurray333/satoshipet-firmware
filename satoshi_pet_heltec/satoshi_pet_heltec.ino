@@ -843,6 +843,38 @@
     Serial.println("Game bonus: Happiness " + String(oldHappiness) + " → " + String(petStats.happiness));
   }
 
+  // Shared by both WiFi setup portals.
+  //
+  // The portal is an open access point anyone nearby can join, so it serves
+  // WiFi setup and device info only. WiFiManager always registers /update
+  // (firmware upload), /u (its upload target), /erase, /restart and /exit;
+  // hiding their buttons does not remove them. The web server runs the first
+  // handler registered for a path, and this callback runs before WiFiManager
+  // adds its own, so those paths answer 404 instead. Without this, anyone in
+  // range during setup could flash their own firmware, which would then read
+  // the pairing secrets kept in flash.
+  //
+  // The CPU also runs at full speed while the portal is up: at 80 MHz the
+  // access point, DNS and web server share a slow core and phones drop off or
+  // fail to join. endConfigPortal() puts it back.
+  void beginConfigPortal(WiFiManager& wm) {
+    static std::vector<const char*> menu = {"wifi", "info"};
+    wm.setMenu(menu);
+    wm.setShowInfoUpdate(false);
+    wm.setShowInfoErase(false);
+    wm.setWebServerCallback([&wm]() {
+      static const char* const blocked[] = {"/update", "/u", "/erase", "/restart", "/exit", "/param", "/paramsave"};
+      for (const char* path : blocked) {
+        wm.server->on(path, HTTP_ANY, [&wm]() { wm.server->send(404, "text/plain", "Not found"); });
+      }
+    });
+    setCpuFrequencyMhz(240);
+  }
+
+  void endConfigPortal() {
+    setCpuFrequencyMhz(80);
+  }
+
   // Enter WiFi config portal to connect to a new network
   void enterWifiConfigPortal() {
     Serial.println(F("📶 Entering WiFi config portal..."));
@@ -876,9 +908,11 @@
     WiFiManager wm;
     wm.setConfigPortalTimeout(180);  // 3 minute timeout
     wm.setConnectTimeout(30);
+    beginConfigPortal(wm);
     
     // This will block until connected or timeout
     bool connected = wm.startConfigPortal("SatoshiPet-Setup");
+    endConfigPortal();
     
     if (connected) {
       Serial.println(F("✅ WiFi connected via config portal!"));
@@ -1016,7 +1050,9 @@
       
       // Start config portal - blocks until WiFi configured or timeout
       wm.setConfigPortalTimeout(0);  // No timeout - wait forever for WiFi setup
+      beginConfigPortal(wm);
       bool wifiConfigured = wm.autoConnect("SatoshiPet-Setup");
+      endConfigPortal();
       
       if (wifiConfigured && WiFi.status() == WL_CONNECTED) {
         Serial.print(F("WiFi configured and connected: "));
