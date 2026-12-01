@@ -427,8 +427,12 @@ module back_half() {
         translate([0, 0, split - lip_h - 1]) linear_extrude(lip_h + 2) intersection() { wedge_2d(170, 280); translate(key_c) circle(r = 7); }
         // notch over the buzzer: it stands above the split, right under the
         // lip and bridge at the keyring end (the outer wall itself stays)
-        translate([buz_c[0] - buz_notch_w/2, wall - eps, split - lip_h - 1])
-          cube([buz_notch_w, clr + lip_t + 0.6, lip_h + 1 + floor_f + buz_body_h + buz_top_clear - split + 1]);
+        // From just past the corner post to the far side of the buzzer, so no
+        // thin sliver of lip is left standing on its own between them (it
+        // printed as a flimsy prong and an extra island for the nozzle to
+        // string between on the last layers)
+        translate([key_c[0] + 0.6, wall - eps, split - lip_h - 1])
+          cube([buz_c[0] + buz_notch_w/2 - key_c[0] - 0.6, clr + lip_t + 0.6, lip_h + 1 + floor_f + buz_body_h + buz_top_clear - split + 1]);
         // clear the PCB end at the USB-C wall
         translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
       }
