@@ -124,6 +124,9 @@ post_a    = [195, 262];  // angular span around the keyring centre (229 = the co
 post_h    = 3.0;         // how far it reaches below the split
 post_slot = post_h + 0.5;
 buz_c   = [16.8, wall + 12.4/2]; buz_d = 12.4; buz_h = 4.8;  // ring hole touches the end wall, clear of the keyring tube;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
+buz_body_h = 9.5;   // 12 mm active buzzer is ~9.5 mm tall: it stands ~1.6 mm above the split
+buz_top_clear = 2.5; // room above it for the soldered leads
+buz_notch_w = 14;   // the back half's lip and its bridge are cut away over the buzzer this wide
 buz_grip = 11.9;     // three crush ribs inside the ring: a 12 mm buzzer presses in snug
 btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 tactile
 btn_body_h = 3.5;    // switch body height (6x6 switches: 3.5 mm whatever the plunger length)
@@ -422,6 +425,10 @@ module back_half() {
         translate([key_c[0], key_c[1], split - lip_h - 1]) cylinder(d = key_od + 2*clr + 0.4, h = lip_h + 2);
         // the thin leftover of lip in the keyring corner (the post replaces it)
         translate([0, 0, split - lip_h - 1]) linear_extrude(lip_h + 2) intersection() { wedge_2d(170, 280); translate(key_c) circle(r = 7); }
+        // notch over the buzzer: it stands above the split, right under the
+        // lip and bridge at the keyring end (the outer wall itself stays)
+        translate([buz_c[0] - buz_notch_w/2, wall - eps, split - lip_h - 1])
+          cube([buz_notch_w, clr + lip_t + 0.6, lip_h + 1 + floor_f + buz_body_h + buz_top_clear - split + 1]);
         // clear the PCB end at the USB-C wall
         translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
       }
