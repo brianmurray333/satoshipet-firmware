@@ -133,6 +133,9 @@
   volatile bool wifiHasIp = false;
   volatile bool wifiDisconnectEvt = false;
   bool wifiConnecting = false;
+  // True only after a connect attempt failed; the radio being off on purpose
+  // (between polls, display off) is not a failure and shows no WiFi-off icon.
+  bool wifiLastConnectFailed = false;
   bool wifiFastAttempt = false;
   unsigned long wifiConnectStart = 0;
   const unsigned long WIFI_CONNECT_TIMEOUT_MS = 10000;
@@ -503,6 +506,7 @@
     switch (event) {
       case ARDUINO_EVENT_WIFI_STA_GOT_IP:
         wifiHasIp = true;
+        wifiLastConnectFailed = false;
         break;
       case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       case ARDUINO_EVENT_WIFI_STA_LOST_IP:
@@ -622,6 +626,7 @@
     }
     if (elapsed > WIFI_CONNECT_TIMEOUT_MS) {
       Serial.println(F("❌ WiFi connect timed out"));
+      wifiLastConnectFailed = true;
       wifiRadioOff();  // Save power until the next attempt
     }
   }
@@ -960,6 +965,7 @@
     delay(100);
 
     display.init();
+    setOLEDContrast(NORMAL_BRIGHTNESS);  // Setup and pairing screens at full brightness
   #ifdef DEBUG_LOGGING
     Serial.println(F("Display initialized"));
   #endif
@@ -1449,9 +1455,9 @@
     }
     
     // Multi-stage sleep transition: screensaver → facts → display OFF.
-    // An unpaired device only dims, so its pairing code stays visible and
-    // pairing polls keep running.
-    if (!notificationActive && !inMenuMode && !buttonPressed && !isScreensaverActive && (now - lastButtonPress > SCREENSAVER_TIMEOUT)) {
+    // Not while unpaired or onboarding: someone is reading the pairing code
+    // or the intro screens, and setup usually happens on USB power.
+    if (isPaired && onboardingStep == 0 && !notificationActive && !inMenuMode && !buttonPressed && !isScreensaverActive && (now - lastButtonPress > SCREENSAVER_TIMEOUT)) {
       isScreensaverActive = true;
       isBitcoinFactsActive = false;
       isDisplayOff = false;
@@ -1513,6 +1519,9 @@
         } else if (fetchGanamosConfig()) {
           isPaired = true;
           saveDeviceConfig(); // SAVE TO FLASH!
+          // A pet paired before this build may have dimmed on the code screen
+          isScreensaverActive = isBitcoinFactsActive = false;
+          setOLEDContrast(NORMAL_BRIGHTNESS);
           Serial.println("Successfully paired and saved to flash memory!");
           consecutiveConfig404s = 0;
           

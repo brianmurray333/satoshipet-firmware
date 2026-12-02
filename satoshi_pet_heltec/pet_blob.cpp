@@ -841,6 +841,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   static const uint8_t ICON_UPLOAD[] = {    // up arrow: feedings/scores waiting to upload
     0x10, 0x00, 0x38, 0x00, 0x54, 0x00, 0x92, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00, 0xFE, 0x00 };
   extern bool wifiConnecting;
+  extern bool wifiLastConnectFailed;
   extern bool syncPending;
   extern bool syncAttempted;
   const uint8_t* statusIcon = nullptr;
@@ -848,8 +849,8 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
     // Syncing (e.g. just woke up): animated ". .. ..." rather than a warning
     int dots = (millis() / 400) % 3 + 1;
     for (int i = 0; i < dots; i++) display.fillRect(128 - 18 - 11 + i * 3, 5, 2, 2);
-  } else if (WiFi.status() != WL_CONNECTED) {
-    statusIcon = ICON_WIFI_OFF;                 // couldn't connect
+  } else if (wifiLastConnectFailed && WiFi.status() != WL_CONNECTED) {
+    statusIcon = ICON_WIFI_OFF;                 // the last connect attempt failed
   } else if (getPendingSpendCount() || getPendingGameScoreCount()) {
     statusIcon = ICON_UPLOAD;
   } else if (syncAttempted && !lastSyncSucceeded) {
