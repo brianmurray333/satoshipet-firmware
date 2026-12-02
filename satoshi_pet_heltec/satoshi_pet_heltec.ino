@@ -13,6 +13,7 @@
   #include "espnow_comm.h"
   #include "pickleball.h"
 #include "game_rooms.h"
+#include "portal_style.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -858,8 +859,11 @@
   // access point, DNS and web server share a slow core and phones drop off or
   // fail to join. endConfigPortal() puts it back.
   void beginConfigPortal(WiFiManager& wm) {
-    static std::vector<const char*> menu = {"wifi", "info"};
+    static std::vector<const char*> menu = {"custom", "wifi", "info"};
     wm.setMenu(menu);
+    wm.setCustomMenuHTML(PORTAL_INTRO);
+    wm.setCustomHeadElement(PORTAL_HEAD);  // Ganamos look, see portal_style.h
+    wm.setTitle("Set up your pet");
     wm.setShowInfoUpdate(false);
     wm.setShowInfoErase(false);
     wm.setWebServerCallback([&wm]() {
@@ -1011,26 +1015,6 @@
     logCurrentPairingState();
     
     WiFiManager wm;
-    wm.setCustomHeadElement("<style>"
-      "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; "
-      "background: #f5f5f5; margin: 0; padding: 20px; }"
-      ".c { background: white; border-radius: 16px; padding: 40px; "
-      "box-shadow: 0 2px 20px rgba(0,0,0,0.08); max-width: 400px; margin: 40px auto; }"
-      "h1 { color: #1a1a1a; font-size: 32px; margin-bottom: 8px; font-weight: 600; }"
-      "h3 { color: #666; font-weight: 400; margin-bottom: 24px; font-size: 16px; }"
-      ".btn { background: #10b981; "
-      "border: none; color: white; padding: 14px 28px; border-radius: 10px; "
-      "font-size: 16px; font-weight: 500; cursor: pointer; transition: all 0.2s; "
-      "width: 100%; margin: 8px 0; }"
-      ".btn:hover { background: #059669; transform: translateY(-1px); "
-      "box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); }"
-      "input { border: 2px solid #e5e7eb; border-radius: 8px; padding: 12px; "
-      "font-size: 15px; width: 100%; margin: 8px 0; transition: border 0.2s; }"
-      "input:focus { outline: none; border-color: #10b981; }"
-      "label { color: #374151; font-weight: 500; font-size: 14px; }"
-      "</style>");
-    
-    wm.setTitle("Satoshi Pet Setup");
     wm.setConnectTimeout(10);        // 10 seconds to connect to saved network
     wm.setWiFiAutoReconnect(true);   // Auto-reconnect if connection drops
 
