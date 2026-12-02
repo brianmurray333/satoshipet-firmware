@@ -1,0 +1,321 @@
+#include "setup_portal.h"
+#include "portal_pages.h"
+#include <WiFi.h>
+#include <DNSServer.h>
+#include <algorithm>
+
+static const size_t MAX_LISTED = 15;
+static const unsigned long CONNECT_TIMEOUT_MS = 20000;
+
+// A small HTTP server that serves several connections at once. The core's
+// WebServer handles one connection at a time and waits up to 5 s for it to
+// send a request; iPhones open spare connections ahead of time, so a tap
+// could sit behind an idle one for seconds. Here idle connections just wait
+// in their own slot and are dropped after a few seconds.
+static const int MAX_CONNS = 6;
+static const size_t MAX_REQUEST = 2048;  // headers + form body; ours are tiny
+static const unsigned long CONN_IDLE_MS = 4000;
+
+struct Conn {
+  WiFiClient client;
+  std::string buf;
+  unsigned long lastData = 0;
+  bool open = false;
+};
+
+static Conn s_conns[MAX_CONNS];
+static std::vector<PortalNet> s_nets;
+static bool s_scanning = false;
+static std::string s_error;
+static std::string s_joinSsid, s_joinPass;
+static bool s_joinRequested = false;
+static unsigned long s_lastActivity = 0;
+static IPAddress s_ip;
+
+// Strongest entry per name, hidden networks dropped, best signal first.
+static void collectScan(int n) {
+  s_nets.clear();
+  for (int i = 0; i < n; i++) {
+    String name = WiFi.SSID(i);
+    if (name.length() == 0 || name.length() > PORTAL_SSID_MAX) continue;
+    std::string ssid(name.c_str());
+    int rssi = WiFi.RSSI(i);
+    bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+    auto same = std::find_if(s_nets.begin(), s_nets.end(), [&](const PortalNet &x) { return x.ssid == ssid; });
+    if (same != s_nets.end()) {
+      if (rssi > same->rssi) *same = {ssid, rssi, secure};
+      continue;
+    }
+    s_nets.push_back({ssid, rssi, secure});
+  }
+  std::sort(s_nets.begin(), s_nets.end(), [](const PortalNet &a, const PortalNet &b) { return a.rssi > b.rssi; });
+  if (s_nets.size() > MAX_LISTED) s_nets.resize(MAX_LISTED);
+  WiFi.scanDelete();
+}
+
+static void pollScan() {
+  if (!s_scanning) return;
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) return;
+  s_scanning = false;
+  if (n >= 0) collectScan(n);
+}
+
+static void writeAll(WiFiClient &c, const std::string &data) {
+  size_t sent = 0;
+  unsigned long start = millis();
+  while (sent < data.size() && c.connected() && millis() - start < 3000) {
+    size_t n = c.write((const uint8_t *)data.data() + sent, std::min<size_t>(1024, data.size() - sent));
+    if (n == 0) {
+      delay(2);
+      continue;
+    }
+    sent += n;
+  }
+}
+
+static void sendPage(WiFiClient &c, const std::string &html) {
+  std::string h = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
+                  "Connection: close\r\nContent-Length: " + std::to_string(html.size()) + "\r\n\r\n";
+  writeAll(c, h + html);
+}
+
+static void sendRedirectHome(WiFiClient &c) {
+  std::string loc = std::string("http://") + s_ip.toString().c_str() + "/";
+  writeAll(c, "HTTP/1.1 302 Found\r\nLocation: " + loc + "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+}
+
+// One complete request: method, path, query string and (for POST) form body.
+static void route(WiFiClient &c, const std::string &method, const std::string &path, const std::string &query,
+                  const std::string &body) {
+  s_lastActivity = millis();
+  if (path == "/" && method == "GET") {
+    pollScan();
+    sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
+  } else if (path == "/scan" && method == "GET") {
+    // Refresh: an async scan, so the page (and the phone's connection) stay up
+    if (!s_scanning && WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING) s_scanning = true;
+    s_error.clear();
+    sendRedirectHome(c);
+  } else if (path == "/join" && method == "GET") {
+    std::string ssid = portalFormValue(query, "s");
+    if (ssid.empty() || ssid.size() > PORTAL_SSID_MAX) return sendRedirectHome(c);
+    bool secure = !portalFormHas(query, "open");
+    for (const PortalNet &n : s_nets) {
+      if (n.ssid == ssid) secure = n.secure;
+    }
+    sendPage(c, portalPagePassword(ssid, secure));
+  } else if (path == "/connect" && method == "POST") {
+    std::string ssid = portalFormValue(body, "s");
+    std::string pass = portalFormValue(body, "p");
+    if (ssid.empty() || ssid.size() > PORTAL_SSID_MAX) {
+      s_error = "Pick a network first.";
+      return sendRedirectHome(c);
+    }
+    if (pass.size() > PORTAL_PASS_MAX || (!pass.empty() && pass.size() < PORTAL_PASS_MIN)) {
+      s_error = "That password is too short.";
+      return sendRedirectHome(c);
+    }
+    s_joinSsid = ssid;
+    s_joinPass = pass;
+    s_joinRequested = true;
+    s_error.clear();
+    sendPage(c, portalPageConnecting(ssid));
+  } else {
+    // Phones' captive-portal checks (and anything else) land on the list
+    sendRedirectHome(c);
+  }
+}
+
+static void closeConn(Conn &k) {
+  k.client.stop();
+  k.buf.clear();
+  k.buf.shrink_to_fit();
+  k.open = false;
+}
+
+// Returns true once the buffered request is complete (and handled).
+static bool tryHandle(Conn &k) {
+  size_t headEnd = k.buf.find("\r\n\r\n");
+  if (headEnd == std::string::npos) return false;
+  size_t lineEnd = k.buf.find("\r\n");
+  std::string line = k.buf.substr(0, lineEnd);
+  size_t sp1 = line.find(' ');
+  size_t sp2 = line.find(' ', sp1 + 1);
+  if (sp1 == std::string::npos || sp2 == std::string::npos) return true;  // malformed: just close
+  std::string method = line.substr(0, sp1);
+  std::string target = line.substr(sp1 + 1, sp2 - sp1 - 1);
+  size_t q = target.find('?');
+  std::string path = target.substr(0, q);
+  std::string query = q == std::string::npos ? "" : target.substr(q + 1);
+
+  size_t contentLength = 0;
+  std::string headers = k.buf.substr(lineEnd, headEnd - lineEnd);
+  std::string lower = headers;
+  std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return (char)tolower(ch); });
+  size_t cl = lower.find("\r\ncontent-length:");
+  if (cl != std::string::npos) contentLength = strtoul(lower.c_str() + cl + 17, nullptr, 10);
+  if (contentLength > MAX_REQUEST) return true;
+  if (k.buf.size() < headEnd + 4 + contentLength) return false;  // body still arriving
+
+  std::string body = k.buf.substr(headEnd + 4, contentLength);
+  route(k.client, method, path, query, body);
+  return true;
+}
+
+static void serviceHttp(WiFiServer &server) {
+  // Take every waiting connection, each into its own slot
+  while (true) {
+    WiFiClient nc = server.accept();
+    if (!nc) break;
+    int slot = -1;
+    for (int i = 0; i < MAX_CONNS; i++) {
+      if (!s_conns[i].open) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) {
+      // Full: drop the longest-idle connection to make room
+      slot = 0;
+      for (int i = 1; i < MAX_CONNS; i++) {
+        if (s_conns[i].lastData < s_conns[slot].lastData) slot = i;
+      }
+      closeConn(s_conns[slot]);
+    }
+    nc.setNoDelay(true);
+    s_conns[slot].client = nc;
+    s_conns[slot].buf.clear();
+    s_conns[slot].lastData = millis();
+    s_conns[slot].open = true;
+  }
+
+  for (Conn &k : s_conns) {
+    if (!k.open) continue;
+    int avail = k.client.available();
+    if (avail > 0) {
+      char tmp[256];
+      while (avail > 0 && k.buf.size() < MAX_REQUEST) {
+        int n = k.client.read((uint8_t *)tmp, std::min<int>(sizeof(tmp), avail));
+        if (n <= 0) break;
+        k.buf.append(tmp, n);
+        avail -= n;
+      }
+      k.lastData = millis();
+      if (tryHandle(k) || k.buf.size() >= MAX_REQUEST) {
+        closeConn(k);
+        continue;
+      }
+    }
+    if (!k.client.connected() || millis() - k.lastData > CONN_IDLE_MS) closeConn(k);
+  }
+}
+
+static void serviceFor(DNSServer &dns, WiFiServer &server, unsigned long ms) {
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    dns.processNextRequest();
+    serviceHttp(server);
+    delay(5);
+  }
+}
+
+// Try the chosen network with the portal still up. Leaves the access point
+// running on failure so the phone can come back and try again.
+static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
+  // Let the "Connecting" page reach the phone before the radio changes channel
+  serviceFor(dns, server, 600);
+  if (status) status("Connecting to", s_joinSsid.c_str());
+  Serial.print(F("Setup portal: joining "));
+  Serial.println(s_joinSsid.c_str());
+  WiFi.begin(s_joinSsid.c_str(), s_joinPass.empty() ? nullptr : s_joinPass.c_str());
+
+  unsigned long start = millis();
+  bool joined = false;
+  while (millis() - start < CONNECT_TIMEOUT_MS) {
+    dns.processNextRequest();
+    serviceHttp(server);
+    if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
+      joined = true;
+      break;
+    }
+    // A rejected password shows up within a few seconds; no point waiting 20
+    if (WiFi.status() == WL_CONNECT_FAILED && millis() - start > 3000) break;
+    delay(20);
+  }
+  s_joinPass.assign(s_joinPass.size(), '\0');  // don't leave it lying in RAM
+  s_joinPass.clear();
+  if (joined) return true;
+
+  Serial.println(F("Setup portal: join failed"));
+  WiFi.disconnect(false);  // stop retrying; the access point stays up
+  s_error = "Couldn't join " + s_joinSsid + ". Check the password and try again.";
+  if (status) status("Couldn't connect.", "Rejoin SatoshiPet-Setup");
+  s_lastActivity = millis();
+  return false;
+}
+
+bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status) {
+  // Full speed while serving: at 80 MHz phones drop off or fail to join
+  setCpuFrequencyMhz(240);
+  s_nets.clear();
+  s_error.clear();
+  s_scanning = false;
+  s_joinRequested = false;
+
+  // Scan once before the access point starts, so nobody is connected while
+  // the radio hops channels. No station connect runs during the portal for
+  // the same reason (a retrying connect drops phones off the access point).
+  WiFi.setAutoReconnect(false);
+  WiFi.persistent(true);  // a successful join is remembered across reboots
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false);
+  if (status) status("Looking for Wi-Fi...", nullptr);
+  int n = WiFi.scanNetworks();
+  if (n >= 0) collectScan(n);
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(apName);
+  WiFi.setSleep(false);  // no modem sleep: replies go out right away
+  delay(100);
+  s_ip = WiFi.softAPIP();
+
+  DNSServer dns;
+  dns.setErrorReplyCode(DNSReplyCode::NoError);
+  dns.start(53, "*", s_ip);  // every name resolves to the pet: captive portal
+
+  WiFiServer server(80);
+  server.begin();
+  server.setNoDelay(true);
+
+  if (status) status("On your phone, join", apName);
+  Serial.print(F("Setup portal up: "));
+  Serial.println(apName);
+
+  bool joined = false;
+  s_lastActivity = millis();
+  while (true) {
+    dns.processNextRequest();
+    serviceHttp(server);
+    pollScan();
+    if (s_joinRequested) {
+      s_joinRequested = false;
+      if (tryJoin(dns, server, status)) {
+        joined = true;
+        break;
+      }
+    }
+    if (timeoutMs && millis() - s_lastActivity > timeoutMs) break;
+    delay(1);
+  }
+
+  for (Conn &k : s_conns) {
+    if (k.open) closeConn(k);
+  }
+  server.end();
+  dns.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  setCpuFrequencyMhz(80);
+  return joined;
+}
