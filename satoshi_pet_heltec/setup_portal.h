@@ -6,7 +6,8 @@
 // a slow blocking scan on every visit and hidden pages (firmware upload,
 // erase) on an open network.
 //
-// Only four pages exist: /, /scan, /join and /connect. Everything else
+// Only four pages exist: /, /scan, /join and /connect (served by a small
+// multi-connection HTTP server in setup_portal.cpp). Everything else
 // redirects to / so phones open the captive sheet.
 
 #include <Arduino.h>

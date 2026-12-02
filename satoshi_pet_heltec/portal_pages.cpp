@@ -60,6 +60,14 @@ static std::string head(const char *title, const char *extraHead = "") {
   h += "</title><style>";
   h += PORTAL_CSS;
   h += "</style>";
+  // Instant feedback: the pet's small web server can take a moment, so a tap
+  // shows a spinner on the row (or "Joining..." on the button) right away.
+  h += "<script>document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a.net,a.icon');"
+       "if(a){a.classList.add('busy');document.body.classList.add('wait')}});"
+       "document.addEventListener('submit',function(e){var b=e.target.querySelector('button');"
+       "if(b){b.disabled=true;b.classList.add('busy');b.textContent='Joining...'}});"
+       "window.addEventListener('pageshow',function(){document.body.classList.remove('wait');"
+       "document.querySelectorAll('.busy').forEach(function(x){x.classList.remove('busy')})})</script>";
   h += extraHead;
   h += "</head><body><div class='wrap'>";
   return h;
@@ -139,3 +147,50 @@ std::string portalPageConnecting(const std::string &ssid) {
   p += FOOT;
   return p;
 }
+
+static int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static std::string urlDecode(const std::string &s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); i++) {
+    if (s[i] == '+') {
+      out += ' ';
+    } else if (s[i] == '%' && i + 2 < s.size() && hexVal(s[i + 1]) >= 0 && hexVal(s[i + 2]) >= 0) {
+      out += (char)(hexVal(s[i + 1]) * 16 + hexVal(s[i + 2]));
+      i += 2;
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
+static bool findKey(const std::string &encoded, const char *key, std::string *value) {
+  std::string k(key);
+  size_t pos = 0;
+  while (pos <= encoded.size()) {
+    size_t end = encoded.find('&', pos);
+    if (end == std::string::npos) end = encoded.size();
+    std::string pair = encoded.substr(pos, end - pos);
+    size_t eq = pair.find('=');
+    if (urlDecode(pair.substr(0, eq)) == k) {
+      if (value) *value = eq == std::string::npos ? "" : urlDecode(pair.substr(eq + 1));
+      return true;
+    }
+    pos = end + 1;
+  }
+  return false;
+}
+
+std::string portalFormValue(const std::string &encoded, const char *key) {
+  std::string v;
+  findKey(encoded, key, &v);
+  return v;
+}
+
+bool portalFormHas(const std::string &encoded, const char *key) { return findKey(encoded, key, nullptr); }

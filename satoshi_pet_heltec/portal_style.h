@@ -46,5 +46,10 @@ button:disabled{opacity:.4}
 .center{text-align:center}
 .spin{width:34px;height:34px;margin:13px auto 21px;border:3px solid rgba(100,116,139,.25);border-top-color:var(--g);border-radius:50%;animation:spin .9s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+.net.busy{border-color:var(--g)}
+.net.busy .bars,.net.busy svg{display:none}
+.net.busy:after{content:'';width:16px;height:16px;flex:none;border:2px solid rgba(100,116,139,.3);border-top-color:var(--g);border-radius:50%;animation:spin .8s linear infinite}
+.icon.busy svg{animation:spin .8s linear infinite}
+body.wait .net:not(.busy){opacity:.5;pointer-events:none}
 @media(prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 )CSS";

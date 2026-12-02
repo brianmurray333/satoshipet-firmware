@@ -40,6 +40,14 @@ int main() {
   assert(!has(p, "<script>x"));
   assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
   assert(portalHtmlEscape(std::string("a\x01" "b")) == "a&#65533;b");
+  // Form/query decoding
+  assert(portalFormValue("s=fun+ny%26cat&p=a%3Db", "s") == "fun ny&cat");
+  assert(portalFormValue("s=fun+ny%26cat&p=a%3Db", "p") == "a=b");
+  assert(portalFormValue("s=x", "p").empty() && !portalFormHas("s=x", "p"));
+  assert(portalFormHas("s=x&open=1", "open") && portalFormHas("open", "open"));
+  assert(portalFormValue("s=%zz%4", "s") == "%zz%4");
+  // Tap feedback script is on every page
+  assert(has(portalPagePassword("x", true), "Joining..."));
   puts("portal pages ok");
 }
 '''

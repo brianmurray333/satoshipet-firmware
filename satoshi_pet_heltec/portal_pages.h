@@ -33,3 +33,8 @@ std::string portalPagePassword(const std::string &ssid, bool secure);
 // Shown while the pet tries the network. The phone drops off the setup
 // network now, so the pet's own screen shows the result.
 std::string portalPageConnecting(const std::string &ssid);
+
+// Value of `key` in a query string or form body ("a=1&b=x%20y"), URL-decoded
+// ('+' is a space). Empty when absent.
+std::string portalFormValue(const std::string &encoded, const char *key);
+bool portalFormHas(const std::string &encoded, const char *key);
