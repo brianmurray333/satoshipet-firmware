@@ -29,13 +29,21 @@ label{display:block;margin:13px 0 5px;font-size:14px;font-weight:600}
 input:not([type=checkbox]){display:block;box-sizing:border-box;width:100%;height:48px;margin:0;padding:0 13px;border:1px solid var(--bd);border-radius:13px;background:var(--card);color:var(--fg);font-family:inherit;font-size:16px;-webkit-appearance:none}
 input:not([type=checkbox]):focus{outline:0;border-color:var(--g);box-shadow:0 0 0 3px rgba(22,163,74,.2)}
 input::placeholder{color:var(--mu);opacity:.7}
-input[type=checkbox]{width:18px;height:18px;margin:13px 8px 0 0;vertical-align:middle;accent-color:var(--g)}
-label[for=showpass]{display:inline;margin:0;font-weight:500;color:var(--mu)}
+#p{margin-bottom:13px}
+input[type=checkbox]{width:20px;height:20px;margin:0 8px 0 0;vertical-align:middle;accent-color:var(--g)}
+label[for=showpass]{display:inline;margin:0;font-weight:500;line-height:20px;vertical-align:middle;color:var(--mu)}
 .wrap>div:not(.msg){display:flex;align-items:center;box-sizing:border-box;margin:0 0 8px;padding:13px 16px;border:1px solid var(--bd);border-radius:13px;background:var(--card)}
 .wrap>div:not(.msg) a{flex:1;color:var(--fg);font-weight:600;text-decoration:none}
 .q{float:none;opacity:.55}
 .msg{box-sizing:border-box;margin:21px 0 0;padding:13px 16px;border:1px solid var(--bd);border-left:4px solid var(--mu);border-radius:13px;background:var(--soft);color:var(--fg);font-size:14px}
 .msg.S{border-left-color:var(--g)}.msg.D{border-left-color:var(--red)}
+/* Saved page: WiFiManager's fixed text is swapped for plainer words and a spinner */
+.wrap>.msg:first-child{padding:34px 21px 26px;border:1px solid var(--bd);text-align:center;font-size:0}
+.wrap>.msg:first-child br{display:none}
+.wrap>.msg:first-child:before{content:'';display:block;width:34px;height:34px;margin:0 auto 21px;border:3px solid rgba(100,116,139,.25);border-top-color:var(--g);border-radius:50%;animation:spin .9s linear infinite}
+.wrap>.msg:first-child:after{content:'Your pet is joining your Wi\2011 Fi. Your phone will leave this network now, so watch the pet\2019 s screen. If it can\2019 t connect, SatoshiPet\2011 Setup comes back so you can try again.';font-size:15px;line-height:1.5}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.wrap>.msg:first-child:before{animation-duration:2.4s}}
 hr{margin:8px 0 13px;border:0;border-top:1px solid var(--bd)}
 dl{margin:0}dt{font-size:13px;font-weight:500;color:var(--mu)}dd{margin:0 0 13px;padding:0;font-weight:600;word-break:break-all}
 progress{width:100%;accent-color:var(--g)}
