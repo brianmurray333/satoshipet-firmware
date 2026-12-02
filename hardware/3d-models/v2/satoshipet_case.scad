@@ -107,7 +107,7 @@ well_holes = 2;     // holes cleared per row
 well_pad   = 1.8;   // extra length past the outer hole centres (covers ±0.5 mm)
 
 /* ---------- screen window ---------- */
-win_cx = 13.3;                 // across: ~3 mm toward one pin row (fit confirmed on the v2 print)
+win_cx = 14.7;                 // across: 13.3 on the v2 print showed the glass edge along one long side and clipped the last pixel row on the other; +1.4 mm centres the lit area
 win_cy = L - wall - 31.0 - stop_play/2;  // along: OLED centre is 31.0 mm from the PCB's USB-C end
 win_x  = 13.5; win_y  = 25;    // the OLED's dark area measured 25 mm long on the board
 win_chamfer = true;            // 45 deg bevel out to the front face
