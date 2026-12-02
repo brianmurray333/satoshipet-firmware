@@ -109,7 +109,7 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
        "<label for='os'>Network name</label>"
        "<input type='text' id='os' name='s' maxlength='32' autocapitalize='none' autocorrect='off' spellcheck='false'>"
        "<label for='op'>Password</label>"
-       "<input type='password' id='op' name='p' maxlength='64' placeholder='Leave empty if none'>"
+       "<input type='text' class='pw' id='op' name='p' maxlength='64' placeholder='Leave empty if none' autocomplete='off' autocapitalize='none' autocorrect='off' spellcheck='false'>"
        "<button id='ob' disabled>Join</button></form></details>"
        "<script>(function(){var s=document.getElementById('os'),p=document.getElementById('op'),b=document.getElementById('ob');"
        "function u(){b.disabled=!s.value||(p.value.length>0&&p.value.length<8)}s.oninput=p.oninput=u})()</script>";
@@ -117,6 +117,10 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
   return p;
 }
 
+// The password fields are text inputs masked with CSS (class 'pw'), not
+// type=password: iOS treats a lone password field as a new account and
+// offers to generate a "strong password", which is wrong for an existing
+// WiFi password.
 std::string portalPagePassword(const std::string &ssid, bool secure) {
   std::string name = portalHtmlEscape(ssid);
   std::string p = head("Set up your pet");
@@ -126,12 +130,12 @@ std::string portalPagePassword(const std::string &ssid, bool secure) {
   p += "<input type='hidden' name='s' value='" + name + "'>";
   if (secure) {
     p += "<label for='p'>Password</label>"
-         "<input type='password' id='p' name='p' maxlength='64' autofocus autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go'>"
+         "<input type='text' class='pw' id='p' name='p' maxlength='64' autofocus autocomplete='off' autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go'>"
          "<label class='show'><input type='checkbox' id='sh'>Show password</label>"
          "<button id='b' disabled>Join</button></form>"
          "<script>(function(){var p=document.getElementById('p'),b=document.getElementById('b');"
          "p.oninput=function(){b.disabled=p.value.length<8};"
-         "document.getElementById('sh').onchange=function(){p.type=this.checked?'text':'password'}})()</script>";
+         "document.getElementById('sh').onchange=function(){p.classList.toggle('pw',!this.checked)}})()</script>";
   } else {
     p += "<p class='muted'>This network has no password.</p><button>Join</button></form>";
   }

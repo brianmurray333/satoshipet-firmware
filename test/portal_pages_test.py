@@ -33,9 +33,9 @@ int main() {
   // Password page: SSID escaped in the heading and the hidden field
   p = portalPagePassword(evil, true);
   assert(!has(p, "<script>x") && has(p, "value='&lt;script&gt;"));
-  assert(has(p, "type='password'") && has(p, "disabled>Join"));
+  assert(has(p, "class='pw'") && !has(p, "type='password'") && has(p, "disabled>Join"));
   p = portalPagePassword("Cafe", false);
-  assert(!has(p, "type='password'") && has(p, "no password"));
+  assert(!has(p, "class='pw'") && has(p, "no password"));
   p = portalPageConnecting(evil);
   assert(!has(p, "<script>x"));
   assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
