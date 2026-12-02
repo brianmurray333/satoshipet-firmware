@@ -1,0 +1,128 @@
+#include "portal_pages.h"
+#include "portal_style.h"
+
+std::string portalHtmlEscape(const std::string &s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (char c : s) {
+    switch (c) {
+      case '&': out += "&amp;"; break;
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      case '"': out += "&quot;"; break;
+      case '\'': out += "&#39;"; break;
+      default:
+        // Control characters have no business in a network name
+        if ((unsigned char)c < 0x20 || c == 0x7f) out += "&#65533;";
+        else out += c;
+    }
+  }
+  return out;
+}
+
+std::string portalUrlEncode(const std::string &s) {
+  static const char *hex = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : s) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+      out += (char)c;
+    } else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 15];
+    }
+  }
+  return out;
+}
+
+static const char *LOCK_SVG =
+    "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.5' stroke-linecap='round' aria-label='Password'>"
+    "<rect x='5' y='11' width='14' height='10' rx='2'/><path d='M8 11V7a4 4 0 0 1 8 0v4'/></svg>";
+static const char *REFRESH_SVG =
+    "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
+    "<path d='M21 12a9 9 0 1 1-3-6.7L21 8'/><path d='M21 3v5h-5'/></svg>";
+
+static std::string head(const char *title, const char *extraHead = "") {
+  std::string h =
+      "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+      "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+      "<title>";
+  h += title;
+  h += "</title><style>";
+  h += PORTAL_CSS;
+  h += "</style>";
+  h += extraHead;
+  h += "</head><body><div class='wrap'>";
+  return h;
+}
+
+static const char *FOOT = "</div></body></html>";
+
+static int bars(int rssi) { return rssi >= -60 ? 3 : rssi >= -72 ? 2 : 1; }
+
+std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning, const std::string &error) {
+  // While scanning, reload every 2 s until the list is ready
+  std::string p = head("Set up your pet", scanning ? "<meta http-equiv='refresh' content='2;url=/'>" : "");
+  p += "<div class='head'><h1>Choose your Wi&#8209;Fi</h1>";
+  if (!scanning) p += std::string("<a class='icon' href='/scan' aria-label='Refresh'>") + REFRESH_SVG + "</a>";
+  p += "</div>";
+  if (!error.empty()) p += "<div class='err' role='alert'>" + portalHtmlEscape(error) + "</div>";
+
+  if (scanning) {
+    p += "<div class='spin'></div><p class='muted center'>Looking for networks...</p>";
+  } else if (nets.empty()) {
+    p += "<p class='muted center'>No networks found. Tap refresh to look again.</p>";
+  } else {
+    for (const PortalNet &n : nets) {
+      p += "<a class='net' href='/join?s=" + portalUrlEncode(n.ssid) + (n.secure ? "" : "&amp;open=1") + "'>";
+      p += "<span class='n'>" + portalHtmlEscape(n.ssid) + "</span>";
+      if (n.secure) p += LOCK_SVG;
+      p += "<span class='bars s" + std::to_string(bars(n.rssi)) + "' aria-hidden='true'><i></i><i></i><i></i></span></a>";
+    }
+  }
+
+  // Escape hatch for a network that isn't listed (hidden, or out of range of the scan)
+  p += "<details><summary>Other network</summary>"
+       "<form method='POST' action='/connect' autocomplete='off'>"
+       "<label for='os'>Network name</label>"
+       "<input type='text' id='os' name='s' maxlength='32' autocapitalize='none' autocorrect='off' spellcheck='false'>"
+       "<label for='op'>Password</label>"
+       "<input type='password' id='op' name='p' maxlength='64' placeholder='Leave empty if none'>"
+       "<button id='ob' disabled>Join</button></form></details>"
+       "<p class='muted note'>Your pet works with 2.4&nbsp;GHz Wi&#8209;Fi.</p>"
+       "<script>(function(){var s=document.getElementById('os'),p=document.getElementById('op'),b=document.getElementById('ob');"
+       "function u(){b.disabled=!s.value||(p.value.length>0&&p.value.length<8)}s.oninput=p.oninput=u})()</script>";
+  p += FOOT;
+  return p;
+}
+
+std::string portalPagePassword(const std::string &ssid, bool secure) {
+  std::string name = portalHtmlEscape(ssid);
+  std::string p = head("Set up your pet");
+  p += "<a class='back' href='/'>&#8249; Networks</a>";
+  p += "<div class='head'><h1>" + name + "</h1></div>";
+  p += "<form method='POST' action='/connect' autocomplete='off'>";
+  p += "<input type='hidden' name='s' value='" + name + "'>";
+  if (secure) {
+    p += "<label for='p'>Password</label>"
+         "<input type='password' id='p' name='p' maxlength='64' autofocus autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go'>"
+         "<label class='show'><input type='checkbox' id='sh'>Show password</label>"
+         "<button id='b' disabled>Join</button></form>"
+         "<script>(function(){var p=document.getElementById('p'),b=document.getElementById('b');"
+         "p.oninput=function(){b.disabled=p.value.length<8};"
+         "document.getElementById('sh').onchange=function(){p.type=this.checked?'text':'password'}})()</script>";
+  } else {
+    p += "<p class='muted'>This network has no password.</p><button>Join</button></form>";
+  }
+  p += FOOT;
+  return p;
+}
+
+std::string portalPageConnecting(const std::string &ssid) {
+  std::string p = head("Connecting");
+  p += "<div class='center'><div class='spin'></div>";
+  p += "<h1>Connecting to " + portalHtmlEscape(ssid) + "</h1>";
+  p += "<p class='muted'>Watch your pet's screen for the result.</p></div>";
+  p += FOOT;
+  return p;
+}

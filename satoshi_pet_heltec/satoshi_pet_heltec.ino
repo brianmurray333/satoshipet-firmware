@@ -1,7 +1,6 @@
   #include <Wire.h>
   #include <WiFi.h>
   #include "HT_SSD1306Wire.h"
-  #include <WiFiManager.h>
   #include <HTTPClient.h>
   #include <ArduinoJson.h>
   #include <time.h>
@@ -13,7 +12,7 @@
   #include "espnow_comm.h"
   #include "pickleball.h"
 #include "game_rooms.h"
-#include "portal_style.h"
+#include "setup_portal.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -531,6 +530,19 @@
     wifiHasIp = false;
   }
 
+  // Whether the WiFi driver has a network saved from an earlier setup.
+  bool hasSavedWifi() {
+  #ifdef WOKWI_SIMULATOR
+    return true;
+  #else
+    WiFi.mode(WIFI_STA);  // the driver must be up to read its saved config
+    wifi_config_t conf;
+    memset(&conf, 0, sizeof(conf));
+    if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK) return false;
+    return conf.sta.ssid[0] != 0;
+  #endif
+  }
+
   // Issue one WiFi.begin(). Fast path pins the cached BSSID/channel (skips the
   // full scan); the fallback uses the stored SSID/password without pinning so
   // the driver config is unpinned again if the AP changed.
@@ -542,7 +554,7 @@
     (void)allowFast;
     WiFi.begin("Wokwi-GUEST", "", 6);
   #else
-    // Credentials saved by WiFiManager live in the WiFi driver's NVS config.
+    // Credentials saved by the setup portal live in the WiFi driver's NVS config.
     char ssid[33] = {0};
     char pass[65] = {0};
     wifi_config_t conf;
@@ -851,39 +863,20 @@
     Serial.println("Game bonus: Happiness " + String(oldHappiness) + " → " + String(petStats.happiness));
   }
 
-  // Shared by both WiFi setup portals.
-  //
-  // The portal is an open access point anyone nearby can join, so it serves
-  // WiFi setup and device info only. WiFiManager always registers /update
-  // (firmware upload), /u (its upload target), /erase, /restart and /exit;
-  // hiding their buttons does not remove them. The web server runs the first
-  // handler registered for a path, and this callback runs before WiFiManager
-  // adds its own, so those paths answer 404 instead. Without this, anyone in
-  // range during setup could flash their own firmware, which would then read
-  // the pairing secrets kept in flash.
-  //
-  // The CPU also runs at full speed while the portal is up: at 80 MHz the
-  // access point, DNS and web server share a slow core and phones drop off or
-  // fail to join. endConfigPortal() puts it back.
-  void beginConfigPortal(WiFiManager& wm) {
-    static std::vector<const char*> menu = {"custom", "wifi", "info"};
-    wm.setMenu(menu);
-    wm.setCustomMenuHTML(PORTAL_INTRO);
-    wm.setCustomHeadElement(PORTAL_HEAD);  // Ganamos look, see portal_style.h
-    wm.setTitle("Set up your pet");
-    wm.setShowInfoUpdate(false);
-    wm.setShowInfoErase(false);
-    wm.setWebServerCallback([&wm]() {
-      static const char* const blocked[] = {"/update", "/u", "/erase", "/restart", "/exit", "/param", "/paramsave"};
-      for (const char* path : blocked) {
-        wm.server->on(path, HTTP_ANY, [&wm]() { wm.server->send(404, "text/plain", "Not found"); });
-      }
-    });
-    setCpuFrequencyMhz(240);
-  }
-
-  void endConfigPortal() {
-    setCpuFrequencyMhz(80);
+  // The setup portal's progress on the pet's own screen.
+  void drawPortalStatus(const char* line1, const char* line2) {
+    display.clear();
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 12, "WiFi setup");
+    display.drawString(64, line2 ? 26 : 34, line1);
+    if (line2) {
+      String l2(line2);
+      display.setFont(display.getStringWidth(l2) <= 128 ? ArialMT_Plain_16 : ArialMT_Plain_10);
+      while (l2.length() && display.getStringWidth(l2) > 128) l2.remove(l2.length() - 1);
+      display.drawString(64, 40, l2);
+    }
+    display.display();
   }
 
   // Enter WiFi config portal to connect to a new network
@@ -901,29 +894,14 @@
       display.init();
     }
     
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 10, "WiFi Setup Mode");
-    display.drawString(64, 28, "Connect to:");
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 42, "SatoshiPet-Setup");
-    display.display();
-    
     // Disconnect from any existing connection
     ganamosHttpReset();
     WiFi.disconnect(true);
     wifiConnecting = false;
     delay(100);
     
-    WiFiManager wm;
-    wm.setConfigPortalTimeout(180);  // 3 minute timeout
-    wm.setConnectTimeout(30);
-    beginConfigPortal(wm);
-    
-    // This will block until connected or timeout
-    bool connected = wm.startConfigPortal("SatoshiPet-Setup");
-    endConfigPortal();
+    // Blocks until a network is joined, or 3 minutes pass with nobody using it
+    bool connected = runSetupPortal("SatoshiPet-Setup", 180000, drawPortalStatus);
     
     if (connected) {
       Serial.println(F("✅ WiFi connected via config portal!"));
@@ -1022,29 +1000,25 @@
 #endif
     logCurrentPairingState();
     
-    WiFiManager wm;
-    wm.setConnectTimeout(10);        // 10 seconds to connect to saved network
-    wm.setWiFiAutoReconnect(true);   // Auto-reconnect if connection drops
-
     if (!hadSavedConfigOnBoot) {
       // ===== UNPAIRED DEVICE: WiFi setup is REQUIRED before pairing =====
       Serial.println(F("No saved config - WiFi setup required for pairing"));
       
-      // Show "Connect to WiFi" message on display
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 10, "WiFi Setup Required");
-      display.drawString(64, 28, "Connect to WiFi:");
-      display.setFont(ArialMT_Plain_16);
-      display.drawString(64, 44, "SatoshiPet-Setup");
-      display.display();
-      
-      // Start config portal - blocks until WiFi configured or timeout
-      wm.setConfigPortalTimeout(0);  // No timeout - wait forever for WiFi setup
-      beginConfigPortal(wm);
-      bool wifiConfigured = wm.autoConnect("SatoshiPet-Setup");
-      endConfigPortal();
+      // A network saved earlier (e.g. before an unpair) is tried first;
+      // otherwise, or if it fails, the setup portal waits for one.
+      bool wifiConfigured = false;
+      if (hasSavedWifi()) {
+        drawPortalStatus("Joining saved Wi-Fi...", nullptr);
+        wifiStartConnect();
+        while (wifiConnecting) {
+          wifiService();
+          delay(50);
+        }
+        wifiConfigured = wifiReady();
+      }
+      if (!wifiConfigured) {
+        wifiConfigured = runSetupPortal("SatoshiPet-Setup", 0, drawPortalStatus);
+      }
       
       if (wifiConfigured && WiFi.status() == WL_CONNECTED) {
         Serial.print(F("WiFi configured and connected: "));

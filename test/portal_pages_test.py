@@ -1,0 +1,51 @@
+"""Host checks of the WiFi setup portal pages (satoshi_pet_heltec/portal_pages.cpp).
+Run: python3 test/portal_pages_test.py (requires clang++ or g++).
+Network names are broadcast by anyone nearby, so a hostile SSID must never
+reach a page unescaped.
+"""
+from pathlib import Path
+import shutil, subprocess, tempfile
+
+root = Path(__file__).resolve().parents[1] / 'satoshi_pet_heltec'
+main = r'''
+#include "portal_pages.h"
+#include <cassert>
+#include <cstdio>
+static bool has(const std::string &h, const char *s) { return h.find(s) != std::string::npos; }
+int main() {
+  const std::string evil = "<script>x</script>\"'&";
+  std::vector<PortalNet> nets = {{"funnycat", -50, true}, {evil, -70, true}, {"Cafe", -85, false}};
+  std::string p = portalPageNetworks(nets, false, "");
+  assert(!has(p, "<script>x"));
+  assert(has(p, "&lt;script&gt;x&lt;/script&gt;&quot;&#39;&amp;"));
+  assert(has(p, "/join?s=%3Cscript%3Ex%3C%2Fscript%3E%22%27%26"));
+  assert(has(p, "/join?s=Cafe&amp;open=1"));
+  assert(has(p, "class='bars s3'") && has(p, "class='bars s2'") && has(p, "class='bars s1'"));
+  assert(has(p, "Other network") && has(p, "href='/scan'"));
+  assert(!has(p, "No AP set"));
+  // Error text is escaped too (it can contain the SSID)
+  p = portalPageNetworks(nets, false, "Couldn't join " + evil);
+  assert(!has(p, "<script>x") && has(p, "role='alert'"));
+  // Scanning: spinner and auto-reload, no refresh link
+  p = portalPageNetworks({}, true, "");
+  assert(has(p, "http-equiv='refresh'") && !has(p, "href='/scan'"));
+  // Password page: SSID escaped in the heading and the hidden field
+  p = portalPagePassword(evil, true);
+  assert(!has(p, "<script>x") && has(p, "value='&lt;script&gt;"));
+  assert(has(p, "type='password'") && has(p, "disabled>Join"));
+  p = portalPagePassword("Cafe", false);
+  assert(!has(p, "type='password'") && has(p, "no password"));
+  p = portalPageConnecting(evil);
+  assert(!has(p, "<script>x"));
+  assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
+  assert(portalHtmlEscape(std::string("a\x01" "b")) == "a&#65533;b");
+  puts("portal pages ok");
+}
+'''
+cxx = shutil.which('clang++') or shutil.which('g++')
+with tempfile.TemporaryDirectory() as d:
+    t = Path(d) / 't.cpp'
+    t.write_text(main)
+    exe = Path(d) / 't'
+    subprocess.run([cxx, '-std=c++17', '-I', str(root), str(t), str(root / 'portal_pages.cpp'), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
