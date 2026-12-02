@@ -830,7 +830,9 @@
       } else if (ev == PRESS_HOLD) {
         lastButtonPress = millis();
         bool back = strcmp(options[selected], "Back") == 0;
-        if (back) playMenuSelectTone();
+        // Every pick sounds, like the other menus. A caller that hands off to
+        // a blocking screen replays it blocking, which restarts the same tone.
+        playMenuSelectTone();
         return back ? -1 : selected;
       }
       holdPressDrawBar(display);
