@@ -42,6 +42,15 @@ static const char *REFRESH_SVG =
     "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
     "<path d='M21 12a9 9 0 1 1-3-6.7L21 8'/><path d='M21 3v5h-5'/></svg>";
 
+// The satoshipet.com icon: purple-to-blue circle with the cat
+static const char *PET_ICON_SVG =
+    "<svg class='pet' viewBox='0 0 48 48' aria-hidden='true'><defs><linearGradient id='pg' x1='0' y1='0' x2='1' y2='1'>"
+    "<stop offset='0' stop-color='#a78bfa'/><stop offset='1' stop-color='#3b82f6'/></linearGradient></defs>"
+    "<circle cx='24' cy='24' r='24' fill='url(#pg)'/>"
+    "<g transform='translate(12 12)' stroke='#fff' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round'>"
+    "<path d='M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3.1-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z'/>"
+    "<path d='M8 14v.5M16 14v.5M11.25 16.25h1.5L12 17l-.75-.75Z'/></g></svg>";
+
 static std::string head(const char *title, const char *extraHead = "") {
   std::string h =
       "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
@@ -63,7 +72,12 @@ static int bars(int rssi) { return rssi >= -60 ? 3 : rssi >= -72 ? 2 : 1; }
 std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning, const std::string &error) {
   // While scanning, reload every 2 s until the list is ready
   std::string p = head("Set up your pet", scanning ? "<meta http-equiv='refresh' content='2;url=/'>" : "");
-  p += "<div class='head'><h1>Choose your Wi&#8209;Fi</h1>";
+  p += "<div class='intro'>";
+  p += PET_ICON_SVG;
+  p += "<h1>Set up your pet</h1>"
+       "<p class='muted'>Connect your pet to your home Wi&#8209;Fi so it can earn sats. "
+       "It works with 2.4&nbsp;GHz networks only.</p></div>";
+  p += "<div class='head'><h2>Choose your Wi&#8209;Fi</h2>";
   if (!scanning) p += std::string("<a class='icon' href='/scan' aria-label='Refresh'>") + REFRESH_SVG + "</a>";
   p += "</div>";
   if (!error.empty()) p += "<div class='err' role='alert'>" + portalHtmlEscape(error) + "</div>";
@@ -89,7 +103,6 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
        "<label for='op'>Password</label>"
        "<input type='password' id='op' name='p' maxlength='64' placeholder='Leave empty if none'>"
        "<button id='ob' disabled>Join</button></form></details>"
-       "<p class='muted note'>Your pet works with 2.4&nbsp;GHz Wi&#8209;Fi.</p>"
        "<script>(function(){var s=document.getElementById('os'),p=document.getElementById('op'),b=document.getElementById('ob');"
        "function u(){b.disabled=!s.value||(p.value.length>0&&p.value.length<8)}s.oninput=p.oninput=u})()</script>";
   p += FOOT;

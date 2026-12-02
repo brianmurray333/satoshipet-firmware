@@ -11,6 +11,11 @@ body{margin:0;padding:21px 16px 34px;background:var(--bg);color:var(--fg);font:1
 .wrap{max-width:420px;margin:0 auto;padding:21px;background:var(--card);border:1px solid var(--bd);border-radius:21px;box-shadow:0 8px 34px rgba(15,23,42,.06)}
 .head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 13px}
 h1{margin:0;font-size:21px;line-height:1.3;font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere}
+h2{margin:0;font-size:16px;line-height:1.4;font-weight:700}
+.intro{margin:13px 0 21px;text-align:center}
+.intro h1{font-size:26px;line-height:1.2;letter-spacing:-.02em}
+.intro p{margin:8px 0 0;font-size:15px}
+.pet{display:block;width:55px;height:55px;margin:0 auto 13px;filter:drop-shadow(0 0 10px rgba(139,92,246,.45))}
 .icon{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;color:var(--mu);text-decoration:none}
 .icon:active{background:var(--soft)}
 .icon svg{width:20px;height:20px}

@@ -23,6 +23,7 @@ int main() {
   assert(has(p, "class='bars s3'") && has(p, "class='bars s2'") && has(p, "class='bars s1'"));
   assert(has(p, "Other network") && has(p, "href='/scan'"));
   assert(!has(p, "No AP set"));
+  assert(has(p, "Set up your pet") && has(p, "class='pet'") && has(p, "2.4&nbsp;GHz"));
   // Error text is escaped too (it can contain the SSID)
   p = portalPageNetworks(nets, false, "Couldn't join " + evil);
   assert(!has(p, "<script>x") && has(p, "role='alert'"));
