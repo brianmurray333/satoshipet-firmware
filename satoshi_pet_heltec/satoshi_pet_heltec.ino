@@ -179,6 +179,7 @@
 #endif
   float cachedBatteryVoltage = 0.0f;
   unsigned long lastBatteryVoltageSample = 0;
+  bool batteryVoltageSampled = false;  // a 0 V reading (USB, no battery) is a valid cached value too
   uint8_t NORMAL_BRIGHTNESS = 255;  // Full brightness (non-const so it can be extern)
   uint8_t DIM_BRIGHTNESS = 10;      // Dimmed brightness (much lower for V2.0+ boards that don't respond well to contrast)
   bool isScreensaverActive = false;
@@ -297,7 +298,7 @@
 
   float getBatteryVoltage() {
     unsigned long now = millis();
-    if (cachedBatteryVoltage > 0.0f &&
+    if (batteryVoltageSampled &&
         now - lastBatteryVoltageSample < BATTERY_CHECK_INTERVAL) {
       return cachedBatteryVoltage;
     }
@@ -318,10 +319,15 @@
     int rawADC = analogRead(VBAT_PIN);
     int rawMillivolts = analogReadMilliVolts(VBAT_PIN);
     
+  #ifdef DEBUG_LOGGING
     Serial.println("🔋 ADC Debug: pin=" + String(VBAT_PIN) + " ctrl=" + String(ADC_CTRL));
     Serial.println("   Raw ADC value: " + String(rawADC) + " (0-4095 range)");
     Serial.println("   Raw millivolts: " + String(rawMillivolts) + " mV");
     Serial.println("   After 4.9x multiplier: " + String(rawMillivolts / 1000.0 * 4.9, 2) + " V");
+  #else
+    (void)rawADC;
+    (void)rawMillivolts;
+  #endif
     
     // Average 4 samples for stable reading (reduced from 8 for faster response)
     float sum = 0;
@@ -344,19 +350,23 @@
     float voltage = smoothedVoltage;
     cachedBatteryVoltage = voltage;
     lastBatteryVoltageSample = now;
+    batteryVoltageSampled = true;
 
     // Disable the divider between samples so its resistor
     // path does not continuously drain the battery.
     digitalWrite(ADC_CTRL, LOW);
     
-    // Sanity check for disconnected battery or bad reading
-    if (voltage < 0.1) {
-      Serial.println("⚠️  Warning: Battery read near 0 V – check cable or battery health.");
-    } else if (voltage < 3.0 && voltage > 0.1) {
-      Serial.println("⚠️  Warning: Voltage < 3.0V - battery critically low");
+    // Log only when the reading moves noticeably, not on every sample
+    static float loggedVoltage = -1.0f;
+    if (loggedVoltage < 0.0f || fabsf(voltage - loggedVoltage) >= 0.05f) {
+      loggedVoltage = voltage;
+      if (voltage < 0.1) {
+        Serial.println(F("🔋 No battery voltage (running on USB, or check the battery lead)"));
+      } else if (voltage < 3.0) {
+        Serial.println(F("⚠️  Warning: Voltage < 3.0V - battery critically low"));
+      }
+      Serial.println("Battery: Raw=" + String(rawVoltage, 2) + "V Smoothed=" + String(voltage, 2) + "V");
     }
-    
-    Serial.println("Battery: Raw=" + String(rawVoltage, 2) + "V Smoothed=" + String(voltage, 2) + "V");
     
     if (voltage > 4.15) {
       Serial.println("ℹ️  Battery appears nearly full - charging LED may be off due to charge complete");
