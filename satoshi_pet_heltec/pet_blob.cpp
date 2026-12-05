@@ -1523,10 +1523,12 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
   for (int i = 0; i < response.leaderboardCount && i < 5; i++) {
     const LeaderboardEntry &entry = response.leaderboard[i];
     String line = String(entry.rank) + ". ";
-    if (entry.isYou) {
-      line += "You";
+    // Every row shows the pet's name, this pet's own too (the server sends
+    // it; the pet's own name stands in if it didn't)
+    if (entry.petName.length() > 0 && !(entry.isYou && (entry.petName == "Pet" || entry.petName == "You"))) {
+      line += entry.petName;
     } else {
-      line += entry.petName.length() > 0 ? entry.petName : "Pet";
+      line += entry.isYou && ganamosConfig.petName.length() > 0 ? ganamosConfig.petName : "Pet";
     }
     if (line.length() > 18) {
       line = line.substring(0, 18);
@@ -1549,7 +1551,11 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
     display.drawLine(0, y, 127, y);
     y += 4;
     const LeaderboardEntry &me = response.personalEntry;
-    String line = "#" + String(me.rank) + " You";
+    String name = me.petName.length() > 0 && me.petName != "Pet" && me.petName != "You"
+                      ? me.petName
+                      : (ganamosConfig.petName.length() > 0 ? ganamosConfig.petName : String("Pet"));
+    String line = "#" + String(me.rank) + " " + name;
+    if (line.length() > 18) line = line.substring(0, 18);
     display.drawString(4, y, line);
     display.setTextAlignment(TEXT_ALIGN_RIGHT);
     display.drawString(124, y, String(me.score));
