@@ -135,7 +135,12 @@ std::string portalPagePassword(const std::string &ssid, bool secure) {
          "<button id='b' disabled>Join</button></form>"
          "<script>(function(){var p=document.getElementById('p'),b=document.getElementById('b');"
          "p.oninput=function(){b.disabled=p.value.length<8};"
-         "document.getElementById('sh').onchange=function(){p.classList.toggle('pw',!this.checked)}})()</script>";
+         // Tapping the checkbox would move focus off the field and close the
+         // keyboard, so the label toggles it by hand and the field keeps focus
+         "var c=document.getElementById('sh'),l=c.parentNode;"
+         "function t(){p.classList.toggle('pw',!c.checked)}c.onchange=t;"
+         "l.onmousedown=function(e){e.preventDefault()};"
+         "l.ontouchend=function(e){e.preventDefault();c.checked=!c.checked;t();if(document.activeElement===p)p.focus()}})()</script>";
   } else {
     p += "<p class='muted'>This network has no password.</p><button>Join</button></form>";
   }
