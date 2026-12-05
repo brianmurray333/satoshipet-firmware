@@ -49,7 +49,10 @@
   // Debug logging - comment out to disable verbose logs and save memory
   // #define DEBUG_LOGGING
 
-  #define Vext 21
+  // Vext (the screen's power switch, active LOW) comes from the board's pin
+  // map: GPIO 36 on the Heltec V3. This used to be redefined as 21, which is
+  // the screen's RESET pin, so the screen's power was never switched on and it
+  // ran dim or blank on boards that don't power it some other way.
   #define BUTTON_PIN_PRG 0      // PRG button
   #define BUTTON_PIN_EXTERNAL 2 // External button
   #define RGB_LED 35            // Heltec V3 RGB LED pin
