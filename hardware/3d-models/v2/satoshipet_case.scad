@@ -25,8 +25,9 @@ PRG_KEY = true;    // true: a flexing key in the front wall presses the Heltec's
 W      = 33;     // outer width  (same as v1)
 L      = 70.2;   // outer length (same as v1)
 R      = 3;      // corner radius (top view)
-T      = 22.5;   // total closed thickness (v1 was ~27). 21.5 -> 22.5: the back half is 1 mm
-                 // deeper so the battery stack closes without forcing (the front is unchanged)
+T      = 24;     // total closed thickness (v1 was ~27). 21.5 -> 22.5 -> 24: the back half is
+                 // 2.5 mm deeper than v2's first print; the board's battery plug (JST) still hit
+                 // the battery at 22.5, so the case didn't close (the front is unchanged)
 split  = 9.5;    // front-half height; back half = T - split
 wall   = 1.8;    // side walls
 floor_f= 1.6;    // front wall (thinner = screen closer to the surface)

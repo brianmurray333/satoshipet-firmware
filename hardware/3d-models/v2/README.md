@@ -88,8 +88,9 @@ through, 3 mm long, stepped tip) that drops into a slot cut into the front's key
 0.3 mm clearance per side. It replaces the thin sliver of lip that used to sit there and kept
 snapping. To make room, the keyring hole is 4.5 mm (was 5.5); a normal split ring still fits.
 
-**Depth.** The case is 22.5 mm thick (was 21.5): the back half is 1 mm deeper so the battery
-stack closes without forcing. The front is unchanged.
+**Depth.** The case is 24 mm thick (was 21.5, then 22.5): the back half is deeper so the battery
+stack closes without forcing; at 22.5 the board's battery plug still pressed on the battery. The
+front is unchanged.
 
 Rebuild one with `openscad -D 'PART="front"' -D 'STYLE="pebble"' -D 'PRG_KEY=true' -D 'VARIANT="2"' -o front.stl satoshipet_case.scad`.
 
