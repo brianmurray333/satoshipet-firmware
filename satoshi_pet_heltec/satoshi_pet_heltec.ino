@@ -313,9 +313,24 @@
     analogReadResolution(12);
     analogSetAttenuation(ADC_11db);
     
-    // Heltec's V3 ADC control is active-high: enable it only while sampling.
+    // ADC_CTRL switches the battery divider on. Its polarity differs between
+    // Heltec V3 board revisions, so if the first level reads nothing, try the
+    // other one and remember whichever shows a battery.
+    static int adcOnLevel = -1;  // unknown until a battery has been read
     pinMode(ADC_CTRL, OUTPUT);
-    digitalWrite(ADC_CTRL, HIGH);
+    if (adcOnLevel < 0) {
+      int found = -1;
+      for (int level : {HIGH, LOW}) {
+        digitalWrite(ADC_CTRL, level);
+        delay(5);
+        if (analogReadMilliVolts(VBAT_PIN) > 100) { found = level; break; }
+      }
+      if (found >= 0) {
+        adcOnLevel = found;
+        Serial.printf("Battery divider enable level: %s\n", found == HIGH ? "HIGH" : "LOW");
+      }
+    }
+    digitalWrite(ADC_CTRL, adcOnLevel == LOW ? LOW : HIGH);
     delay(5);
     
     // Debug: Read raw ADC values
@@ -357,7 +372,7 @@
 
     // Disable the divider between samples so its resistor
     // path does not continuously drain the battery.
-    digitalWrite(ADC_CTRL, LOW);
+    digitalWrite(ADC_CTRL, adcOnLevel == LOW ? HIGH : LOW);
     
     // Log only when the reading moves noticeably, not on every sample
     static float loggedVoltage = -1.0f;
