@@ -89,6 +89,8 @@ static void sendRedirectHome(WiFiClient &c) {
 static void route(WiFiClient &c, const std::string &method, const std::string &path, const std::string &query,
                   const std::string &body) {
   s_lastActivity = millis();
+  // Timestamped so a slow setup sheet can be traced (path only, never the body)
+  Serial.printf("Portal %lu ms: %s %s\n", millis(), method.c_str(), path.c_str());
   if (path == "/" && method == "GET") {
     pollScan();
     sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
@@ -275,8 +277,18 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   if (n >= 0) collectScan(n);
 
   WiFi.mode(WIFI_AP_STA);
+  // Hand out the pet itself as the DNS server, explicitly, so every name a
+  // phone looks up (captive.apple.com etc.) comes straight back to the pet
+  const IPAddress apIp(192, 168, 4, 1);
+  WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 4, 2), apIp);
   WiFi.softAP(apName);
   WiFi.setSleep(false);  // no modem sleep: replies go out right away
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 1, 0)
+  // DHCP option 114 (RFC 8910): newer iPhones and Android phones learn the
+  // setup page's address when they join, instead of only finding it through
+  // their own internet check (which can time out and show "No Internet")
+  WiFi.AP.enableDhcpCaptivePortal();
+#endif
   delay(100);
   s_ip = WiFi.softAPIP();
 
@@ -291,6 +303,13 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   if (status) status("On your phone, join", apName);
   Serial.print(F("Setup portal up: "));
   Serial.println(apName);
+
+  // Log phones joining and leaving the setup network, to trace slow setups
+  wifi_event_id_t apEvents = WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t) {
+    if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) Serial.printf("Portal %lu ms: phone joined\n", millis());
+    if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) Serial.printf("Portal %lu ms: phone left\n", millis());
+    if (event == ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED) Serial.printf("Portal %lu ms: phone got its address\n", millis());
+  });
 
   bool joined = false;
   s_lastActivity = millis();
@@ -312,6 +331,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   for (Conn &k : s_conns) {
     if (k.open) closeConn(k);
   }
+  WiFi.removeEvent(apEvents);
   server.end();
   dns.stop();
   WiFi.softAPdisconnect(true);
