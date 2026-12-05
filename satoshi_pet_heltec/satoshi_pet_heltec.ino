@@ -885,7 +885,9 @@
     display.drawString(64, line2 ? 26 : 34, line1);
     if (line2) {
       String l2(line2);
-      display.setFont(display.getStringWidth(l2) <= 128 ? ArialMT_Plain_16 : ArialMT_Plain_10);
+      // Big if it fits at the big size (measured in that font), else small
+      display.setFont(ArialMT_Plain_16);
+      if (display.getStringWidth(l2) > 128) display.setFont(ArialMT_Plain_10);
       while (l2.length() && display.getStringWidth(l2) > 128) l2.remove(l2.length() - 1);
       display.drawString(64, 40, l2);
     }
