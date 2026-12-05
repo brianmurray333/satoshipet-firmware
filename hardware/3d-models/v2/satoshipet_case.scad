@@ -128,7 +128,8 @@ buz_c   = [16.8, wall + 12.4/2]; buz_d = 12.4; buz_h = 4.8;  // ring hole touche
 buz_body_h = 9.5;   // 12 mm active buzzer is ~9.5 mm tall: it stands ~1.6 mm above the split
 buz_top_clear = 2.5; // room above it for the soldered leads
 buz_notch_w = 14;   // the back half's lip and its bridge are cut away over the buzzer this wide
-buz_grip = 11.9;     // three crush ribs inside the ring: a 12 mm buzzer presses in snug
+buz_grip = 11.4;     // crush ribs inside the ring: a 12 mm buzzer presses in snug (11.9 printed loose)
+buz_ribs = 8;        // evenly spaced around the ring
 btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 tactile
 btn_body_h = 3.5;    // switch body height (6x6 switches: 3.5 mm whatever the plunger length)
 stop_gap   = 0.3;    // backstop clearance above the switch body when closed
@@ -355,8 +356,11 @@ module front_half() {
             translate([0, 0, -eps]) cylinder(d = buz_d, h = buz_h + 1);
           }
           // crush ribs, chamfered at the top so the buzzer starts in easily
-          for (a = [90, 210, 330]) rotate(a) translate([buz_grip/2 + 0.6, 0, 0])
-            hull() { cylinder(r = 0.6, h = buz_h - 1, $fn = 12); translate([0.5, 0, 0]) cylinder(r = 0.6, h = buz_h, $fn = 12); }
+          intersection() {
+            cylinder(d = buz_d + 2, h = buz_h);
+            for (i = [0 : buz_ribs - 1]) rotate(90 + i * 360 / buz_ribs) translate([buz_grip/2 + 0.5, 0, 0])
+              hull() { cylinder(r = 0.5, h = buz_h - 1, $fn = 12); translate([0.6, 0, 0]) cylinder(r = 0.5, h = buz_h, $fn = 12); }
+          }
         }
       }
       // tactile button socket (not needed with the PRG key)

@@ -50,7 +50,7 @@ All parts are already oriented for printing (outside face down, no supports need
 
 ## Assembly (PRG-key front)
 
-1. Press the buzzer into its ring (face toward the grille). Three crush ribs hold it snug.
+1. Press the buzzer into its ring (face toward the grille). Eight crush ribs (11.4 mm across) hold it snug.
 2. Put the board in screen-first, **USB-C end first**: tilt it so the socket slides into its opening,
    then lower the keyring end into the pocket at the buzzer end. The pocket is one continuous wall,
    fused to the floor and the buzzer ring, that hugs the board's end (measured on a V3.1: 10 mm
