@@ -31,16 +31,24 @@ static std::string s_joinSsid, s_joinPass;
 static bool s_joinRequested = false;
 static unsigned long s_lastActivity = 0;
 static IPAddress s_ip;
+static int s_bestChannel = 1;                 // channel of the strongest network seen
+static volatile int s_lastReason = 0;         // last station disconnect reason
+static volatile bool s_staDropped = false;    // a join attempt ended without success
 
 // Strongest entry per name, hidden networks dropped, best signal first.
 static void collectScan(int n) {
   s_nets.clear();
+  int bestRssi = -1000;
   for (int i = 0; i < n; i++) {
     String name = WiFi.SSID(i);
     if (name.length() == 0 || name.length() > PORTAL_SSID_MAX) continue;
     std::string ssid(name.c_str());
     int rssi = WiFi.RSSI(i);
     bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+    if (rssi > bestRssi) {
+      bestRssi = rssi;
+      s_bestChannel = WiFi.channel(i);
+    }
     auto same = std::find_if(s_nets.begin(), s_nets.end(), [&](const PortalNet &x) { return x.ssid == ssid; });
     if (same != s_nets.end()) {
       if (rssi > same->rssi) *same = {ssid, rssi, secure};
@@ -224,26 +232,49 @@ static void serviceFor(DNSServer &dns, WiFiServer &server, unsigned long ms) {
 
 // Try the chosen network with the portal still up. Leaves the access point
 // running on failure so the phone can come back and try again.
+//
+// A first association often fails for a passing reason (the router is busy,
+// the radio is still settling onto the network's channel), so a failed
+// attempt is retried, up to JOIN_ATTEMPTS, inside CONNECT_TIMEOUT_MS. Only a
+// clear "wrong password" twice in a row stops early.
+static const int JOIN_ATTEMPTS = 3;
+
+static bool isPasswordReason(int r) {
+  return r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || r == WIFI_REASON_HANDSHAKE_TIMEOUT;
+}
+
 static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   // Let the "Connecting" page reach the phone before the radio changes channel
   serviceFor(dns, server, 600);
   if (status) status("Connecting to", s_joinSsid.c_str());
-  Serial.print(F("Setup portal: joining "));
-  Serial.println(s_joinSsid.c_str());
-  WiFi.begin(s_joinSsid.c_str(), s_joinPass.empty() ? nullptr : s_joinPass.c_str());
 
   unsigned long start = millis();
   bool joined = false;
-  while (millis() - start < CONNECT_TIMEOUT_MS) {
-    dns.processNextRequest();
-    serviceHttp(server);
-    if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
-      joined = true;
-      break;
+  int attempts = 0, passwordFails = 0;
+  int lastReason = 0;
+  while (!joined && attempts < JOIN_ATTEMPTS && millis() - start < CONNECT_TIMEOUT_MS) {
+    attempts++;
+    Serial.printf("Setup portal: joining %s (attempt %d)\n", s_joinSsid.c_str(), attempts);
+    s_staDropped = false;
+    s_lastReason = 0;
+    WiFi.begin(s_joinSsid.c_str(), s_joinPass.empty() ? nullptr : s_joinPass.c_str());
+    while (millis() - start < CONNECT_TIMEOUT_MS) {
+      dns.processNextRequest();
+      serviceHttp(server);
+      if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
+        joined = true;
+        break;
+      }
+      if (s_staDropped) break;  // this attempt is over; maybe try again
+      delay(20);
     }
-    // A rejected password shows up within a few seconds; no point waiting 20
-    if (WiFi.status() == WL_CONNECT_FAILED && millis() - start > 3000) break;
-    delay(20);
+    if (joined) break;
+    lastReason = s_lastReason;
+    Serial.printf("Setup portal: attempt %d failed, reason %d\n", attempts, lastReason);
+    passwordFails = isPasswordReason(lastReason) ? passwordFails + 1 : 0;
+    if (passwordFails >= 2) break;
+    WiFi.disconnect(false);
+    serviceFor(dns, server, 500);  // brief pause before the next attempt
   }
   s_joinPass.assign(s_joinPass.size(), '\0');  // don't leave it lying in RAM
   s_joinPass.clear();
@@ -251,7 +282,13 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
 
   Serial.println(F("Setup portal: join failed"));
   WiFi.disconnect(false);  // stop retrying; the access point stays up
-  s_error = "Couldn't join " + s_joinSsid + ". Check the password and try again.";
+  if (passwordFails >= 2) {
+    s_error = "Couldn't join " + s_joinSsid + ". The password looks wrong; try again.";
+  } else if (lastReason == WIFI_REASON_NO_AP_FOUND) {
+    s_error = "Couldn't find " + s_joinSsid + ". It needs to be a 2.4 GHz network in range of the pet.";
+  } else {
+    s_error = "Couldn't join " + s_joinSsid + ". Check the password and try again.";
+  }
   if (status) status("Couldn't connect.", "Rejoin SatoshiPet-Setup");
   s_lastActivity = millis();
   return false;
@@ -281,7 +318,9 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   // phone looks up (captive.apple.com etc.) comes straight back to the pet
   const IPAddress apIp(192, 168, 4, 1);
   WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 4, 2), apIp);
-  WiFi.softAP(apName);
+  // On the strongest network's channel (most likely the home network), so
+  // joining it later doesn't force the access point to hop and drop the phone
+  WiFi.softAP(apName, nullptr, s_bestChannel);
   WiFi.setSleep(false);  // no modem sleep: replies go out right away
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 1, 0)
   // DHCP option 114 (RFC 8910): newer iPhones and Android phones learn the
@@ -310,6 +349,12 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
     if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) Serial.printf("Portal %lu ms: phone left\n", millis());
     if (event == ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED) Serial.printf("Portal %lu ms: phone got its address\n", millis());
   });
+  wifi_event_id_t staEvents = WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      s_lastReason = info.wifi_sta_disconnected.reason;
+      s_staDropped = true;
+    }
+  });
 
   bool joined = false;
   s_lastActivity = millis();
@@ -332,6 +377,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
     if (k.open) closeConn(k);
   }
   WiFi.removeEvent(apEvents);
+  WiFi.removeEvent(staEvents);
   server.end();
   dns.stop();
   WiFi.softAPdisconnect(true);
