@@ -51,13 +51,15 @@ All parts are already oriented for printing (outside face down, no supports need
 ## Assembly (PRG-key front)
 
 1. Press the buzzer into its ring (face toward the grille). Eight crush ribs (11.4 mm across) hold it snug.
-2. Put the board in screen-first, **USB-C end first**: tilt it so the socket slides into its opening,
-   then lower the keyring end into the pocket at the buzzer end. The pocket is one continuous wall,
-   fused to the floor and the buzzer ring, that hugs the board's end (measured on a V3.1: 10 mm
-   middle flat, corners set back 4 mm, angled edges between). The OLED glass stays inside the
-   board's outline but sits below it, so it swings a little further out as the board comes down;
-   the pocket variants below leave room for that. The wall rises above the board along the middle
-   (not at the corners, where the two screw heads sit).
+2. Put the board in screen-first and **lower it straight down**, level, with the USB-C socket over its
+   opening. The socket sticks out ~1 mm past the board's end tabs, so it slides down a recess on the
+   inside of the end wall and **clicks** past a small ridge into the opening; the ridge then holds that
+   end down. The keyring end drops into its pocket at the buzzer end: one continuous wall, fused to the
+   floor and the buzzer ring, that hugs the board's end with 0.3 mm to spare (measured on a V3.1: 10 mm
+   middle flat, corners set back 4 mm, angled edges between). The wall rises above the board along the
+   middle (not at the corners, where the two screw heads sit). To take the board out, lift the keyring
+   end first. Try it on `stl/screen-test.stl` (~10 min) before a full front: no click → raise
+   `usb_ridge`; too stiff → lower it, or raise `kw_play`.
 3. Wire the buzzer to the last two holes at the keyring end: **red (+) to GPIO 46** (the end hole,
    tone) and **white (−) to GPIO 45** (next to it, held low as ground). Solder the wires to the
    buzzer's prongs first, run them flat over the top of the board, push each end **down** through its

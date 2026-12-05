@@ -84,7 +84,7 @@ VARIANT = "2";
 //            to PCB  PCB top      protrusion   reach   thickness
 V = VARIANT == "1" ? [0.3, 1.0, 0, 0, 1.6] :
     VARIANT == "3" ? [1.3, 1.0, 0, 0, 1.6] :
-                     [0.8, 1.0, 0, 0, 1.6];
+                     [0.3, 1.0, 0, 0, 1.6];  // 0.8 -> 0.3: the board now drops straight in, no swing
 kw_play   = V[0];  // gap from the pocket wall to the PCB edge
 kw_above  = V[1];  // wall height above the PCB's top face (middle section)
 rib_h     = V[2];  // crush ribs: protrusion from the middle-flat wall face
@@ -137,6 +137,15 @@ stop_tip   = 3.2;    // backstop tip (square); fits between the 2 legs at the bo
 pin_c   = [25, 63.6]; pin_d = 2.0;               // pinhole (kept from v1)
 usb_w   = 9.8;  usb_h = 4.2;                      // USB-C opening: the socket's metal shell (8.9 x 3.2) + ~0.45 mm a side
 usb_z0  = floor_f + oled_stack - 1.6 - usb_h/2;   // centred on the socket (3.2 mm tall, under the PCB)
+// Straight-down assembly: the socket sticks out ~1 mm past the PCB's end tabs
+// (measured), so a recess in the inside of the end wall lets it slide straight
+// down to the opening instead of the board going in at an angle. A ridge at
+// the bottom of the recess clicks over the socket and holds that end down.
+usb_rec_w = 9.6;    // recess width (socket shell 8.9)
+usb_rec_d = 1.2;    // recess depth into the 1.8 mm wall (socket ~1.0 + clearance)
+usb_ridge = 0.7;    // ridge: how far it stands out of the recess floor (leaves 0.5; the socket needs 1.0)
+usb_ridge_h = 0.4;  // ...flat band above the opening, then a ramp
+usb_ridge_ramp = 1.2;
 // Battery pocket. Its USB-C end stays 5 mm short of the end wall: the board's
 // battery connector (JST, with its plug) sits under there and stands taller
 // than the ~2.9 mm between the board and the battery.
@@ -398,6 +407,8 @@ module front_half() {
     if (!PRG_KEY) translate([pin_c[0], pin_c[1], -1]) cylinder(d = pin_d, h = floor_f + 2, $fn = 16);
     // USB-C opening in the end wall
     translate([W/2 - usb_w/2, L - wall - 1, usb_z0]) cube([usb_w, wall + 2, usb_h]);
+    // recess above it, inside the wall, for the socket to slide down
+    translate([W/2 - usb_rec_w/2, L - wall - 1, usb_z0 + usb_h - eps]) cube([usb_rec_w, usb_rec_d + 1, split]);
     // groove for the snap ridges
     snap_ridges(extra = 0.1);
     // Bitcoin logo, engraved in the front face
@@ -406,6 +417,18 @@ module front_half() {
       linear_extrude(engrave) translate([0, 25.2]) scale(PRG_KEY ? logo_scale_prg : 1) translate([0, -25.2]) btc_logo();  // scale about the logo's centre
   }
   if (PRG_KEY) key_nub();
+  usb_ridge_part();
+  }
+}
+
+// Ridge at the foot of the USB-C recess: flat underside (the opening's top
+// edge) holds the socket down; the ramp above lets it click past.
+module usb_ridge_part() {
+  y1 = L - wall + usb_rec_d;   // recess floor
+  z0 = usb_z0 + usb_h;         // top of the opening
+  translate([W/2 - usb_rec_w/2, 0, 0]) hull() {
+    translate([0, y1 - usb_ridge, z0]) cube([usb_rec_w, usb_ridge + eps, usb_ridge_h]);
+    translate([0, y1 - eps, z0 + usb_ridge_h + usb_ridge_ramp]) cube([usb_rec_w, 2*eps, eps]);
   }
 }
 
