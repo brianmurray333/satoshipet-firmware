@@ -134,7 +134,7 @@ btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 ta
 btn_body_h = 3.5;    // switch body height (6x6 switches: 3.5 mm whatever the plunger length)
 stop_gap   = 0.3;    // backstop clearance above the switch body when closed
 stop_tip   = 3.2;    // backstop tip (square); fits between the 2 legs at the body's edges
-pin_c   = [25, 63.6]; pin_d = 2.0;               // pinhole (kept from v1)
+pin_c   = [25, 63.6]; pin_d = 2.0;               // reset pinhole over RST (kept from v1)
 usb_w   = 9.8;  usb_h = 4.2;                      // USB-C opening: the socket's metal shell (8.9 x 3.2) + ~0.45 mm a side
 usb_z0  = floor_f + oled_stack - 1.6 - usb_h/2;   // centred on the socket (3.2 mm tall, under the PCB)
 // Straight-down assembly: the socket sticks out ~1 mm past the PCB's end tabs
@@ -175,7 +175,8 @@ key_arm_l = 6;      // arm length from the pad edge to where it joins the wall
 key_arm_t = 0.9;    // arm thickness (front wall is floor_f); thinner = softer
 key_nub_d = 2.4;
 logo_shift_prg = 3.6;   // logo moves right by this much with the key...
-logo_scale_prg = 0.85;  // ...and shrinks to fit (the v1 pinhole is dropped)
+logo_scale_prg = 0.85;  // ...and shrinks to fit
+logo_dy_prg = -2.2;     // ...and moves 2.2 mm toward the screen, clear of the reset pinhole
 
 $fn = 48;
 eps = 0.01;
@@ -404,7 +405,8 @@ module front_half() {
     // button hole + pinhole
     if (!PRG_KEY) translate([btn_c[0], btn_c[1], -1]) cylinder(d = btn_hole, h = floor_f + 2);
     if (PRG_KEY) key_slot_cut();
-    if (!PRG_KEY) translate([pin_c[0], pin_c[1], -1]) cylinder(d = pin_d, h = floor_f + 2, $fn = 16);
+    // reset pinhole over the board's RST button (mirror of PRG, beside the USB-C port)
+    translate([pin_c[0], pin_c[1], -1]) cylinder(d = pin_d, h = floor_f + 2, $fn = 16);
     // USB-C opening in the end wall
     translate([W/2 - usb_w/2, L - wall - 1, usb_z0]) cube([usb_w, wall + 2, usb_h]);
     // recess above it, inside the wall, for the socket to slide down
@@ -413,7 +415,7 @@ module front_half() {
     snap_ridges(extra = 0.1);
     // Bitcoin logo, engraved in the front face
     // (with the PRG key the logo moves right and shrinks a little to clear the key)
-    translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2, -eps])
+    translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2 + (PRG_KEY ? logo_dy_prg : 0), -eps])
       linear_extrude(engrave) translate([0, 25.2]) scale(PRG_KEY ? logo_scale_prg : 1) translate([0, -25.2]) btc_logo();  // scale about the logo's centre
   }
   if (PRG_KEY) key_nub();

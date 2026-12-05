@@ -124,7 +124,8 @@ The Heltec already has a PRG button beside its USB-C port, and the firmware
 reads it as well as the wired button. In `pebble-front-prg-key.stl` a round pad
 is cut free from the front wall on three sides and hangs off a thinned arm; a
 nub under it presses PRG. No button to solder or glue. The Bitcoin logo moves
-right and shrinks a little to make room, and the v1 pinhole is dropped.
+right, up and shrinks a little to make room. The v1 pinhole stays: it sits over the
+board's RST button, so a paperclip can restart the pet without opening the case.
 
 1. Print `prg-test-B` first. Set it over the USB-C end of the board (screen
    side down, USB-C against the end wall) and press the pad.
