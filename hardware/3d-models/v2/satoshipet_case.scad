@@ -1,0 +1,550 @@
+// Satoshi Pet case v2 — parametric OpenSCAD source
+// Heltec WiFi Kit 32 V3 + 802540 LiPo (8 x 25 x 40 mm) + 12 mm buzzer + 6x6 tactile button
+//
+// Coordinates (assembled): x across the width, y along the length
+// (y = 0 is the keyring/buzzer end, y = L is the USB-C end), z = 0 is the
+// front face (screen side). Each part is rotated flat for printing on export.
+//
+// Render one part at a time:
+//   openscad -D 'PART="front"'  -D 'STYLE="classic"' -o front.stl satoshipet_case.scad
+//   PART: front | back | screen_test | fit_test | prg_test | assembly
+//   STYLE: classic | pebble
+//   PRG_KEY: false | true   (openscad -D 'PRG_KEY=true' ...)
+//   BTN_BACKSTOP: false | true  (back half: post that holds the wired button)
+
+include <artwork.scad>
+
+PART  = "assembly";
+STYLE = "classic";
+BTN_BACKSTOP = false;  // true: a post on the back half presses the wired button's
+                       // switch against the front wall so it can't sink
+PRG_KEY = true;    // true: a flexing key in the front wall presses the Heltec's own
+                   // PRG button (no wired button, no button hole or socket)
+
+/* ---------- main dimensions ---------- */
+W      = 33;     // outer width  (same as v1)
+L      = 70.2;   // outer length (same as v1)
+R      = 3;      // corner radius (top view)
+T      = 24;     // total closed thickness (v1 was ~27). 21.5 -> 22.5 -> 24: the back half is
+                 // 2.5 mm deeper than v2's first print; the board's battery plug (JST) still hit
+                 // the battery at 22.5, so the case didn't close (the front is unchanged)
+split  = 9.5;    // front-half height; back half = T - split
+wall   = 1.8;    // side walls
+floor_f= 1.6;    // front wall (thinner = screen closer to the surface)
+floor_b= 1.6;    // back wall
+edge_r = 3;      // pebble style: rounding of the front/back edges
+R_peb  = 6;      // pebble style: corner radius seen from the front
+
+/* ---------- fit ---------- */
+clr    = 0.2;    // clearance per side between lip and front half
+lip_h  = 3;      // lip height (back half slides into front half)
+lip_t  = 1.4;    // lip thickness
+snap   = 0.35;   // snap ridge height on lip (0 = friction only)
+snap_len = 14;   // snap ridge length on each long side
+
+/* ---------- board ---------- */
+board_w   = 25.5;  // Heltec V3 PCB width
+board_l   = 51.0;  // PCB length, keyring-end middle flat to the USB-C end's side extensions
+                   // (measured: the USB-C end's middle is recessed ~1 mm, so it is 50 mm
+                   // through the middle; the two side extensions rest against the end wall,
+                   // and the socket in the recess ends about level with them).
+usb_recess   = 1.0;   // USB-C end: middle recessed this far behind the side extensions
+usb_recess_w = 11.0;  // ...over this width (socket 8.9 + angled transitions)
+pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm
+// Keyring end (measured on a V3.1): a 10 mm flat in the middle; 4 mm flats at
+// the corners, set back 4 mm from it; angled edges (~5.5 mm) between them.
+// board_y0 is the middle flat.
+pcb_mid_w    = 10;
+pcb_corner_w = 4;
+pcb_corner_back = 4;
+stop_play = 0.2;   // lengthwise play between the board and the end stops
+pcb_t     = 1.6;
+oled_stack= 5.2;   // gap from the front wall to the PCB: the OLED glass and
+                   // the USB-C socket sit on this side. Measured glass on a
+                   // V3: 5 mm tall x 33 x 19 mm, plus 0.2 mm clearance.
+rail_w    = 2.0;   // PCB rests on these along its long edges (keyring-corner side)
+rail_w_hi = 1.2;   // ...on the other long side: narrower, clear of the OLED ribbon
+// OLED ribbon cable: on the long side away from the keyring corner (high x),
+// centred on the display, ~12 mm wide; it wraps around the glass's long edge
+// down to the board, in the ~2.4 mm between the glass and that board edge.
+// The rail on that side is left out over this span (from the PCB's middle flat).
+ribbon_y0 = 12;  ribbon_y1 = 30;
+// Board retention. Assembly: USB-C end first (the socket slides into its
+// opening, which holds that end down), then lower the keyring end into a
+// pocket: one continuous wall, fused to the floor and the buzzer ring, that
+// hugs the keyring end of the board (corner flats, angled edges, middle
+// flat). The OLED glass stays inside the board's outline, but it sits below
+// the board and swings ~0.25 mm further out as the board is lowered USB-C end
+// first; VARIANT sets the room for that. Above the board the wall rises only
+// along the middle section (the two screw heads sit near the corners).
+VARIANT = "2";
+// Pocket distance beyond the board's end (room for the swing-down). Print all
+// three and keep the one the board drops into without rattling.
+//            gap     wall above   crush ribs   lip     mid wall
+//            to PCB  PCB top      protrusion   reach   thickness
+V = VARIANT == "1" ? [0.3, 1.0, 0, 0, 1.6] :
+    VARIANT == "3" ? [1.3, 1.0, 0, 0, 1.6] :
+                     [0.3, 1.0, 0, 0, 1.6];  // 0.8 -> 0.3: the board now drops straight in, no swing
+kw_play   = V[0];  // gap from the pocket wall to the PCB edge
+kw_above  = V[1];  // wall height above the PCB's top face (middle section)
+rib_h     = V[2];  // crush ribs: protrusion from the middle-flat wall face
+lip_reach = V[3];  // lip reach over the PCB at the middle flat
+mid_t     = V[4];  // wall thickness at the middle flat
+kw_t      = 1.6;   // wall thickness elsewhere
+kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the PCB's low-x edge
+// OLED glass + clear frame, under the PCB. It stays inside the board's outline
+// at the keyring end (checked on the board); across it spans ~3.0-23.1 mm from
+// the PCB's low-x long edge, so it starts behind the corner flats. Used by the
+// checks and the ribbon gap; the pocket follows the board itself.
+oled_y0 = 4.2;  oled_x0 = 3.0;  oled_x1 = 23.1;
+glass_clr = 0.6;   // clearance beside the glass where the keyring-end walls are cut away
+// Solder wells: the rails are cut away under the last two pin holes at the
+// keyring end (GPIO 46/45 on one row, 1/2 on the other), so the buzzer leads
+// can come up through the holes from the screen side and be soldered on top.
+// Heltec V3 headers: 18 holes at 2.54 mm, first hole centre ~3.5 mm from the
+// PCB end, hole centres ~1.3 mm in from the long edges.
+pin_pitch  = 2.54;
+pin_first  = 5.2;   // first hole centre from the PCB's middle flat (4 mm corner set-back + ~1.2)
+well_holes = 2;     // holes cleared per row
+well_pad   = 1.8;   // extra length past the outer hole centres (covers ±0.5 mm)
+
+/* ---------- screen window ---------- */
+win_cx = 14.7;                 // across: 13.3 on the v2 print showed the glass edge along one long side and clipped the last pixel row on the other; +1.4 mm centres the lit area
+win_cy = L - wall - 31.0 - stop_play/2;  // along: OLED centre is 31.0 mm from the PCB's USB-C end
+win_x  = 13.5; win_y  = 25;    // the OLED's dark area measured 25 mm long on the board
+win_chamfer = true;            // 45 deg bevel out to the front face
+
+/* ---------- other parts ---------- */
+key_c   = [6, 6.6];  key_d = 4.5; key_od = 9;    // keyring tube through both halves
+                                                 // (hole 5.5 -> 4.5 to make room for the corner post; still takes a split ring)
+// Corner locating post: a thick crescent on the back half that drops into a
+// matching slot in the front half, between the keyring tube and the corner
+// wall. (It replaces the thin sliver of lip that was left there and kept breaking.)
+post_r_in = 3.55;        // post's inner face, from the keyring centre
+post_clr  = 0.3;         // clearance per side in the slot
+post_a    = [195, 262];  // angular span around the keyring centre (229 = the corner)
+post_h    = 3.0;         // how far it reaches below the split
+post_slot = post_h + 0.5;
+buz_c   = [16.8, wall + 12.4/2]; buz_d = 12.4; buz_h = 4.8;  // ring hole touches the end wall, clear of the keyring tube;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
+buz_body_h = 9.5;   // 12 mm active buzzer is ~9.5 mm tall: it stands ~1.6 mm above the split
+buz_top_clear = 2.5; // room above it for the soldered leads
+buz_notch_w = 14;   // the back half's lip and its bridge are cut away over the buzzer this wide
+buz_grip = 11.4;     // crush ribs inside the ring: a 12 mm buzzer presses in snug (11.9 printed loose)
+buz_ribs = 8;        // evenly spaced around the ring
+btn_c   = [27, 13];  btn_hole = 3.8; btn_sock = 6.4; btn_sock_h = 3.0; // 6x6 tactile
+btn_body_h = 3.5;    // switch body height (6x6 switches: 3.5 mm whatever the plunger length)
+stop_gap   = 0.3;    // backstop clearance above the switch body when closed
+stop_tip   = 3.2;    // backstop tip (square); fits between the 2 legs at the body's edges
+pin_c   = [25, 63.6]; pin_d = 2.0;               // reset pinhole over RST (kept from v1)
+usb_w   = 9.8;  usb_h = 4.2;                      // USB-C opening: the socket's metal shell (8.9 x 3.2) + ~0.45 mm a side
+usb_z0  = floor_f + oled_stack - 1.6 - usb_h/2;   // centred on the socket (3.2 mm tall, under the PCB)
+// Straight-down assembly: the socket sticks out ~1 mm past the PCB's end tabs
+// (measured), so a recess in the inside of the end wall lets it slide straight
+// down to the opening instead of the board going in at an angle. A ridge at
+// the bottom of the recess clicks over the socket and holds that end down.
+usb_rec_w = 9.6;    // recess width (socket shell 8.9)
+usb_rec_d = 1.2;    // recess depth into the 1.8 mm wall (socket ~1.0 + clearance)
+usb_ridge = 0.7;    // ridge: how far it stands out of the recess floor (leaves 0.5; the socket needs 1.0)
+usb_ridge_h = 0.4;  // ...flat band above the opening, then a ramp
+usb_ridge_ramp = 1.2;
+// Battery pocket. Its USB-C end stays 5 mm short of the end wall: the board's
+// battery connector (JST, with its plug) sits under there and stands taller
+// than the ~2.9 mm between the board and the battery.
+bat_usb_end = 63.3;                              // pocket end at the USB-C side (y)
+bat     = [25.6, 42.0, 8.6];                     // 802540 is 40 mm; its wire end (protection
+                                                 // board + tape) needs the extra length
+bat_cy  = bat_usb_end - bat[1]/2;                // pocket centre along y
+bat_rib_h  = 5.5;   // pocket ribs (the battery is 8 mm thick)
+bat_stop_w = 10;    // wire end (keyring end): one centre stop, both corners open
+                    // so the leads can leave from either corner
+bat_stop_t = 2.0;   // stop thickness; a sloped brace behind it ties it to the back wall
+bat_brace  = 3.0;   // brace length at the back wall
+engrave = 0.7;                                   // artwork depth
+
+/* ---------- PRG key (PRG_KEY = true) ---------- */
+// The Heltec V3's PRG button sits on the screen side, 3.7 mm from the PCB's
+// USB-C end and 4.7 mm in from the long edge the screen is offset toward
+// (Heltec HTIT-WB32LA V3.2 drawing). A round pad cut free from the front wall
+// on three sides hangs off a thinned arm; a nub under the pad reaches down to
+// the button.
+prg_btn_h = 1.5;    // PRG button height above the PCB (measure yours; see prg_test)
+prg_gap   = 0.6;    // nub clearance above the button at rest (prg-test-B)
+key_pad_d = 6.5;    // pad you press
+key_slot  = 0.6;    // cut around pad and arm
+key_arm_w = 3.5;
+key_arm_l = 6;      // arm length from the pad edge to where it joins the wall
+key_arm_t = 0.9;    // arm thickness (front wall is floor_f); thinner = softer
+key_nub_d = 2.4;
+logo_shift_prg = 3.6;   // logo moves right by this much with the key...
+logo_scale_prg = 0.85;  // ...and shrinks to fit
+logo_dy_prg = -2.2;     // ...and moves 2.2 mm toward the screen, clear of the reset pinhole
+
+$fn = 48;
+eps = 0.01;
+
+board_x0 = (W - board_w) / 2;
+board_y0 = L - wall - board_l;
+pcb_z0   = floor_f + oled_stack;
+
+prg_c   = [board_x0 + 4.7, L - wall - 3.7];      // PRG button centre
+pad_c   = [prg_c[0] + 0.15, prg_c[1] - 1.7];     // pad moved off the rounded corner; nub stays over PRG
+arm_y0  = pad_c[1] - key_pad_d/2 - key_arm_l;    // where the arm joins the wall
+nub_end = pcb_z0 - prg_btn_h - prg_gap;          // nub tip (z)
+
+/* ---------- helpers ---------- */
+module rrect(w, l, r, h) {
+  r2 = max(min(r, w/2 - eps, l/2 - eps), eps);
+  translate([r2, r2, 0]) linear_extrude(h) offset(r = r2) square([w - 2*r2, l - 2*r2]);
+}
+
+// outer body of the whole closed case
+module outer_body() {
+  if (STYLE == "pebble") {
+    hull() for (x = [R_peb, W - R_peb], y = [R_peb, L - R_peb], z = [edge_r, T - edge_r])
+      translate([x, y, z]) {
+        // corner piece: front/back edges rounded by edge_r, corner radius R_peb
+        rotate_extrude($fn = 48) translate([R_peb - edge_r, 0]) circle(r = edge_r - 0.001, $fn = 32);
+      }
+  } else {
+    // classic: v1 box with a 0.8 mm chamfer on the front/back edges
+    c = 0.8;
+    hull() {
+      translate([c, c, 0]) rrect(W - 2*c, L - 2*c, R - c, eps);
+      translate([0, 0, c]) rrect(W, L, R, T - 2*c);
+      translate([c, c, T - eps]) rrect(W - 2*c, L - 2*c, R - c, eps);
+    }
+  }
+}
+
+module cavity() {  // inside of the closed case
+  translate([wall, wall, floor_f]) rrect(W - 2*wall, L - 2*wall, R - wall, T - floor_f - floor_b);
+}
+
+module lip_ring(grow = 0) {
+  ow = W - 2*wall - 2*clr + 2*grow;
+  ol = L - 2*wall - 2*clr + 2*grow;
+  o  = wall + clr - grow;
+  difference() {
+    translate([o, o, 0]) rrect(ow, ol, R - wall, lip_h);
+    translate([o + lip_t, o + lip_t, -eps]) rrect(ow - 2*lip_t, ol - 2*lip_t, R - wall - lip_t, lip_h + 2*eps);
+  }
+}
+
+module cavity_2d() {
+  translate([R, R]) offset(r = R - wall) square([W - 2*R, L - 2*R]);
+}
+module wedge_2d(a0, a1, r = 20) {
+  translate(key_c) polygon(concat([[0, 0]], [for (a = [a0:3:a1]) r * [cos(a), sin(a)]], [r * [cos(a1), sin(a1)]]));
+}
+// post outline; grow = post_clr gives the slot (from the eaten tube to the wall)
+module post_2d(grow = 0) {
+  intersection() {
+    difference() {
+      offset(delta = grow - post_clr) cavity_2d();
+      translate(key_c) circle(r = post_r_in - grow);
+    }
+    wedge_2d(post_a[0] - (grow > 0 ? 4 : 0), post_a[1] + (grow > 0 ? 4 : 0));
+  }
+}
+
+module snap_ridges(extra = 0) {  // on the outside of the lip's long sides
+  if (snap > 0)
+    for (side = [0, 1]) {
+      x = side == 0 ? wall + clr : W - wall - clr;
+      translate([x, L/2 - snap_len/2, split - lip_h/2])
+        rotate([-90, 0, 0]) cylinder(r = snap + extra, h = snap_len, $fn = 16);
+    }
+}
+
+/* ---------- PRG key pieces ---------- */
+module key_2d() {  // pad + arm outline
+  translate(pad_c) circle(d = key_pad_d);
+  translate([pad_c[0] - key_arm_w/2, arm_y0]) square([key_arm_w, pad_c[1] - arm_y0]);
+}
+module key_slot_cut() {  // U-shaped cut through the front wall, open at the arm root
+  translate([0, 0, -1]) linear_extrude(floor_f + 2) difference() {
+    offset(delta = key_slot) key_2d();
+    key_2d();
+    translate([pad_c[0] - key_arm_w/2 - key_slot - 1, arm_y0 - key_slot - 1]) square([key_arm_w + 2*key_slot + 2, key_slot + 1.05]);
+  }
+  // thin the arm from the inside so it flexes
+  translate([pad_c[0] - key_arm_w/2, arm_y0 - 0.05, key_arm_t]) cube([key_arm_w, pad_c[1] - arm_y0 - key_pad_d/2 + 0.6, floor_f]);
+  // keep the board rail off the pad and arm (the side guide outboard of it stays)
+  translate([board_x0 - 0.1, arm_y0 - key_slot, floor_f + eps])
+    cube([pad_c[0] + key_pad_d/2 + key_slot - board_x0 + 0.1, pad_c[1] + key_pad_d/2 + key_slot - arm_y0 + key_slot, oled_stack]);
+}
+module key_nub() {
+  translate([prg_c[0], prg_c[1], floor_f - eps]) cylinder(d = key_nub_d, h = nub_end - floor_f + eps, $fn = 24);
+}
+
+/* ---------- keyring end pocket ---------- */
+// what the pocket must clear: the PCB's keyring end (corner flats, angled
+// edges, middle flat) plus the OLED glass under it, extended well into the
+// board so offsets only act on the end
+module kw_end_2d() {
+  c = pcb_corner_w; m = pcb_mid_w; b = pcb_corner_back;
+  translate([board_x0, board_y0]) polygon([[0, b], [c, b], [board_w/2 - m/2, 0], [board_w/2 + m/2, 0],
+                                           [board_w - c, b], [board_w, b], [board_w, 30], [0, 30]]);
+}
+// band from a to b outside that outline, kept in front of the corner flats'
+// line and within the PCB's width
+module kw_band_2d(a, b) {
+  intersection() {
+    difference() { offset(delta = b) kw_end_2d(); offset(delta = a) kw_end_2d(); }
+    translate([board_x0, board_y0 - 10]) square([board_w, 10 + pcb_corner_back]);
+  }
+}
+module kw_mid_2d() {  // the middle-flat stretch
+  translate([board_x0 + board_w/2 - pcb_mid_w/2, board_y0 - 5]) square([pcb_mid_w, 5]);
+}
+module board_retention() {
+  z_pcb = pcb_z0 + pcb_t;          // PCB top face
+  z_top = z_pcb + kw_above;
+  module band() {
+    difference() { kw_band_2d(kw_play, kw_play + kw_t); kw_mid_2d(); }
+    intersection() { kw_band_2d(kw_play, kw_play + mid_t); kw_mid_2d(); }
+  }
+  difference() {
+    union() {
+      // floor to the PCB's top face: continuous, fused to the floor
+      translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
+      // above the PCB: the middle section only (clear of the screw heads)
+      translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
+        intersection() { band(); translate([board_x0 + kw_top_x[0], board_y0 - 10]) square([kw_top_x[1] - kw_top_x[0], 10 + pcb_corner_back]); }
+    }
+    // The OLED glass is a plain rectangle under the board, so at the keyring
+    // end it sticks out past the PCB's angled cuts. The walls that follow
+    // those cuts (corners and angled edges) are cut away across the glass's
+    // width so it drops straight in; the middle flat (which sets where the
+    // board sits lengthwise) and the outer corner stubs stay.
+    translate([board_x0 + oled_x0 - glass_clr, board_y0 - kw_play + eps, floor_f - 1])
+      cube([oled_x1 - oled_x0 + 2*glass_clr, pcb_corner_back + kw_play + kw_t + 2, split]);
+  }
+  // fill between the pocket wall and the buzzer ring so they are one piece
+  // (never inside the ring's hole)
+  difference() {
+    translate([board_x0 + board_w/2 - pcb_mid_w/2, buz_c[1], floor_f - eps])
+      cube([pcb_mid_w, board_y0 - kw_play - mid_t - buz_c[1] + eps, buz_h + eps]);
+    translate([buz_c[0], buz_c[1], floor_f - 1]) cylinder(d = buz_d, h = buz_h + 2);
+  }
+  // crush ribs on the middle-flat wall face (variants B, D)
+  if (rib_h > 0)
+    for (f = [0.15, 0.5, 0.85])
+      translate([board_x0 + board_w/2 - pcb_mid_w/2 + f * pcb_mid_w, board_y0 - kw_play - 0.4 + rib_h, floor_f])
+        cylinder(r = 0.4, h = z_top - floor_f - 0.4, $fn = 16);
+  // small lip over the middle flat, ramped on top (variant C)
+  if (lip_reach > 0)
+    translate([board_x0 + board_w/2 - pcb_mid_w/2 + 0.6, 0, 0]) hull() {
+      translate([0, board_y0 - kw_play - mid_t, z_pcb + 0.05]) cube([pcb_mid_w - 1.2, mid_t + kw_play + lip_reach, 0.3]);
+      translate([0, board_y0 - kw_play - mid_t, z_top - eps]) cube([pcb_mid_w - 1.2, mid_t, eps]);
+    }
+}
+
+/* ---------- front half (screen side) ---------- */
+module front_half() {
+  union() {
+  difference() {
+    union() {
+      difference() {
+        intersection() { outer_body(); translate([-1, -1, -1]) cube([W + 2, L + 2, split + 1]); }
+        cavity();
+      }
+      // board rails + side guides
+      for (s = [0, 1]) {
+        rw = s == 0 ? rail_w : rail_w_hi;
+        xr = s == 0 ? board_x0 : board_x0 + board_w - rw;
+        difference() {
+          translate([xr, board_y0, floor_f - eps]) cube([rw, board_l, oled_stack + eps]);
+          // no rail beside the OLED ribbon
+          if (s == 1) translate([xr - 1, board_y0 + ribbon_y0, floor_f - 1]) cube([rw + 2, ribbon_y1 - ribbon_y0, oled_stack + 2]);
+        }
+        // side guide fused to the rail and the outer wall (one solid ledge)
+        xg = s == 0 ? wall - eps : board_x0 + board_w - 0.5;
+        gw = s == 0 ? board_x0 + 0.5 - wall + eps : W - wall - xg + eps;
+        difference() {
+          translate([xg, board_y0, floor_f - eps]) cube([gw, board_l, min(oled_stack + pcb_t, split - lip_h - 0.3 - floor_f) + eps]);
+          // beside the ribbon, keep the ledge out from under the board
+          if (s == 1) translate([xg - 1, board_y0 + ribbon_y0, floor_f]) cube([board_x0 + board_w - xg + 1, ribbon_y1 - ribbon_y0, oled_stack + 2]);
+        }
+      }
+      board_retention();
+      // keyring tube
+      translate([key_c[0], key_c[1], 0]) cylinder(d = key_od, h = split);
+      // buzzer ring
+      translate([buz_c[0], buz_c[1], floor_f - eps]) difference() {
+        union() {
+          difference() {
+            cylinder(d = buz_d + 2, h = buz_h);
+            translate([0, 0, -eps]) cylinder(d = buz_d, h = buz_h + 1);
+          }
+          // crush ribs, chamfered at the top so the buzzer starts in easily
+          intersection() {
+            cylinder(d = buz_d + 2, h = buz_h);
+            for (i = [0 : buz_ribs - 1]) rotate(90 + i * 360 / buz_ribs) translate([buz_grip/2 + 0.5, 0, 0])
+              hull() { cylinder(r = 0.5, h = buz_h - 1, $fn = 12); translate([0.6, 0, 0]) cylinder(r = 0.5, h = buz_h, $fn = 12); }
+          }
+        }
+      }
+      // tactile button socket (not needed with the PRG key)
+      if (!PRG_KEY) translate([btn_c[0] - btn_sock/2 - 1, btn_c[1] - btn_sock/2 - 1, floor_f - eps])
+        difference() {
+          cube([btn_sock + 2, btn_sock + 2, btn_sock_h]);
+          translate([1, 1, -eps]) cube([btn_sock, btn_sock, btn_sock_h + 1]);
+          translate([btn_sock/2 - 1, -eps, 1]) cube([2, 1.2, btn_sock_h]);  // leg/wire slot
+        }
+    }
+    // solder wells in both rails under the first holes at the keyring end
+    for (xr = [board_x0])  // GPIO 46/45 row only
+      translate([xr - eps, board_y0 + pcb_corner_back, floor_f])
+        cube([rail_w + 2*eps, pin_first + (well_holes - 1) * pin_pitch + well_pad - pcb_corner_back, oled_stack + 1]);
+    // screen window (+ bevel)
+    translate([win_cx, win_cy, 0]) {
+      translate([-win_x/2, -win_y/2, -1]) cube([win_x, win_y, floor_f + 2]);
+      if (win_chamfer)
+        hull() {
+          translate([-win_x/2, -win_y/2, floor_f - eps]) cube([win_x, win_y, eps]);
+          translate([-win_x/2 - floor_f, -win_y/2 - floor_f, -eps]) cube([win_x + 2*floor_f, win_y + 2*floor_f, eps]);
+        }
+    }
+    // keyring hole
+    translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
+    // slot for the back half's corner post (eats into the keyring tube)
+    translate([0, 0, split - post_slot]) linear_extrude(post_slot + 1) post_2d(post_clr);
+    // buzzer sound grille
+    translate([buz_c[0], buz_c[1], -1])
+      for (a = [0:60:359]) rotate(a) translate([3, 0, 0]) cylinder(d = 1.4, h = floor_f + 2, $fn = 12);
+    translate([buz_c[0], buz_c[1], -1]) cylinder(d = 1.4, h = floor_f + 2, $fn = 12);
+    // button hole + pinhole
+    if (!PRG_KEY) translate([btn_c[0], btn_c[1], -1]) cylinder(d = btn_hole, h = floor_f + 2);
+    if (PRG_KEY) key_slot_cut();
+    // reset pinhole over the board's RST button (mirror of PRG, beside the USB-C port)
+    translate([pin_c[0], pin_c[1], -1]) cylinder(d = pin_d, h = floor_f + 2, $fn = 16);
+    // USB-C opening in the end wall
+    translate([W/2 - usb_w/2, L - wall - 1, usb_z0]) cube([usb_w, wall + 2, usb_h]);
+    // recess above it, inside the wall, for the socket to slide down
+    translate([W/2 - usb_rec_w/2, L - wall - 1, usb_z0 + usb_h - eps]) cube([usb_rec_w, usb_rec_d + 1, split]);
+    // groove for the snap ridges
+    snap_ridges(extra = 0.1);
+    // Bitcoin logo, engraved in the front face
+    // (with the PRG key the logo moves right and shrinks a little to clear the key)
+    translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2 + (PRG_KEY ? logo_dy_prg : 0), -eps])
+      linear_extrude(engrave) translate([0, 25.2]) scale(PRG_KEY ? logo_scale_prg : 1) translate([0, -25.2]) btc_logo();  // scale about the logo's centre
+  }
+  if (PRG_KEY) key_nub();
+  usb_ridge_part();
+  }
+}
+
+// Ridge at the foot of the USB-C recess: flat underside (the opening's top
+// edge) holds the socket down; the ramp above lets it click past.
+module usb_ridge_part() {
+  y1 = L - wall + usb_rec_d;   // recess floor
+  z0 = usb_z0 + usb_h;         // top of the opening
+  translate([W/2 - usb_rec_w/2, 0, 0]) hull() {
+    translate([0, y1 - usb_ridge, z0]) cube([usb_rec_w, usb_ridge + eps, usb_ridge_h]);
+    translate([0, y1 - eps, z0 + usb_ridge_h + usb_ridge_ramp]) cube([usb_rec_w, 2*eps, eps]);
+  }
+}
+
+/* ---------- back half (battery side) ---------- */
+module back_half() {
+  difference() {
+    union() {
+      difference() {
+        intersection() { outer_body(); translate([-1, -1, split]) cube([W + 2, L + 2, T]); }
+        cavity();
+      }
+      // lip that slides into the front half
+      difference() {
+        union() {
+          translate([0, 0, split - lip_h]) lip_ring();
+          // bridge the lip to the back half's walls (lip sits clr inside them)
+          translate([0, 0, split - eps]) difference() {
+            translate([wall - eps, wall - eps, 0]) rrect(W - 2*wall + 2*eps, L - 2*wall + 2*eps, R - wall, 2);
+            translate([wall + clr + lip_t, wall + clr + lip_t, -1]) rrect(W - 2*(wall + clr + lip_t), L - 2*(wall + clr + lip_t), R - wall - lip_t, 4);
+          }
+        }
+        translate([key_c[0], key_c[1], split - lip_h - 1]) cylinder(d = key_od + 2*clr + 0.4, h = lip_h + 2);
+        // the thin leftover of lip in the keyring corner (the post replaces it)
+        translate([0, 0, split - lip_h - 1]) linear_extrude(lip_h + 2) intersection() { wedge_2d(170, 280); translate(key_c) circle(r = 7); }
+        // notch over the buzzer: it stands above the split, right under the
+        // lip and bridge at the keyring end (the outer wall itself stays)
+        // From just past the corner post to the far side of the buzzer, so no
+        // thin sliver of lip is left standing on its own between them (it
+        // printed as a flimsy prong and an extra island for the nozzle to
+        // string between on the last layers)
+        translate([key_c[0] + 0.6, wall - eps, split - lip_h - 1])
+          cube([buz_c[0] + buz_notch_w/2 - key_c[0] - 0.6, clr + lip_t + 0.6, lip_h + 1 + floor_f + buz_body_h + buz_top_clear - split + 1]);
+        // clear the PCB end at the USB-C wall
+        translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
+      }
+      snap_ridges();
+      // corner locating post, rooted in a block that fills the corner between
+      // the keyring tube and the wall; the tip is stepped in for an easy start
+      translate([0, 0, split - eps]) linear_extrude(2.5) post_2d(post_clr);
+      translate([0, 0, split - post_h + 0.9]) linear_extrude(post_h - 0.9 + eps) post_2d();
+      for (i = [0:2]) translate([0, 0, split - post_h + 0.3 * i]) linear_extrude(0.3 + eps) offset(delta = -0.15 * (3 - i)) post_2d();
+      // keyring tube
+      translate([key_c[0], key_c[1], split]) cylinder(d = key_od, h = T - split);
+      // button backstop: tapered post from the back wall down to just above the
+      // switch body, between its legs (the battery pocket starts ~6 mm further in)
+      if (BTN_BACKSTOP) hull() {
+        translate([btn_c[0] - stop_tip/2, btn_c[1] - stop_tip/2, floor_f + btn_body_h + stop_gap]) cube([stop_tip, stop_tip, 1]);
+        translate([btn_c[0] - 2.5, btn_c[1] - 2.5, T - floor_b - 1]) cube([5, 5, 1 + eps]);
+      }
+      // battery pocket: corner ribs at the USB-C end; at the wire end (keyring
+      // end) a single centre stop, so the leads leave freely from either corner
+      translate([W/2 - bat[0]/2, bat_cy - bat[1]/2, T - floor_b - bat_rib_h]) {
+        for (cx = [0, 1])
+          translate([cx * bat[0], bat[1], 0]) mirror([cx, 0, 0]) mirror([0, 1, 0])
+            difference() {
+              translate([-1.2, -1.2, 0]) cube([7, 7, bat_rib_h + eps]);
+              translate([0, 0, -1]) cube([8, 8, bat_rib_h + 2]);
+            }
+        // side ribs along the long edges, starting clear of the wire corners
+        for (cx = [0, 1])
+          translate([cx * bat[0] - (cx ? 0 : 1.2), 8, 0]) cube([1.2, 14, bat_rib_h + eps]);
+        // centre stop at the wire end
+        // centre stop at the wire end, braced toward the keyring
+        translate([bat[0]/2 - bat_stop_w/2, 0, 0]) hull() {
+          translate([0, -bat_stop_t, 0]) cube([bat_stop_w, bat_stop_t, bat_rib_h + eps]);
+          translate([0, -bat_stop_t - bat_brace, bat_rib_h - eps]) cube([bat_stop_w, bat_stop_t + bat_brace, 2*eps]);
+        }
+      }
+    }
+    translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
+    // paw + heart, engraved in the back face
+    translate([W/2, L/2, T - engrave + eps]) linear_extrude(engrave) paw_heart();
+  }
+}
+
+/* ---------- print orientation ---------- */
+module print_front() front_half();
+module print_back()  translate([0, L, T]) rotate([180, 0, 0]) back_half();
+
+// quick check of screen depth / window position: front wall + rails only
+module screen_test() {
+  intersection() {
+    front_half();
+    translate([0, board_y0 - 2, -1]) cube([W, board_l + 4, floor_f + oled_stack + pcb_t + 1]);
+  }
+}
+// quick check of lip fit, snap and USB-C opening: the last 20 mm of both halves
+module fit_test() {
+  translate([0, -(L - 20), 0]) intersection() { front_half(); translate([-1, L - 20, -1]) cube([W + 2, 21, T + 2]); }
+  translate([W + 6, 0, 0])
+    intersection() { print_back(); translate([-1, -1, -1]) cube([W + 2, 21, T + 2]); }
+}
+
+// quick check of the PRG key: the USB-C end of the front half (~12 min).
+// Lay it over the board's USB-C end and press: one click, and no click at rest.
+module prg_test() {
+  intersection() { front_half(); translate([-1, arm_y0 - 4, -1]) cube([W + 2, L, split + 2]); }
+}
+
+if (PART == "front") print_front();
+else if (PART == "back") print_back();
+else if (PART == "screen_test") screen_test();
+else if (PART == "fit_test") fit_test();
+else if (PART == "prg_test") prg_test();
+else { color("hotpink") front_half(); color("lightsteelblue") translate([0, 0, 6]) back_half(); }
