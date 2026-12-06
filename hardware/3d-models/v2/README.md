@@ -55,7 +55,7 @@ All parts are already oriented for printing (outside face down, no supports need
    opening. The socket sticks out ~1 mm past the board's end tabs, so it slides down a recess on the
    inside of the end wall and **clicks** past a small ridge into the opening; the ridge then holds that
    end down. The keyring end drops into its pocket at the buzzer end: one continuous wall, fused to the
-   floor and the buzzer ring, that hugs the board's end with 0.3 mm to spare (measured on a V3.1: 10 mm
+   floor and the buzzer ring, that hugs the middle of the board's end with 0.3 mm to spare (its angled corner walls are cut away where the screen glass comes down) (measured on a V3.1: 10 mm
    middle flat, corners set back 4 mm, angled edges between). The wall rises above the board along the
    middle (not at the corners, where the two screw heads sit). To take the board out, lift the keyring
    end first. Try it on `stl/screen-test.stl` (~10 min) before a full front: no click → raise

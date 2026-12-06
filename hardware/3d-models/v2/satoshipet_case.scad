@@ -97,6 +97,7 @@ kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the 
 // the PCB's low-x long edge, so it starts behind the corner flats. Used by the
 // checks and the ribbon gap; the pocket follows the board itself.
 oled_y0 = 4.2;  oled_x0 = 3.0;  oled_x1 = 23.1;
+glass_clr = 0.6;   // clearance beside the glass where the keyring-end walls are cut away
 // Solder wells: the rails are cut away under the last two pin holes at the
 // keyring end (GPIO 46/45 on one row, 1/2 on the other), so the buzzer leads
 // can come up through the holes from the screen side and be soldered on top.
@@ -303,11 +304,22 @@ module board_retention() {
     difference() { kw_band_2d(kw_play, kw_play + kw_t); kw_mid_2d(); }
     intersection() { kw_band_2d(kw_play, kw_play + mid_t); kw_mid_2d(); }
   }
-  // floor to the PCB's top face: continuous, fused to the floor
-  translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
-  // above the PCB: the middle section only (clear of the screw heads)
-  translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
-    intersection() { band(); translate([board_x0 + kw_top_x[0], board_y0 - 10]) square([kw_top_x[1] - kw_top_x[0], 10 + pcb_corner_back]); }
+  difference() {
+    union() {
+      // floor to the PCB's top face: continuous, fused to the floor
+      translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
+      // above the PCB: the middle section only (clear of the screw heads)
+      translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
+        intersection() { band(); translate([board_x0 + kw_top_x[0], board_y0 - 10]) square([kw_top_x[1] - kw_top_x[0], 10 + pcb_corner_back]); }
+    }
+    // The OLED glass is a plain rectangle under the board, so at the keyring
+    // end it sticks out past the PCB's angled cuts. The walls that follow
+    // those cuts (corners and angled edges) are cut away across the glass's
+    // width so it drops straight in; the middle flat (which sets where the
+    // board sits lengthwise) and the outer corner stubs stay.
+    translate([board_x0 + oled_x0 - glass_clr, board_y0 - kw_play + eps, floor_f - 1])
+      cube([oled_x1 - oled_x0 + 2*glass_clr, pcb_corner_back + kw_play + kw_t + 2, split]);
+  }
   // fill between the pocket wall and the buzzer ring so they are one piece
   // (never inside the ring's hole)
   difference() {
