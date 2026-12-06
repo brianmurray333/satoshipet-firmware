@@ -50,7 +50,11 @@ board_l   = 51.0;  // PCB length, keyring-end middle flat to the USB-C end's sid
                    // and the socket in the recess ends about level with them).
 usb_recess   = 1.0;   // USB-C end: middle recessed this far behind the side extensions
 usb_recess_w = 11.0;  // ...over this width (socket 8.9 + angled transitions)
-pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm
+pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm (45 deg)
+// Corner posts at the USB-C end: small 45-degree posts that sit in the PCB's
+// cut corners, so the board can't slide side to side
+usb_post_clr = 0.15;  // clearance to the PCB's cut corner
+usb_post_above = 1.2; // how far they rise above the PCB's top face
 // Keyring end (measured on a V3.1): a 10 mm flat in the middle; 4 mm flats at
 // the corners, set back 4 mm from it; angled edges (~5.5 mm) between them.
 // board_y0 is the middle flat.
@@ -84,7 +88,7 @@ VARIANT = "2";
 //            to PCB  PCB top      protrusion   reach   thickness
 V = VARIANT == "1" ? [0.3, 1.0, 0, 0, 1.6] :
     VARIANT == "3" ? [1.3, 1.0, 0, 0, 1.6] :
-                     [0.3, 1.0, 0, 0, 1.6];  // 0.8 -> 0.3: the board now drops straight in, no swing
+                     [0.8, 1.0, 0, 0, 1.6];
 kw_play   = V[0];  // gap from the pocket wall to the PCB edge
 kw_above  = V[1];  // wall height above the PCB's top face (middle section)
 rib_h     = V[2];  // crush ribs: protrusion from the middle-flat wall face
@@ -97,6 +101,10 @@ kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the 
 // the PCB's low-x long edge, so it starts behind the corner flats. Used by the
 // checks and the ribbon gap; the pocket follows the board itself.
 oled_y0 = 4.2;  oled_x0 = 3.0;  oled_x1 = 23.1;
+// Keyring end: a small relief along the top of the corner and angled walls
+// (not the middle flat), so the glass has a little extra room as it comes down
+kw_relief   = 0.5;   // extra room at the top edge
+kw_relief_h = 2.4;   // tapering to nothing over this height
 // Solder wells: the rails are cut away under the last two pin holes at the
 // keyring end (GPIO 46/45 on one row, 1/2 on the other), so the buzzer leads
 // can come up through the holes from the screen side and be soldered on top.
@@ -137,15 +145,6 @@ stop_tip   = 3.2;    // backstop tip (square); fits between the 2 legs at the bo
 pin_c   = [25, 63.6]; pin_d = 2.0;               // reset pinhole over RST (kept from v1)
 usb_w   = 9.8;  usb_h = 4.2;                      // USB-C opening: the socket's metal shell (8.9 x 3.2) + ~0.45 mm a side
 usb_z0  = floor_f + oled_stack - 1.6 - usb_h/2;   // centred on the socket (3.2 mm tall, under the PCB)
-// Straight-down assembly: the socket sticks out ~1 mm past the PCB's end tabs
-// (measured), so a recess in the inside of the end wall lets it slide straight
-// down to the opening instead of the board going in at an angle. A ridge at
-// the bottom of the recess clicks over the socket and holds that end down.
-usb_rec_w = 9.6;    // recess width (socket shell 8.9)
-usb_rec_d = 1.2;    // recess depth into the 1.8 mm wall (socket ~1.0 + clearance)
-usb_ridge = 0.7;    // ridge: how far it stands out of the recess floor (leaves 0.5; the socket needs 1.0)
-usb_ridge_h = 0.4;  // ...flat band above the opening, then a ramp
-usb_ridge_ramp = 1.2;
 // Battery pocket. Its USB-C end stays 5 mm short of the end wall: the board's
 // battery connector (JST, with its plug) sits under there and stands taller
 // than the ~2.9 mm between the board and the battery.
@@ -303,8 +302,18 @@ module board_retention() {
     difference() { kw_band_2d(kw_play, kw_play + kw_t); kw_mid_2d(); }
     intersection() { kw_band_2d(kw_play, kw_play + mid_t); kw_mid_2d(); }
   }
-  // floor to the PCB's top face: continuous, fused to the floor
-  translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
+  // floor to the PCB's top face: continuous, fused to the floor; the corner
+  // and angled walls lose a tapered sliver along their inner top edge
+  difference() {
+    translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
+    steps = 8;
+    for (i = [0 : steps - 1]) {
+      d = kw_relief * (i + 1) / steps;                     // deepest at the top
+      translate([0, 0, z_pcb - kw_relief_h * (i + 1) / steps])
+        linear_extrude(kw_relief_h / steps + eps + (i == steps - 1 ? 1 : 0))
+          difference() { kw_band_2d(kw_play - eps, kw_play + d); kw_mid_2d(); }
+    }
+  }
   // above the PCB: the middle section only (clear of the screw heads)
   translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
     intersection() { band(); translate([board_x0 + kw_top_x[0], board_y0 - 10]) square([kw_top_x[1] - kw_top_x[0], 10 + pcb_corner_back]); }
@@ -409,8 +418,6 @@ module front_half() {
     translate([pin_c[0], pin_c[1], -1]) cylinder(d = pin_d, h = floor_f + 2, $fn = 16);
     // USB-C opening in the end wall
     translate([W/2 - usb_w/2, L - wall - 1, usb_z0]) cube([usb_w, wall + 2, usb_h]);
-    // recess above it, inside the wall, for the socket to slide down
-    translate([W/2 - usb_rec_w/2, L - wall - 1, usb_z0 + usb_h - eps]) cube([usb_rec_w, usb_rec_d + 1, split]);
     // groove for the snap ridges
     snap_ridges(extra = 0.1);
     // Bitcoin logo, engraved in the front face
@@ -419,18 +426,25 @@ module front_half() {
       linear_extrude(engrave) translate([0, 25.2]) scale(PRG_KEY ? logo_scale_prg : 1) translate([0, -25.2]) btc_logo();  // scale about the logo's centre
   }
   if (PRG_KEY) key_nub();
-  usb_ridge_part();
+  usb_corner_posts();
   }
 }
 
-// Ridge at the foot of the USB-C recess: flat underside (the opening's top
-// edge) holds the socket down; the ramp above lets it click past.
-module usb_ridge_part() {
-  y1 = L - wall + usb_rec_d;   // recess floor
-  z0 = usb_z0 + usb_h;         // top of the opening
-  translate([W/2 - usb_rec_w/2, 0, 0]) hull() {
-    translate([0, y1 - usb_ridge, z0]) cube([usb_rec_w, usb_ridge + eps, usb_ridge_h]);
-    translate([0, y1 - eps, z0 + usb_ridge_h + usb_ridge_ramp]) cube([usb_rec_w, 2*eps, eps]);
+// Two 45-degree posts in the PCB's cut corners at the USB-C end, fused to the
+// end wall, from the floor to a little above the board, with a chamfered top
+// so the board drops onto them easily
+module usb_corner_posts() {
+  n = pcb_notch - usb_post_clr;
+  y1 = L - wall;
+  h = pcb_z0 + pcb_t + usb_post_above;
+  for (s = [0, 1]) {
+    x = s == 0 ? board_x0 : board_x0 + board_w;
+    sx = s == 0 ? 1 : -1;
+    tri = [[x - sx * 0.6, y1 + eps], [x + sx * n, y1 + eps], [x - sx * 0.6, y1 - n - 0.6]];
+    hull() {
+      translate([0, 0, floor_f - eps]) linear_extrude(h - 0.6 - floor_f + eps) polygon(tri);
+      translate([0, 0, h - eps]) linear_extrude(eps) offset(delta = -0.35) polygon(tri);
+    }
   }
 }
 
