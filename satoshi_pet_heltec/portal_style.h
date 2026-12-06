@@ -43,6 +43,8 @@ input:focus{outline:0;border-color:var(--g);box-shadow:0 0 0 3px rgba(22,163,74,
 .show{display:flex;align-items:center;gap:8px;margin:13px 0 0;color:var(--mu);font-size:14px;font-weight:500}
 .show input{width:20px;height:20px;margin:0;accent-color:var(--g)}
 button{display:block;width:100%;height:48px;margin:21px 0 0;border:0;border-radius:999px;background:var(--g);color:#fff;font-family:inherit;font-size:16px;font-weight:600;line-height:48px}
+.go{display:block;height:48px;margin:21px 0 0;border-radius:999px;background:var(--g);color:#fff;font-size:16px;font-weight:600;line-height:48px;text-align:center;text-decoration:none}
+.ok{width:55px;height:55px;margin:0 auto 13px;border-radius:50%;background:var(--g);color:#fff;font-size:28px;font-weight:700;line-height:55px}
 button:disabled{opacity:.4}
 .center{text-align:center}
 .spin{width:34px;height:34px;margin:13px auto 21px;border:3px solid rgba(100,116,139,.25);border-top-color:var(--g);border-radius:50%;animation:spin .9s linear infinite}

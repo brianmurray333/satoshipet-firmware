@@ -27,6 +27,9 @@ static Conn s_conns[MAX_CONNS];
 static std::vector<PortalNet> s_nets;
 static bool s_scanning = false;
 static std::string s_error;
+// What the "Connecting" page sees at /status
+enum JoinState { JOIN_IDLE, JOIN_RUNNING, JOIN_OK, JOIN_FAILED };
+static volatile JoinState s_joinState = JOIN_IDLE;
 static std::string s_joinSsid, s_joinPass;
 static bool s_joinRequested = false;
 static unsigned long s_lastActivity = 0;
@@ -88,6 +91,13 @@ static void sendPage(WiFiClient &c, const std::string &html) {
   writeAll(c, h + html);
 }
 
+static void sendStatus(WiFiClient &c) {
+  const char *st = s_joinState == JOIN_OK ? "ok" : s_joinState == JOIN_FAILED ? "fail" : s_joinState == JOIN_RUNNING ? "joining" : "idle";
+  std::string body = std::string("{\"s\":\"") + st + "\"}";
+  writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+                  std::to_string(body.size()) + "\r\n\r\n" + body);
+}
+
 static void sendRedirectHome(WiFiClient &c) {
   std::string loc = std::string("http://") + s_ip.toString().c_str() + "/";
   writeAll(c, "HTTP/1.1 302 Found\r\nLocation: " + loc + "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -102,6 +112,8 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
   if (path == "/" && method == "GET") {
     pollScan();
     sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
+  } else if (path == "/status" && method == "GET") {
+    sendStatus(c);
   } else if (path == "/scan" && method == "GET") {
     // Refresh: an async scan, so the page (and the phone's connection) stay up
     if (!s_scanning && WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING) s_scanning = true;
@@ -129,6 +141,7 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
     s_joinSsid = ssid;
     s_joinPass = pass;
     s_joinRequested = true;
+    s_joinState = JOIN_RUNNING;
     s_error.clear();
     sendPage(c, portalPageConnecting(ssid));
   } else {
@@ -278,8 +291,15 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   }
   s_joinPass.assign(s_joinPass.size(), '\0');  // don't leave it lying in RAM
   s_joinPass.clear();
-  if (joined) return true;
+  if (joined) {
+    // Keep the setup network up a few seconds more, so the "Connecting" page
+    // can see it worked and send the phone on to Ganamos
+    s_joinState = JOIN_OK;
+    serviceFor(dns, server, 5000);
+    return true;
+  }
 
+  s_joinState = JOIN_FAILED;
   Serial.println(F("Setup portal: join failed"));
   WiFi.disconnect(false);  // stop retrying; the access point stays up
   if (passwordFails >= 2) {
@@ -301,6 +321,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   s_error.clear();
   s_scanning = false;
   s_joinRequested = false;
+  s_joinState = JOIN_IDLE;
 
   // Scan once before the access point starts, so nobody is connected while
   // the radio hops channels. No station connect runs during the portal for

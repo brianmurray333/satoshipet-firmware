@@ -38,6 +38,8 @@ int main() {
   assert(!has(p, "class='pw'") && has(p, "no password"));
   p = portalPageConnecting(evil);
   assert(!has(p, "<script>x"));
+  // Once joined, the page points the phone back to Ganamos
+  assert(has(p, "fetch('/status'") && has(p, "https://ganamos.earth/connect-pet?from=pet") && has(p, "Open Ganamos"));
   assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
   assert(portalHtmlEscape(std::string("a\x01" "b")) == "a&#65533;b");
   // Form/query decoding

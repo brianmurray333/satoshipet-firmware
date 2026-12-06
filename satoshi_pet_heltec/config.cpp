@@ -490,7 +490,7 @@ String pairingCode = "";
 String generatePairingCode() {
   // Generate a 6-character alphanumeric code
   String code = "";
-  const char chars[] = "ABCDEFGHIJKLMNPQRSTUVWXYZ123456789"; // Removed confusing chars like 0, O, I, 1
+  const char chars[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I: easy to mix up on the small screen
 
   for (int i = 0; i < 6; i++) {
     code += chars[random(0, sizeof(chars) - 1)];
