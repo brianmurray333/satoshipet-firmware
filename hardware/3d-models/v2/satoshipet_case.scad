@@ -460,10 +460,19 @@ module back_half() {
       difference() {
         union() {
           translate([0, 0, split - lip_h]) lip_ring();
-          // bridge the lip to the back half's walls (lip sits clr inside them)
-          translate([0, 0, split - eps]) difference() {
-            translate([wall - eps, wall - eps, 0]) rrect(W - 2*wall + 2*eps, L - 2*wall + 2*eps, R - wall, 2);
-            translate([wall + clr + lip_t, wall + clr + lip_t, -1]) rrect(W - 2*(wall + clr + lip_t), L - 2*(wall + clr + lip_t), R - wall - lip_t, 4);
+          // Join the lip to the back half's walls (the lip sits clr inside
+          // them). The back prints face down, so this ledge is printed upside
+          // down: a flat shelf would be a 1.6 mm overhang in mid-air (it
+          // sagged and strung). Instead it slopes in at 45 degrees, in 0.2 mm
+          // steps, from the wall's inner face to the lip's inner face.
+          lip_in = clr + lip_t;
+          lip_steps = ceil(lip_in / 0.2);
+          for (i = [0 : lip_steps]) {
+            o = wall + max(0, lip_in - i * 0.2);   // inner edge of this step
+            translate([0, 0, split - eps + i * 0.2]) difference() {
+              translate([wall - eps, wall - eps, 0]) rrect(W - 2*wall + 2*eps, L - 2*wall + 2*eps, R - wall, 0.2 + 2*eps);
+              translate([o, o, -1]) rrect(W - 2*o, L - 2*o, max(0.5, R - o + wall - wall), 3);
+            }
           }
         }
         translate([key_c[0], key_c[1], split - lip_h - 1]) cylinder(d = key_od + 2*clr + 0.4, h = lip_h + 2);
