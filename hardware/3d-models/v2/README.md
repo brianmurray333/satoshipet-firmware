@@ -60,7 +60,7 @@ All parts are already oriented for printing (outside face down, no supports need
    (not at the corners, where the two screw heads sit).
    At the USB-C end, two small 45-degree posts sit in the board's cut corners so it can't slide
    side to side. At the keyring end, the two inside corners where each angled wall meets the short
-   flat wall have a 1 x 1 mm notch (full height), so the screen glass clears them on the way down.
+   flat wall have a smooth 45-degree taper (1.2 mm at the top of the wall, 0.4 mm at the floor), so the screen glass clears them on the way down.
 3. Wire the buzzer to the last two holes at the keyring end: **red (+) to GPIO 46** (the end hole,
    tone) and **white (−) to GPIO 45** (next to it, held low as ground). Solder the wires to the
    buzzer's prongs first, run them flat over the top of the board, push each end **down** through its

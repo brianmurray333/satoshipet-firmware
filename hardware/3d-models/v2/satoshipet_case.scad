@@ -103,9 +103,11 @@ kw_top_x  = [6.0, 19.5];  // the part above the PCB spans this, across from the 
 oled_y0 = 4.2;  oled_x0 = 3.0;  oled_x1 = 23.1;
 // Keyring end: where each angled wall turns into the short flat wall that runs
 // out to the side, the wall's corner points into the pocket and the screen
-// glass catches on it as the board comes down. A square notch is cut out of
-// that corner, on the board side, the full height of the wall.
-kw_notch = 1.0;
+// glass catches on it as the board comes down. That corner gets a smooth
+// 45-degree taper on the board side: deepest at the top of the wall, still a
+// little room at the floor (where the glass sits).
+kw_taper_top   = 1.2;
+kw_taper_floor = 0.4;
 // Solder wells: the rails are cut away under the last two pin holes at the
 // keyring end (GPIO 46/45 on one row, 1/2 on the other), so the buzzer leads
 // can come up through the holes from the screen side and be soldered on top.
@@ -293,20 +295,18 @@ module kw_band_2d(a, b) {
     translate([board_x0, board_y0 - 10]) square([board_w, 10 + pcb_corner_back]);
   }
 }
-// The wall's inner corner where the corner flat meets the angled edge, offset
-// kw_play out from the PCB outline (as kw_band_2d's inner face is), on both
-// sides; a kw_notch square centred across it, reaching kw_notch into the wall.
-module kw_notch_2d() {
+// A 45-degree cut of depth d across each of the two inside corners where the
+// corner flat meets the angled edge (the wall's inner face there is kw_play
+// out from the PCB outline, as in kw_band_2d): a diamond centred on the corner.
+module kw_corner_2d(d) {
   c = pcb_corner_w; b = pcb_corner_back; m = pcb_mid_w;
-  ax = board_w/2 - m/2 - c;                       // angled edge run (x)
+  ax = board_w/2 - m/2 - c;                                    // angled edge run (x)
+  nx = b / sqrt(ax*ax + b*b);  ny = ax / sqrt(ax*ax + b*b);    // its outward normal
+  dx = kw_play * (1 - ny) / nx;                                // corner sits back this far from x = c
   for (s = [0, 1]) {
-    // inner corner of the wall: on the corner-flat line moved out by kw_play,
-    // where it meets the angled line moved out by kw_play
-    nx = b / sqrt(ax*ax + b*b);  ny = ax / sqrt(ax*ax + b*b);   // angled edge's outward normal (|x|, |y|)
-    dx = kw_play * (1 - ny) / nx;                               // how far the corner sits back from x = c
     px = s == 0 ? board_x0 + c - dx : board_x0 + board_w - c + dx;
     py = board_y0 + b - kw_play;
-    translate([px - kw_notch/2, py - kw_notch]) square([kw_notch, kw_notch + eps]);
+    translate([px, py]) rotate(45) square(d * sqrt(2), center = true);
   }
 }
 module kw_mid_2d() {  // the middle-flat stretch
@@ -320,10 +320,13 @@ module board_retention() {
     intersection() { kw_band_2d(kw_play, kw_play + mid_t); kw_mid_2d(); }
   }
   // floor to the PCB's top face: continuous, fused to the floor, with the
-  // glass notch cut from the two inside corners
+  // glass taper cut into the two inside corners
   difference() {
     translate([0, 0, floor_f - eps]) linear_extrude(z_pcb - floor_f + eps) band();
-    translate([0, 0, floor_f - 1]) linear_extrude(z_pcb - floor_f + 2) kw_notch_2d();
+    hull() {
+      translate([0, 0, floor_f - 1]) linear_extrude(1) kw_corner_2d(kw_taper_floor);
+      translate([0, 0, z_pcb]) linear_extrude(1) kw_corner_2d(kw_taper_top);
+    }
   }
   // above the PCB: the middle section only (clear of the screw heads)
   translate([0, 0, z_pcb - eps]) linear_extrude(kw_above + eps)
