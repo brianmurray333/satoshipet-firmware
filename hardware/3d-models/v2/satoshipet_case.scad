@@ -54,7 +54,7 @@ pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm (45 deg)
 // Corner posts at the USB-C end: 45-degree posts that fill the PCB's cut
 // corners, so the board can't slide side to side, each with a small ridge at
 // the top that clicks over the board and holds that end down.
-usb_post_size = 2.0;  // the PCB's cut corner, along each edge (the first print used
+usb_post_size = 2.4;  // the PCB's cut corner, along each edge (post-test-C fit best; the first print used
                       // 1.1 and left visible gaps; post-test-A/B/C try 1.6 / 2.0 / 2.4)
 usb_post_clr  = 0.1;  // clearance to the cut corner
 usb_post_span = 25.0; // the board's measured width at its widest: the posts' board-facing
