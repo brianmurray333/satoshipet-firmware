@@ -57,6 +57,9 @@ pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm (45 deg)
 usb_post_size = 2.0;  // the PCB's cut corner, along each edge (the first print used
                       // 1.1 and left visible gaps; post-test-A/B/C try 1.6 / 2.0 / 2.4)
 usb_post_clr  = 0.1;  // clearance to the cut corner
+usb_post_span = 25.0; // the board's measured width at its widest: the posts' board-facing
+                      // sides line up with its two long edges (board_w, 25.5, is the
+                      // looser width the rest of the pocket is laid out for)
 usb_lip       = 0.3;  // ridge: how far it reaches over the board
 usb_lip_gap   = 0.1;  // ...above the board's top face
 // Keyring end (measured on a V3.1): a 10 mm flat in the middle; 4 mm flats at
@@ -461,7 +464,7 @@ module usb_corner_posts() {
   // the post's footprint for a cut corner of size k (hypotenuse faces the board)
   function tri(x, sx, k) = [[x - sx * 0.6, y1 + eps], [x + sx * k, y1 + eps], [x - sx * 0.6, y1 - k - 0.6]];
   for (s = [0, 1]) {
-    x = s == 0 ? board_x0 : board_x0 + board_w;
+    x = W/2 + (s == 0 ? -1 : 1) * usb_post_span/2;   // the board's long edge
     sx = s == 0 ? 1 : -1;
     // body
     translate([0, 0, floor_f - eps]) linear_extrude(h - floor_f + eps) polygon(tri(x, sx, n));
