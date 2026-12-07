@@ -51,10 +51,14 @@ board_l   = 51.0;  // PCB length, keyring-end middle flat to the USB-C end's sid
 usb_recess   = 1.0;   // USB-C end: middle recessed this far behind the side extensions
 usb_recess_w = 11.0;  // ...over this width (socket 8.9 + angled transitions)
 pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm (45 deg)
-// Corner posts at the USB-C end: small 45-degree posts that sit in the PCB's
-// cut corners, so the board can't slide side to side
-usb_post_clr = 0.15;  // clearance to the PCB's cut corner
-usb_post_above = 1.2; // how far they rise above the PCB's top face
+// Corner posts at the USB-C end: 45-degree posts that fill the PCB's cut
+// corners, so the board can't slide side to side, each with a small ridge at
+// the top that clicks over the board and holds that end down.
+usb_post_size = 2.0;  // the PCB's cut corner, along each edge (the first print used
+                      // 1.1 and left visible gaps; post-test-A/B/C try 1.6 / 2.0 / 2.4)
+usb_post_clr  = 0.1;  // clearance to the cut corner
+usb_lip       = 0.3;  // ridge: how far it reaches over the board
+usb_lip_gap   = 0.1;  // ...above the board's top face
 // Keyring end (measured on a V3.1): a 10 mm flat in the middle; 4 mm flats at
 // the corners, set back 4 mm from it; angled edges (~5.5 mm) between them.
 // board_y0 is the middle flat.
@@ -445,19 +449,26 @@ module front_half() {
 }
 
 // Two 45-degree posts in the PCB's cut corners at the USB-C end, fused to the
-// end wall, from the floor to a little above the board, with a chamfered top
-// so the board drops onto them easily
+// end wall and the side ledge, from the floor to a little above the board.
+// Near the top each has a ridge that reaches usb_lip over the board's top
+// face: flat underneath (it holds the board down), ramped on top so the board
+// pushes past it on the way in.
 module usb_corner_posts() {
-  n = pcb_notch - usb_post_clr;
+  n = usb_post_size - usb_post_clr;
   y1 = L - wall;
-  h = pcb_z0 + pcb_t + usb_post_above;
+  zl = pcb_z0 + pcb_t + usb_lip_gap;     // underside of the ridge
+  h = zl + 0.4 + 1.0;                    // top of the post
+  // the post's footprint for a cut corner of size k (hypotenuse faces the board)
+  function tri(x, sx, k) = [[x - sx * 0.6, y1 + eps], [x + sx * k, y1 + eps], [x - sx * 0.6, y1 - k - 0.6]];
   for (s = [0, 1]) {
     x = s == 0 ? board_x0 : board_x0 + board_w;
     sx = s == 0 ? 1 : -1;
-    tri = [[x - sx * 0.6, y1 + eps], [x + sx * n, y1 + eps], [x - sx * 0.6, y1 - n - 0.6]];
+    // body
+    translate([0, 0, floor_f - eps]) linear_extrude(h - floor_f + eps) polygon(tri(x, sx, n));
+    // ridge: 0.4 mm flat band reaching usb_lip past the hypotenuse, then a ramp
     hull() {
-      translate([0, 0, floor_f - eps]) linear_extrude(h - 0.6 - floor_f + eps) polygon(tri);
-      translate([0, 0, h - eps]) linear_extrude(eps) offset(delta = -0.35) polygon(tri);
+      translate([0, 0, zl]) linear_extrude(0.4) polygon(tri(x, sx, n + usb_lip * sqrt(2)));
+      translate([0, 0, h - eps]) linear_extrude(eps) polygon(tri(x, sx, n));
     }
   }
 }
@@ -563,6 +574,13 @@ module fit_test() {
 
 // quick check of the PRG key: the USB-C end of the front half (~12 min).
 // Lay it over the board's USB-C end and press: one click, and no click at rest.
+// quick check of the USB-C corner posts: the USB-C end of the front half
+// (~10 min). Drop the board's USB-C end in: it should click under both ridges
+// and not move side to side.
+module post_test() {
+  intersection() { front_half(); translate([-1, L - 14, -1]) cube([W + 2, 15, split + 2]); }
+}
+
 module prg_test() {
   intersection() { front_half(); translate([-1, arm_y0 - 4, -1]) cube([W + 2, L, split + 2]); }
 }
@@ -572,4 +590,5 @@ else if (PART == "back") print_back();
 else if (PART == "screen_test") screen_test();
 else if (PART == "fit_test") fit_test();
 else if (PART == "prg_test") prg_test();
+else if (PART == "post_test") post_test();
 else { color("hotpink") front_half(); color("lightsteelblue") translate([0, 0, 6]) back_half(); }

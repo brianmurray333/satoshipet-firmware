@@ -31,6 +31,7 @@ what didn't work in v1.
 | `stl/prg-test-A.stl`, `-B`, `-C` | The USB-C end of that front (~12 min each), with the key's nub 0.3 / 0.6 / 0.9 mm above the button. Pick the one that clicks when pressed and not at rest |
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |
 | `stl/screen-test.stl` | Front wall + rails + board pocket, variant A (~10 min). Drop the board in (USB-C end first) to check the pocket, screen depth and window position before printing a full case |
+| `stl/post-test-A.stl`, `-B`, `-C` | The USB-C end of the front (~10 min each) with corner posts sized for a 1.6 / 2.0 / 2.4 mm cut corner on the board. Keep the one where the board clicks under both ridges and can't slide side to side, and set `usb_post_size` to match (the fronts use 2.0) |
 | `stl/fit-test.stl` | The USB-C end of both halves (~15 min). Checks the lip/snap fit and the USB-C opening |
 | `satoshipet_case.scad`, `artwork.scad` | OpenSCAD source; every dimension is a named parameter at the top |
 
@@ -58,8 +59,8 @@ All parts are already oriented for printing (outside face down, no supports need
    board's outline but sits below it, so it swings a little further out as the board comes down;
    the pocket variants below leave room for that. The wall rises above the board along the middle
    (not at the corners, where the two screw heads sit).
-   At the USB-C end, two small 45-degree posts sit in the board's cut corners so it can't slide
-   side to side. At the keyring end, the two inside corners where each angled wall meets the short
+   At the USB-C end, two 45-degree posts fill the board's cut corners so it can't slide side to
+   side, and a small ridge at the top of each clicks over the board and holds that end down. At the keyring end, the two inside corners where each angled wall meets the short
    flat wall have a smooth 45-degree taper (1.2 mm at the top of the wall, 0.4 mm at the floor), so the screen glass clears them on the way down.
 3. Wire the buzzer to the last two holes at the keyring end: **red (+) to GPIO 46** (the end hole,
    tone) and **white (−) to GPIO 45** (next to it, held low as ground). Solder the wires to the
