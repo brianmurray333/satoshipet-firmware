@@ -124,6 +124,7 @@ static void awardPoint(uint8_t scoringSide, uint8_t reason);
 // Sound effects defined in main .ino (blocking, menu-only)
 extern void playButtonChirp();
 extern void playMenuSelectTone();
+extern void playMenuSelectToneBlocking();
 extern bool anyButtonDown();
 
 #ifndef RGB_LED
@@ -454,7 +455,9 @@ static void pbProcessRx(unsigned long now) {
 static const int PB_SOLO_REACTION_MIN = 320;
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);  // pet_blob.cpp  // solo keeps speeding up past the multiplayer floor
 
-int handlePickleballPractice(SSD1306Wire &display) {
+// One rally, through the shared game-over/leaderboard screens. Returns the
+// happiness added; the streak goes to streakOut.
+static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
   Serial.println(F("Starting Pickleball solo (rally streak)"));
 
   PbInput input;
@@ -583,7 +586,31 @@ int handlePickleballPractice(SSD1306Wire &display) {
     esp_task_wdt_reset();
     delay(10);
   }
+  streakOut = streak;
   return finishGameWithScore(display, GAME_PICKLEBALL, streak);
+}
+
+// Solo is free (no coin cost), so "Play again" just starts another rally.
+// "Menu" sets *backToMenu so the caller shows the Solo / Multiplayer list;
+// 30 s without a pick goes home like the other menus.
+int handlePickleballPractice(SSD1306Wire &display, bool *backToMenu) {
+  static const char *const OPTIONS[] = {"Play again", "Menu"};
+  if (backToMenu) *backToMenu = false;
+  int happiness = 0;
+  while (true) {
+    int streak = 0;
+    happiness += pbPracticeRally(display, streak);
+    char title[24];
+    snprintf(title, sizeof(title), "Rally over: %d", streak);
+    holdPressSwallow();  // a press already down when the menu opens doesn't count
+    int pick = runListMenu(title, OPTIONS, 2);
+    if (pick == 0) {
+      playMenuSelectToneBlocking();  // the rally runs its own blocking loop
+      continue;
+    }
+    if (pick == 1 && backToMenu) *backToMenu = true;
+    return happiness;
+  }
 }
 
 // ============================================================================

@@ -1966,8 +1966,8 @@
             // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
             // level; Back on the game list (or a menu timing out) goes home.
             // A game flow that sets backToMenu (Back on the Multiplayer
-            // menu) returns to its Solo / Multiplayer list; any other ending
-            // goes home as before.
+            // menu, "Menu" after a Pickleball rally) returns to its Solo /
+            // Multiplayer list; any other ending goes home as before.
             bool goHome = false;
             int game = 0, mode = 0;  // where each menu's cursor starts
             while (!goHome) {
@@ -1985,7 +1985,7 @@
                 if (mode == 0) {
                   // Solo: each applies its own happiness and leaderboard
                   if (game == 0) handleLightningGame(display);
-                  else if (game == 1) handlePickleballPractice(display);
+                  else if (game == 1) handlePickleballPractice(display, &backToMenu);
                   else handleSatCatcherGame(display);
                 } else {
 #ifdef WOKWI_SIMULATOR

@@ -150,6 +150,8 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
 // Solo rally streak using the same reaction-window and 1/2-press rules as
 // multiplayer; one miss ends it and the streak goes to the Pickleball
 // leaderboard. No room, ESP-NOW or bets. Applies its own happiness.
-int handlePickleballPractice(SSD1306Wire &display);
+// After each rally: "Play again" or "Menu"; backToMenu (optional) is set when
+// "Menu" was picked, so the caller shows its menu instead of going home.
+int handlePickleballPractice(SSD1306Wire &display, bool *backToMenu = nullptr);
 
 #endif
