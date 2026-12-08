@@ -1670,7 +1670,8 @@ void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int avai
 // Shared end of every scored game (Flappy, Pickleball solo, Sat Catcher):
 // +10 happiness for playing, "Game Over" with the score, then the score goes
 // to that game's leaderboard (queued if offline). A top-5 or personal-best
-// score earns +20 more and shows the board. Saves the pet stats; returns the
+// score earns +20 more (a top-5 one also shows the board); a score of 0 never
+// does. Saves the pet stats; returns the
 // base happiness added.
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   // Base happiness reward for playing the game (always get +10 for playing)
@@ -1714,9 +1715,16 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   }
   #endif
 
-  // Check if score made it into top 5 global leaderboard
-  if (leaderboardSuccess && leaderboardResponse.isNewHighScore) {
-    Serial.println("🎯 Made it into top 5! Rank #" + String(leaderboardResponse.currentScoreRank));
+  // What the server's flags mean: isNewHighScore = this score entered the
+  // game's top 5 (not necessarily #1); isPersonalBest = beat this pet's best.
+  // A score of 0 is never celebrated, whatever the server says.
+  bool scored = score > 0;
+  bool topFive = scored && leaderboardSuccess && leaderboardResponse.isNewHighScore;
+  bool personalBest = scored && leaderboardSuccess && !topFive && leaderboardResponse.isPersonalBest;
+
+  if (topFive) {
+    int rank = leaderboardResponse.currentScoreRank;
+    Serial.println("🎯 Made it into top 5! Rank #" + String(rank));
     
     // Bonus happiness for making top 5 (+20, total +30 with base)
     oldHappiness = petStats.happiness;
@@ -1729,11 +1737,12 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
     display.clear();
     display.setFont(ArialMT_Plain_16);
     display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 10, "New High Score!");
+    // Only #1 is a high score; the rest of the top 5 says where it landed
+    display.drawString(64, 10, rank == 1 ? "New High Score!" : "Top 5!");
     display.setFont(ArialMT_Plain_10);
     display.drawString(64, 32, "Score: " + String(score));
-    if (leaderboardResponse.currentScoreRank > 0) {
-      display.drawString(64, 46, "Rank #" + String(leaderboardResponse.currentScoreRank));
+    if (rank > 1) {
+      display.drawString(64, 46, "Rank #" + String(rank));
     }
     display.display();
     delay(2000);
@@ -1741,8 +1750,8 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
     renderLeaderboard(display, leaderboardResponse);
     delay(4000);
   } 
-  // Check if it's a new personal best (but not in top 5)
-  else if (leaderboardSuccess && leaderboardResponse.isPersonalBest) {
+  // A new personal best (but not in top 5)
+  else if (personalBest) {
     Serial.println("🎯 New personal best!");
     
     // Bonus happiness for personal best (+20, total +30 with base)

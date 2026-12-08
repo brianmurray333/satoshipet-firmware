@@ -68,7 +68,8 @@ int handleSatCatcherGame(SSD1306Wire &display);
 int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed);
 int playSatCatcherRoomTurn(SSD1306Wire &display, uint32_t seed);
 // Shared game-over: +10 happiness, score to the game's leaderboard (game is a
-// PetGame from economy.h), celebration on a top-5/personal best. Returns +10.
+// PetGame from economy.h), celebration on a top-5/personal best with a score
+// above 0 ("New High Score!" only for rank #1). Returns +10.
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);
 
 // Jobs feature
