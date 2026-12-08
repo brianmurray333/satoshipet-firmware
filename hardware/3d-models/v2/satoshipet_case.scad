@@ -458,6 +458,20 @@ module front_half() {
 // Near the top each has a ridge that reaches usb_lip over the board's top
 // face: flat underneath (it holds the board down), ramped on top so the board
 // pushes past it on the way in.
+// Room in the back half for the corner posts (and their ridges): each post's
+// footprint grown by 0.4 mm, from below the lip to 0.6 mm above the post's top
+module usb_post_keepout() {
+  n = usb_post_size - usb_post_clr + usb_lip * sqrt(2);
+  y1 = L - wall;
+  h = pcb_z0 + pcb_t + usb_lip_gap + 0.4 + 1.0;
+  for (s = [0, 1]) {
+    x = W/2 + (s == 0 ? -1 : 1) * usb_post_span/2;
+    sx = s == 0 ? 1 : -1;
+    translate([0, 0, split - lip_h - 1]) linear_extrude(h + 0.6 - (split - lip_h - 1))
+      offset(delta = 0.4) polygon([[x - sx * 0.6, y1 + 1], [x + sx * n, y1 + 1], [x + sx * n, y1], [x - sx * 0.6, y1 - n - 0.6]]);
+  }
+}
+
 module usb_corner_posts() {
   n = usb_post_size - usb_post_clr;
   y1 = L - wall;
@@ -518,6 +532,8 @@ module back_half() {
           cube([buz_c[0] + buz_notch_w/2 - key_c[0] - 0.6, clr + lip_t + 0.6, lip_h + 1 + floor_f + buz_body_h + buz_top_clear - split + 1]);
         // clear the PCB end at the USB-C wall
         translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
+        // and room for the front's USB-C corner posts, which stand above the split
+        usb_post_keepout();
       }
       snap_ridges();
       // corner locating post, rooted in a block that fills the corner between
