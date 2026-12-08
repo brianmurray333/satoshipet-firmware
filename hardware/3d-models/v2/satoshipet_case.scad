@@ -39,8 +39,22 @@ R_peb  = 6;      // pebble style: corner radius seen from the front
 clr    = 0.2;    // clearance per side between lip and front half
 lip_h  = 3;      // lip height (back half slides into front half)
 lip_t  = 1.4;    // lip thickness
-snap   = 0.35;   // snap ridge height on lip (0 = friction only)
+snap   = 0;      // old round snap ridge on the lip (0.35 before the flexing tabs; 0 = none)
 snap_len = 14;   // snap ridge length on each long side
+// Flexing snap tabs: on each long side, a 10 mm section of the back half's lip
+// is cut free by two slits and thinned, so it is a springy finger rooted 3 mm
+// above the split. A bump on it (45-degree lead-in, steep back) rides over the
+// front half's wall as the halves close, then drops into a groove: a crisp click.
+SNAP_TABS = true;
+tab_w    = 10;    // finger width (along the case)
+tab_slit = 0.6;   // slit each side of the finger
+tab_t    = 1.0;   // finger thickness (the lip is 1.4)
+tab_free = 3.0;   // finger continues this far above the split before its root
+tab_bump = 0.5;   // bump height off the finger (reaches 0.3 into the front wall)
+tab_lead = 0.9;   // lead-in ramp height (below the bump's peak)
+tab_back = 0.2;   // steep back face height (above the peak): the click
+tab_groove_clr = 0.1;
+tab_z    = split - lip_h/2;   // the bump's peak
 
 /* ---------- board ---------- */
 board_w   = 25.5;  // Heltec V3 PCB width
@@ -257,6 +271,44 @@ module post_2d(grow = 0) {
   }
 }
 
+// Bump / groove profile in (out-from-finger, z), side 0 (x = wall side); grow adds clearance
+module tab_profile_2d(grow = 0) {
+  polygon([[-grow, tab_z - tab_lead - grow], [tab_bump + grow, tab_z], [tab_bump + grow, tab_z + 0.05],
+           [-grow, tab_z + tab_back + grow]]);
+}
+// The fingers (back half), both long sides
+module snap_tabs() {
+  if (SNAP_TABS) for (side = [0, 1]) mirror_x_if(side) {
+    y0 = L/2 - tab_w/2;
+    fx = wall + clr;                          // finger's outer face (toward the case wall)
+    // finger: from the lip's bottom edge up past the split
+    translate([fx, y0, split - lip_h]) cube([tab_t, tab_w, lip_h + tab_free]);
+    // root: sloped 45 degrees out to the case wall, so it prints without support
+    hull() {
+      translate([fx, y0, split + tab_free - eps]) cube([tab_t, tab_w, eps]);
+      translate([wall - eps, y0, split + tab_free + clr + tab_t]) cube([clr + tab_t + eps, tab_w, eps]);
+    }
+    // bump on the finger's outer face
+    translate([fx, y0, 0]) rotate([90, 0, 0]) translate([0, 0, -tab_w])
+      linear_extrude(tab_w) mirror([1, 0]) tab_profile_2d();
+  }
+}
+// Clear the lip and its sloped join around each finger (back half)
+module snap_tab_clear() {
+  if (SNAP_TABS) for (side = [0, 1]) mirror_x_if(side)
+    translate([wall + eps, L/2 - tab_w/2 - tab_slit, split - lip_h - 1])
+      cube([clr + lip_t + 2, tab_w + 2*tab_slit, lip_h + 1 + tab_free + clr + tab_t + 0.01]);
+}
+// Grooves in the front half's inner wall for the bumps
+module snap_tab_grooves() {
+  if (SNAP_TABS) for (side = [0, 1]) mirror_x_if(side) {
+    y0 = L/2 - tab_w/2 - 0.5;
+    translate([wall + clr, y0, 0]) rotate([90, 0, 0]) translate([0, 0, -(tab_w + 1)])
+      linear_extrude(tab_w + 1) mirror([1, 0]) tab_profile_2d(tab_groove_clr);
+  }
+}
+module mirror_x_if(m) { if (m) translate([W, 0, 0]) mirror([1, 0, 0]) children(); else children(); }
+
 module snap_ridges(extra = 0) {  // on the outside of the lip's long sides
   if (snap > 0)
     for (side = [0, 1]) {
@@ -443,6 +495,7 @@ module front_half() {
     translate([W/2 - usb_w/2, L - wall - 1, usb_z0]) cube([usb_w, wall + 2, usb_h]);
     // groove for the snap ridges
     snap_ridges(extra = 0.1);
+    snap_tab_grooves();
     // Bitcoin logo, engraved in the front face
     // (with the PRG key the logo moves right and shrinks a little to clear the key)
     translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2 + (PRG_KEY ? logo_dy_prg : 0), -eps])
@@ -534,8 +587,10 @@ module back_half() {
         translate([board_x0 - 0.3, L - wall - lip_t - clr - 1, split - lip_h - 1]) cube([board_w + 0.6, lip_t + clr + 1.5, pcb_z0 + pcb_t + 0.4 - (split - lip_h) + 1]);
         // and room for the front's USB-C corner posts, which stand above the split
         usb_post_keepout();
+        snap_tab_clear();
       }
       snap_ridges();
+      snap_tabs();
       // corner locating post, rooted in a block that fills the corner between
       // the keyring tube and the wall; the tip is stepped in for an easy start
       translate([0, 0, split - eps]) linear_extrude(2.5) post_2d(post_clr);
