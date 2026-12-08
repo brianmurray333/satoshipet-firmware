@@ -20,9 +20,16 @@
 //   A game that doesn't finish returns every bet.
 //
 // All money moves on the server (api/game/rooms); the pet only shows it.
-// Blocks until the player is done. Returns the happiness bonus. backToMenu
-// (optional) is set when the player picked "Back" on the first menu, so the
-// caller shows its own menu again instead of going home.
-int runFriendsGame(SSD1306Wire &display, uint8_t game, bool *backToMenu = nullptr);  // game: PetGame
+// After a finished game: "Play again" (the host opens a new room with the
+// same bet, the others join it; each bet is confirmed and held again, the
+// last pot is already paid) or "Leave".
+//
+// Blocks until the player is done. Returns the happiness bonus. exitTo
+// (optional) says where the caller goes next: FRIENDS_EXIT_BACK after "Back"
+// on the first menu (show the Solo / Multiplayer list again),
+// FRIENDS_EXIT_GAME_LIST after a game (Leave), FRIENDS_EXIT_HOME otherwise
+// (a timeout or no connection).
+enum : uint8_t { FRIENDS_EXIT_HOME = 0, FRIENDS_EXIT_BACK, FRIENDS_EXIT_GAME_LIST };
+int runFriendsGame(SSD1306Wire &display, uint8_t game, uint8_t *exitTo = nullptr);  // game: PetGame
 
 #endif

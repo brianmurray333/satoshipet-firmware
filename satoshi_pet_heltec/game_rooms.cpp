@@ -415,9 +415,12 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
   return LIST_TIMEOUT;
 }
 
-// Pick one of the open rooms. Returns its index, LIST_BACK for Back, or
-// LIST_TIMEOUT when nothing was picked in 30 s.
+// Pick one of the open rooms: Hold joins it (a bet still asks to confirm),
+// Tap shows the next room, then a "Back" item; with just one room, Tap is
+// back. Returns its index, LIST_BACK for Back, or LIST_TIMEOUT when nothing
+// was picked in 30 s.
 static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, int n) {
+  const bool single = n == 1;
   int idx = 0;
   unsigned long lastInput = millis();
   holdPressSwallow();
@@ -431,8 +434,9 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
       String who = String(r.host) + "'s room";
       String bet = r.bet == 0 ? String("Free") : satsText(r.bet) + " each";
       bet += " - " + String(r.players) + " in";
-      drawScreen(d, title, who.c_str(), gameLabel(game), bet.c_str(),
-                 r.canAfford ? "Tap: next  Hold: look" : "Not enough sats");
+      const char *foot = r.canAfford ? (single ? "Tap: back  Hold: join" : "Tap: next  Hold: join")
+                                     : (single ? "Can't afford  Tap: back" : "Can't afford  Tap: next");
+      drawScreen(d, title, who.c_str(), gameLabel(game), bet.c_str(), foot);
     } else {
       drawScreen(d, "OPEN ROOMS", "Back", nullptr, nullptr, "Hold: back");
     }
@@ -442,8 +446,9 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
     d.display();
     if (ev == PRESS_TAP) {
       lastInput = millis();
-      idx = (idx + 1) % (n + 1);
       playButtonChirp();
+      if (single) return LIST_BACK;
+      idx = (idx + 1) % (n + 1);
     } else if (ev == PRESS_HOLD) {
       if (idx == n) return LIST_BACK;
       if (!rooms[idx].canAfford) {
@@ -469,6 +474,7 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   const unsigned long POLL_MS = 2500;
   unsigned long lastPoll = millis();
   int choice = 0;  // host: 0 = Start, 1 = Leave
+  bool couldStart = false;
   holdPressSwallow();
   while (true) {
     esp_task_wdt_reset();
@@ -486,7 +492,9 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     }
 
     bool canStart = room.youAreHost && room.count >= 2;
-    if (!canStart) choice = 1;
+    if (!canStart) choice = 1;               // Leave is the only action
+    else if (!couldStart) choice = 0;        // a friend just joined: Start first
+    couldStart = canStart;
 
     // Screen
     char title[28];
@@ -500,19 +508,24 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     }
     if (room.count > 2) names[1] += "  +" + String(room.count - 2);
     String status;
-    if (room.youAreHost) {
-      status = room.count < 2 ? String("Waiting for friends")
-             : room.bet ? "Pot: " + satsText(room.pot)
+    // secondsLeft: time until the server closes the room if nobody starts it
+    // (it then voids as "Nobody started in time"). Counted down between polls.
+    long secs = (long)room.secondsLeft - (long)((millis() - lastPoll) / 1000);
+    if (secs < 0) secs = 0;
+    if (room.youAreHost && room.count < 2) {
+      names[1] = "Waiting for friends";
+      status = String("Room closes in ") + String(secs / 60) + ":" + (secs % 60 < 10 ? "0" : "") + String(secs % 60);
+    } else if (room.youAreHost) {
+      status = room.bet ? "Pot: " + satsText(room.pot)
              : (room.game == GAME_PICKLEBALL && room.count == 3) ? String("Ready! CPU plays 4th")
              : String("Ready!");
     } else {
       status = room.bet ? "Pot: " + satsText(room.pot) : String("Waiting for host");
     }
-    int secs = room.secondsLeft > 0 ? room.secondsLeft : 0;
     String foot;
     if (room.youAreHost) {
       foot = canStart ? (choice == 0 ? String("> Start    Leave") : String("  Start  > Leave"))
-                      : String("Hold: leave ") + String(secs / 60) + ":" + (secs % 60 < 10 ? "0" : "") + String(secs % 60);
+                      : String("Hold: leave");
     } else {
       foot = room.bet ? String("Hold: leave, sats back") : String("Hold: leave");
     }
@@ -558,7 +571,36 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
 // Results
 // ============================================================================
 
-static int showTurnResults(SSD1306Wire &d, const Room &room) {
+// The result screen with a "Play again / Leave" choice in the footer (tap:
+// switch, hold: pick). Returns true for Play again; Leave, or 30 s without
+// input, returns false.
+static bool chooseAgain(SSD1306Wire &d, const char *title, const char *l1, const char *l2,
+                        const char *l3) {
+  int choice = 0;  // 0 = Play again, 1 = Leave
+  unsigned long lastInput = millis();
+  holdPressSwallow();  // a press already down (e.g. the last shot) doesn't count
+  while (millis() - lastInput < 30000) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    drawScreen(d, title, l1, l2, l3, choice == 0 ? "> Play again    Leave" : "  Play again  > Leave");
+    PressEvent ev = holdPressUpdate(anyButtonDown());
+    if (holdPressActive()) lastInput = millis();
+    holdPressDrawBar(d, false);
+    d.display();
+    if (ev == PRESS_TAP) {
+      lastInput = millis();
+      choice = 1 - choice;
+      playButtonChirp();
+    } else if (ev == PRESS_HOLD) {
+      playMenuSelectTone();
+      return choice == 0;
+    }
+    delay(25);
+  }
+  return false;
+}
+
+static int showTurnResults(SSD1306Wire &d, const Room &room, bool &again) {
   // Rank by score (seat order breaks ties for display)
   int order[ROOM_MAX_PLAYERS];
   for (int i = 0; i < room.count; i++) order[i] = i;
@@ -574,36 +616,40 @@ static int showTurnResults(SSD1306Wire &d, const Room &room) {
     lines[k] = buf;
   }
   bool won = room.yourPayout > 0 || (room.bet == 0 && room.count > 0 && room.players[order[0]].isYou);
-  String foot;
-  if (room.yourPayout > 0) foot = "+" + satsText(room.yourPayout) + "!";
-  else if (room.bet > 0) foot = String(room.players[order[0]].isYou ? "You" : room.players[order[0]].name) + " won the pot";
-  else foot = won ? String("You win!") : String("Good game!");
-  drawScreen(d, "RESULTS", lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
-             lines[2].length() ? lines[2].c_str() : nullptr, foot.c_str());
+  // The outcome is the title; the ranking (winner first) is below it
+  String title;
+  if (room.yourPayout > 0) title = "YOU WIN!  +" + satsText(room.yourPayout);
+  else if (room.bet > 0) title = "You lost " + satsText(room.bet);
+  else title = won ? String("YOU WIN!") : String("GOOD GAME!");
+  drawScreen(d, title.c_str(), lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
+             lines[2].length() ? lines[2].c_str() : nullptr, nullptr);
   d.display();
   if (won) soundPlayBlocking(SND_WIN, NOTES(SND_WIN), false);
   else soundPlayBlocking(SND_LOSE, NOTES(SND_LOSE), false);
-  waitOrPress(8000);
+  again = chooseAgain(d, title.c_str(), lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
+                      lines[2].length() ? lines[2].c_str() : nullptr);
   return won ? 30 : 15;
 }
 
-static void showPickleballResult(SSD1306Wire &d, const Room &room, const PbMatchOutcome &m) {
+// Returns true for Play again.
+static bool showPickleballResult(SSD1306Wire &d, const Room &room, const PbMatchOutcome &m) {
   char score[16];
   snprintf(score, sizeof(score), "%u - %u", (unsigned)m.scoreLeft, (unsigned)m.scoreRight);
-  String line;
-  if (room.yourPayout > 0) line = "+" + satsText(room.yourPayout) + "!";
-  else if (room.bet > 0) line = "Lost " + satsText(room.bet);
-  else line = m.iWon ? "You win!" : "Good game!";
-  drawScreen(d, "PICKLEBALL", score, m.iWon ? "You win!" : "You lose", line.c_str(), "Tap: OK");
-  d.display();
-  waitOrPress(8000);
+  // One line says who won; the next only adds the money, if any
+  String money;
+  if (room.yourPayout > 0) money = "+" + satsText(room.yourPayout) + "!";
+  else if (room.bet > 0) money = "Lost " + satsText(room.bet);
+  return chooseAgain(d, "PICKLEBALL", score, m.iWon ? "You win!" : "You lose",
+                     money.length() ? money.c_str() : nullptr);
 }
 
 // ============================================================================
 // Playing
 // ============================================================================
 
-static int playTurns(SSD1306Wire &d, Room &room) {
+// again: set when the player picks "Play again" on the result screen.
+static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
+  again = false;
   const unsigned long POLL_MS = 2000;
   unsigned long lastPoll = 0;
   int lastPlayed = -1;
@@ -616,7 +662,7 @@ static int playTurns(SSD1306Wire &d, Room &room) {
       roomPoll(room);
       lastPoll = millis();
     }
-    if (isStatus(room, "finished")) return showTurnResults(d, room);
+    if (isStatus(room, "finished")) return showTurnResults(d, room, again);
     if (isStatus(room, "void")) { showVoid(d, room); return 0; }
 
     int played = 0, best = -1, bestIdx = -1, turnIdx = -1;
@@ -696,7 +742,8 @@ static int playTurns(SSD1306Wire &d, Room &room) {
   }
 }
 
-static int playPickleball(SSD1306Wire &d, Room &room) {
+static int playPickleball(SSD1306Wire &d, Room &room, bool &again) {
+  again = false;
   // Roster in seat order; sides by seat: 0 left-top, 1 right-top, 2 right-bottom, 3 left-bottom
   static const uint8_t SIDE[4] = {0, 1, 1, 0};
   static const uint8_t POS[4] = {0, 0, 1, 1};
@@ -761,7 +808,7 @@ static int playPickleball(SSD1306Wire &d, Room &room) {
     showMessage(d, "Result not confirmed", "Check Ganamos later", 3000);
     return 0;
   }
-  showPickleballResult(d, room, m);
+  again = showPickleballResult(d, room, m);
   return bonus;
 }
 
@@ -815,8 +862,58 @@ static bool linkPetForBets(SSD1306Wire &d) {
 // Entry point
 // ============================================================================
 
-int runFriendsGame(SSD1306Wire &d, uint8_t game, bool *backToMenu) {
-  if (backToMenu) *backToMenu = false;
+// Open a room for this game with this bet. Fills room; false on failure.
+static bool openRoom(SSD1306Wire &d, uint8_t game, uint16_t bet, Room &room) {
+  showMessage(d, "Opening room...", nullptr, 10);
+  JsonDocument body;
+  body["game"] = petGameApiName(game);
+  body["bet"] = bet;
+  body["mac"] = espnowGetMacString();
+  JsonDocument out;
+  if (roomsRequest("/api/game/rooms", &body, out) != 200) {
+    showMessage(d, "Couldn't open room", lastError);
+    return false;
+  }
+  parseRoom(out["room"], room);
+  return true;
+}
+
+// Join a listed room. Fills room; false on failure.
+static bool joinRoom(SSD1306Wire &d, const RoomListing &listing, Room &room) {
+  showMessage(d, "Joining...", nullptr, 10);
+  copyStr(room.id, sizeof(room.id), listing.id);
+  if (!roomAction(room, "join") || !room.youAreIn) {
+    showMessage(d, "Couldn't join", lastError);
+    return false;
+  }
+  return true;
+}
+
+// Play again as a guest: wait (up to 30 s, tap cancels) for the last game's
+// host to open a new room for this game with the same bet. Refreshes the
+// listing; returns the room's index in it, or -1.
+static int waitForRematchRoom(SSD1306Wire &d, uint8_t game, const char *host, uint16_t bet,
+                              RoomListing *rooms, int &n, int32_t &balance) {
+  unsigned long start = millis();
+  while (true) {
+    for (int i = 0; i < n; i++) {
+      if (rooms[i].bet == bet && strcmp(rooms[i].host, host) == 0) return i;
+    }
+    if (millis() - start > 30000UL) {
+      showMessage(d, "No new room yet", "Pick a room or start one", 1800);
+      return -1;
+    }
+    drawScreen(d, "PLAY AGAIN", "Waiting for", host, "to open a new room", "Tap: cancel");
+    d.display();
+    if (waitOrPress(2500)) return -1;
+    static Room ignored;  // static: keeps ~0.5 KB off the loop task stack
+    bool inRoom = false;
+    if (!roomsList(game, rooms, n, balance, ignored, inRoom)) return -1;
+  }
+}
+
+int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo) {
+  if (exitTo) *exitTo = FRIENDS_EXIT_HOME;
   bool startedWifi = false;
   if (!wifiReady()) {
     showMessage(d, "Connecting WiFi...", nullptr, 10);
@@ -843,6 +940,13 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, bool *backToMenu) {
     if (!hasGameSecret() && !linkPetForBets(d)) return 0;
   }
 
+  // Play again: the last game's host opens a new room with the same bet and
+  // the others join it from the list (finished rooms can't be reopened).
+  enum : uint8_t { REMATCH_NONE, REMATCH_HOST, REMATCH_GUEST } rematch = REMATCH_NONE;
+  uint16_t rematchBet = 0;
+  char rematchHost[NAME_LEN] = "";
+  char finishedId[sizeof(Room::id)] = "";  // the game just played
+
   int bonus = 0;
   for (int round = 0; round < 20; round++) {
     showMessage(d, "Looking for rooms...", nullptr, 10);
@@ -855,33 +959,49 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, bool *backToMenu) {
       showMessage(d, "Can't reach Ganamos", lastError[0] ? lastError : "Try again later");
       return bonus;
     }
+    // The game we just finished isn't one to go back to
+    if (inRoom && finishedId[0] && strcmp(room.id, finishedId) == 0) inRoom = false;
 
-    if (!inRoom) {
+    if (!inRoom && rematch != REMATCH_NONE) {
+      bool asHost = rematch == REMATCH_HOST;
+      rematch = REMATCH_NONE;
+      if (asHost) {
+        if ((int32_t)rematchBet > balance) {
+          showMessage(d, "Not enough sats", "for the same bet", 1800);
+          continue;
+        }
+        // A new game is a new bet: confirm it like joining a room with one
+        if (rematchBet > 0 && !confirmBet(d, rematchBet, balance)) continue;
+        if (!openRoom(d, game, rematchBet, room)) continue;
+      } else {
+        int idx = waitForRematchRoom(d, game, rematchHost, rematchBet, rooms, n, balance);
+        if (idx < 0) continue;  // the MULTIPLAYER menu
+        if (!rooms[idx].canAfford) {
+          showMessage(d, "Not enough sats", "for this room", 1800);
+          continue;
+        }
+        if (rooms[idx].bet > 0 && !confirmBet(d, rooms[idx].bet, balance)) continue;
+        if (!joinRoom(d, rooms[idx], room)) continue;
+      }
+    } else if (!inRoom) {
       char joinLabel[24];
       snprintf(joinLabel, sizeof(joinLabel), n > 0 ? "Join a room (%d)" : "Join a room", n);
-      const char *options[] = {"Start a room", joinLabel, "Back"};
+      // With rooms open, joining one is the likely choice: list it first
+      const bool joinFirst = n > 0;
+      const char *options[] = {joinFirst ? joinLabel : "Start a room",
+                               joinFirst ? "Start a room" : joinLabel, "Back"};
       int pick = runListMenu("MULTIPLAYER", options, 3);
       if (pick < 0) {
         // Back: up to the Solo / Multiplayer list. A timeout goes home.
-        if (backToMenu) *backToMenu = pick == LIST_BACK;
+        if (exitTo && pick == LIST_BACK) *exitTo = FRIENDS_EXIT_BACK;
         return bonus;
       }
 
-      if (pick == 0) {
+      if (pick == (joinFirst ? 1 : 0)) {
         int bet = pickBet(d, balance);
         if (bet == LIST_TIMEOUT) return bonus;
         if (bet < 0) continue;  // Back: this menu again
-        showMessage(d, "Opening room...", nullptr, 10);
-        JsonDocument body;
-        body["game"] = petGameApiName(game);
-        body["bet"] = bet;
-        body["mac"] = espnowGetMacString();
-        JsonDocument out;
-        if (roomsRequest("/api/game/rooms", &body, out) != 200) {
-          showMessage(d, "Couldn't open room", lastError);
-          continue;
-        }
-        parseRoom(out["room"], room);
+        if (!openRoom(d, game, (uint16_t)bet, room)) continue;
       } else {
         if (n == 0) {
           showMessage(d, "No open rooms", "Start one!", 1800);
@@ -896,12 +1016,7 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, bool *backToMenu) {
         }
         if (idx == LIST_TIMEOUT) return bonus;
         if (idx < 0) continue;
-        showMessage(d, "Joining...", nullptr, 10);
-        copyStr(room.id, sizeof(room.id), rooms[idx].id);
-        if (!roomAction(room, "join") || !room.youAreIn) {
-          showMessage(d, "Couldn't join", lastError);
-          continue;
-        }
+        if (!joinRoom(d, rooms[idx], room)) continue;
       }
     } else {
       // Back in a room we were already in (after a reboot or a menu exit)
@@ -910,16 +1025,29 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, bool *backToMenu) {
 
     if (isStatus(room, "open")) {
       LobbyResult lr = runLobby(d, room);
-      if (lr == LOBBY_LEFT) continue;
-      if (lr == LOBBY_ENDED) return bonus;
+      if (lr != LOBBY_STARTED) continue;  // left or closed: the MULTIPLAYER menu
     }
+    bool again = false;
     if (isStatus(room, "playing")) {
-      bonus += room.game == GAME_PICKLEBALL ? playPickleball(d, room) : playTurns(d, room);
+      bonus += room.game == GAME_PICKLEBALL ? playPickleball(d, room, again) : playTurns(d, room, again);
     } else if (isStatus(room, "finished")) {
-      if (room.game != GAME_PICKLEBALL) bonus += showTurnResults(d, room);
+      if (room.game != GAME_PICKLEBALL) bonus += showTurnResults(d, room, again);
     } else if (isStatus(room, "void")) {
       showVoid(d, room);
     }
+    if (again && isStatus(room, "finished")) {
+      copyStr(finishedId, sizeof(finishedId), room.id);
+      rematch = room.youAreHost ? REMATCH_HOST : REMATCH_GUEST;
+      rematchBet = room.bet;
+      rematchHost[0] = 0;
+      for (int i = 0; i < room.count; i++) {
+        if (room.players[i].isHost) copyName(rematchHost, room.players[i].name);
+      }
+      round = 0;  // a new game, not a retry
+      continue;
+    }
+    // Leave (or a game that didn't finish): back to the game list
+    if (exitTo) *exitTo = FRIENDS_EXIT_GAME_LIST;
     return bonus;
   }
   return bonus;

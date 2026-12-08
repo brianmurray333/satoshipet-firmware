@@ -1967,7 +1967,8 @@
             // level; Back on the game list (or a menu timing out) goes home.
             // A game flow that sets backToMenu (Back on the Multiplayer
             // menu, "Menu" after a Pickleball rally) returns to its Solo /
-            // Multiplayer list; any other ending goes home as before.
+            // Multiplayer list; Leave after a game with friends returns to
+            // the game list; any other ending goes home as before.
             bool goHome = false;
             int game = 0, mode = 0;  // where each menu's cursor starts
             while (!goHome) {
@@ -1982,6 +1983,7 @@
                 mode = pick;
                 playMenuSelectToneBlocking();  // Games run their own blocking loops
                 bool backToMenu = false;
+                bool toGameList = false;
                 if (mode == 0) {
                   // Solo: each applies its own happiness and leaderboard
                   if (game == 0) handleLightningGame(display);
@@ -1996,9 +1998,13 @@
                   display.display();
                   delay(1800);
 #else
-                  applyGameHappinessBonus(runFriendsGame(display, GAME_IDS[game], &backToMenu));
+                  uint8_t exitTo = FRIENDS_EXIT_HOME;
+                  applyGameHappinessBonus(runFriendsGame(display, GAME_IDS[game], &exitTo));
+                  backToMenu = exitTo == FRIENDS_EXIT_BACK;
+                  toGameList = exitTo == FRIENDS_EXIT_GAME_LIST;
 #endif
                 }
+                if (toGameList) break;
                 if (!backToMenu) { goHome = true; break; }
               }
             }
