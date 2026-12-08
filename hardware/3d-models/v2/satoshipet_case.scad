@@ -54,13 +54,15 @@ pcb_notch = 1.1;   // USB-C end: corners cut back ~1.1 mm (45 deg)
 // Corner posts at the USB-C end: 45-degree posts that fill the PCB's cut
 // corners, so the board can't slide side to side, each with a small ridge at
 // the top that clicks over the board and holds that end down.
-usb_post_size = 2.4;  // the PCB's cut corner, along each edge (post-test-C fit best; the first print used
-                      // 1.1 and left visible gaps; post-test-A/B/C try 1.6 / 2.0 / 2.4)
+usb_post_size = 1.8;  // the PCB's cut corner, along each edge. 1.1 (spaced for a 25.5 mm board)
+                      // left small gaps; 2.4 pushed the board along its length so the keyring
+                      // end missed its pocket (post-test only had the USB-C end, so it hid that).
+                      // 1.8 sits between: at most ~0.3 mm of push, inside the pocket's 0.8 mm play.
 usb_post_clr  = 0.1;  // clearance to the cut corner
 usb_post_span = 25.0; // the board's measured width at its widest: the posts' board-facing
                       // sides line up with its two long edges (board_w, 25.5, is the
                       // looser width the rest of the pocket is laid out for)
-usb_lip       = 0.3;  // ridge: how far it reaches over the board
+usb_lip       = 0.2;  // ridge: how far it reaches over the board
 usb_lip_gap   = 0.1;  // ...above the board's top face
 // Keyring end (measured on a V3.1): a 10 mm flat in the middle; 4 mm flats at
 // the corners, set back 4 mm from it; angled edges (~5.5 mm) between them.
@@ -565,7 +567,7 @@ module print_back()  translate([0, L, T]) rotate([180, 0, 0]) back_half();
 module screen_test() {
   intersection() {
     front_half();
-    translate([0, board_y0 - 2, -1]) cube([W, board_l + 4, floor_f + oled_stack + pcb_t + 1]);
+    translate([0, board_y0 - 2, -1]) cube([W, board_l + 4, floor_f + oled_stack + pcb_t + 2]);
   }
 }
 // quick check of lip fit, snap and USB-C opening: the last 20 mm of both halves
