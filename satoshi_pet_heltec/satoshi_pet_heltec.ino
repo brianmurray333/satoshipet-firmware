@@ -2002,6 +2002,11 @@
                 if (!backToMenu) { goHome = true; break; }
               }
             }
+            // These screens ran their own loops for minutes without touching
+            // lastButtonPress, so the idle timers in loop() would otherwise see
+            // the pet as idle the whole time and dim, show facts and turn the
+            // display off in one pass: a black screen right after the game.
+            lastButtonPress = millis();
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
                   } else if (selectedOption == 2) {
