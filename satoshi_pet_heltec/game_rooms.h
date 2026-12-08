@@ -20,7 +20,9 @@
 //   A game that doesn't finish returns every bet.
 //
 // All money moves on the server (api/game/rooms); the pet only shows it.
-// Blocks until the player is done. Returns the happiness bonus.
-int runFriendsGame(SSD1306Wire &display, uint8_t game);  // game: PetGame
+// Blocks until the player is done. Returns the happiness bonus. backToMenu
+// (optional) is set when the player picked "Back" on the first menu, so the
+// caller shows its own menu again instead of going home.
+int runFriendsGame(SSD1306Wire &display, uint8_t game, bool *backToMenu = nullptr);  // game: PetGame
 
 #endif

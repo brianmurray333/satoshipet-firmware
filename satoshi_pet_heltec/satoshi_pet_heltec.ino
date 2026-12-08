@@ -843,9 +843,10 @@
   }
 
   // A titled tap/hold list (tap = next, hold = pick). Returns the picked
-  // index, or -1 after 30 s without input or when the last item is "Back".
-  int runListMenu(const char* title, const char* const* options, int count) {
-    int selected = 0;
+  // index, LIST_BACK when the picked item is "Back", or LIST_TIMEOUT after
+  // 30 s without input (see hold_press.h).
+  int runListMenu(const char* title, const char* const* options, int count, int initial) {
+    int selected = (initial >= 0 && initial < count) ? initial : 0;
     unsigned long lastInput = millis();
     auto render = [&]() {
       display.clear();
@@ -873,14 +874,14 @@
         // Every pick sounds, like the other menus. A caller that hands off to
         // a blocking screen replays it blocking, which restarts the same tone.
         playMenuSelectTone();
-        return back ? -1 : selected;
+        return back ? LIST_BACK : selected;
       }
       holdPressDrawBar(display);
       esp_task_wdt_reset();
       soundUpdate();
       delay(20);
     }
-    return -1;
+    return LIST_TIMEOUT;
   }
 
   void applyGameHappinessBonus(int bonus) {
@@ -1962,31 +1963,44 @@
             static const char* const GAME_OPTIONS[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Back"};
             static const char* const MODE_OPTIONS[] = {"Solo", "Multiplayer", "Back"};
             static const uint8_t GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER};
-            int game = runListMenu("Choose game", GAME_OPTIONS, 4);
-            int mode = -1;
-            if (game >= 0) {
-              // Same choice for every game: play alone, or a room with friends
-              mode = runListMenu(GAME_OPTIONS[game], MODE_OPTIONS, 3);
-            }
-            if (mode >= 0) {
-              playMenuSelectToneBlocking();  // Games run their own blocking loops
-            }
-            if (mode == 0) {
-              // Solo: each applies its own happiness and leaderboard
-              if (game == 0) handleLightningGame(display);
-              else if (game == 1) handlePickleballPractice(display);
-              else handleSatCatcherGame(display);
-            } else if (mode == 1) {
+            // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
+            // level; Back on the game list (or a menu timing out) goes home.
+            // A game flow that sets backToMenu (Back on the Multiplayer
+            // menu) returns to its Solo / Multiplayer list; any other ending
+            // goes home as before.
+            bool goHome = false;
+            int game = 0, mode = 0;  // where each menu's cursor starts
+            while (!goHome) {
+              game = runListMenu("Choose game", GAME_OPTIONS, 4, game);
+              if (game < 0) break;
+              mode = 0;
+              while (true) {
+                // Same choice for every game: play alone, or a room with friends
+                int pick = runListMenu(GAME_OPTIONS[game], MODE_OPTIONS, 3, mode);
+                if (pick == LIST_BACK) break;  // up to the game list
+                if (pick < 0) { goHome = true; break; }
+                mode = pick;
+                playMenuSelectToneBlocking();  // Games run their own blocking loops
+                bool backToMenu = false;
+                if (mode == 0) {
+                  // Solo: each applies its own happiness and leaderboard
+                  if (game == 0) handleLightningGame(display);
+                  else if (game == 1) handlePickleballPractice(display);
+                  else handleSatCatcherGame(display);
+                } else {
 #ifdef WOKWI_SIMULATOR
-              display.clear();
-              display.setTextAlignment(TEXT_ALIGN_CENTER);
-              display.drawString(64, 22, "Friends games need");
-              display.drawString(64, 38, "physical devices");
-              display.display();
-              delay(1800);
+                  display.clear();
+                  display.setTextAlignment(TEXT_ALIGN_CENTER);
+                  display.drawString(64, 22, "Friends games need");
+                  display.drawString(64, 38, "physical devices");
+                  display.display();
+                  delay(1800);
 #else
-              applyGameHappinessBonus(runFriendsGame(display, GAME_IDS[game]));
+                  applyGameHappinessBonus(runFriendsGame(display, GAME_IDS[game], &backToMenu));
 #endif
+                }
+                if (!backToMenu) { goHome = true; break; }
+              }
             }
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);

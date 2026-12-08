@@ -40,4 +40,11 @@ void holdPressDrawBar(SSD1306Wire &display, bool flush = true);
 bool holdHintsVisible();
 void holdHintsNoteHold();
 
+// A titled tap/hold list (defined in satoshi_pet_heltec.ino). Returns the
+// picked index, LIST_BACK when the picked item is "Back" (go up one level), or
+// LIST_TIMEOUT after 30 s without input (give up and go home). The cursor
+// starts on `initial` (so a menu shown again can keep its place).
+enum : int { LIST_BACK = -1, LIST_TIMEOUT = -2 };
+int runListMenu(const char* title, const char* const* options, int count, int initial = 0);
+
 #endif

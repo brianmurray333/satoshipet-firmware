@@ -15,7 +15,6 @@
 extern bool anyButtonDown();
 extern void playButtonChirp();
 extern void playMenuSelectTone();
-extern int runListMenu(const char* title, const char* const* options, int count);
 bool wifiReady();
 void wifiRadioOff();
 
@@ -368,7 +367,8 @@ static bool confirmBet(SSD1306Wire &d, uint16_t bet, int32_t balance) {
 // Choosing: start or join
 // ============================================================================
 
-// Bet for a new room. Returns -1 for Back (or nothing picked in 30 s).
+// Bet for a new room. Returns LIST_BACK for Back, LIST_TIMEOUT when nothing
+// was picked in 30 s.
 static int pickBet(SSD1306Wire &d, int32_t balance) {
   static const uint16_t BETS[] = {0, 10, 50, 100, 500};
   const int N = 5;  // plus Back
@@ -401,7 +401,7 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
       idx = (idx + 1) % (N + 1);
       playButtonChirp();
     } else if (ev == PRESS_HOLD) {
-      if (idx == N) return -1;
+      if (idx == N) return LIST_BACK;
       if (BETS[idx] > balance) {
         showMessage(d, "Not enough sats", "Pick a smaller bet", 1600);
         lastInput = millis();
@@ -412,10 +412,11 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
     }
     delay(25);
   }
-  return -1;
+  return LIST_TIMEOUT;
 }
 
-// Pick one of the open rooms. Returns its index, or -1 for Back.
+// Pick one of the open rooms. Returns its index, LIST_BACK for Back, or
+// LIST_TIMEOUT when nothing was picked in 30 s.
 static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, int n) {
   int idx = 0;
   unsigned long lastInput = millis();
@@ -444,7 +445,7 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
       idx = (idx + 1) % (n + 1);
       playButtonChirp();
     } else if (ev == PRESS_HOLD) {
-      if (idx == n) return -1;
+      if (idx == n) return LIST_BACK;
       if (!rooms[idx].canAfford) {
         showMessage(d, "Not enough sats", "for this room", 1600);
         lastInput = millis();
@@ -455,7 +456,7 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
     }
     delay(25);
   }
-  return -1;
+  return LIST_TIMEOUT;
 }
 
 // ============================================================================
@@ -814,7 +815,8 @@ static bool linkPetForBets(SSD1306Wire &d) {
 // Entry point
 // ============================================================================
 
-int runFriendsGame(SSD1306Wire &d, uint8_t game) {
+int runFriendsGame(SSD1306Wire &d, uint8_t game, bool *backToMenu) {
+  if (backToMenu) *backToMenu = false;
   bool startedWifi = false;
   if (!wifiReady()) {
     showMessage(d, "Connecting WiFi...", nullptr, 10);
@@ -859,11 +861,16 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game) {
       snprintf(joinLabel, sizeof(joinLabel), n > 0 ? "Join a room (%d)" : "Join a room", n);
       const char *options[] = {"Start a room", joinLabel, "Back"};
       int pick = runListMenu("MULTIPLAYER", options, 3);
-      if (pick < 0) return bonus;
+      if (pick < 0) {
+        // Back: up to the Solo / Multiplayer list. A timeout goes home.
+        if (backToMenu) *backToMenu = pick == LIST_BACK;
+        return bonus;
+      }
 
       if (pick == 0) {
         int bet = pickBet(d, balance);
-        if (bet < 0) continue;
+        if (bet == LIST_TIMEOUT) return bonus;
+        if (bet < 0) continue;  // Back: this menu again
         showMessage(d, "Opening room...", nullptr, 10);
         JsonDocument body;
         body["game"] = petGameApiName(game);
@@ -880,10 +887,15 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game) {
           showMessage(d, "No open rooms", "Start one!", 1800);
           continue;
         }
-        int idx = browseRooms(d, game, rooms, n);
+        // "No" on the bet goes back to the room list, Back there to this menu
+        int idx;
+        while (true) {
+          idx = browseRooms(d, game, rooms, n);
+          if (idx < 0) break;
+          if (rooms[idx].bet == 0 || confirmBet(d, rooms[idx].bet, balance)) break;
+        }
+        if (idx == LIST_TIMEOUT) return bonus;
         if (idx < 0) continue;
-        uint16_t bet = rooms[idx].bet;
-        if (bet > 0 && !confirmBet(d, bet, balance)) continue;
         showMessage(d, "Joining...", nullptr, 10);
         copyStr(room.id, sizeof(room.id), rooms[idx].id);
         if (!roomAction(room, "join") || !room.youAreIn) {
