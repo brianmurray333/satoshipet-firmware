@@ -17,6 +17,7 @@ extern bool lastSyncSucceeded;
 #include "pet_sprites_simple.h"
 #include "display_assets.h"
 #include "food_bitmaps.h"
+#include "celebration_coin.h"
 #include "sound.h"
 #include "hold_press.h"
 #include "button_handler.h"
@@ -517,80 +518,108 @@ void renderScreensaver(SSD1306Wire &display, int satoshis) {
   display.display();
 }
 
+// "+3,000" (commas; a "k"/"M" short form if it would be too wide)
+static String celebrationAmountText(SSD1306Wire &display, long sats) {
+  String digits = String(sats);
+  String withCommas;
+  int n = digits.length();
+  for (int k = 0; k < n; k++) {
+    withCommas += digits[k];
+    if ((n - k - 1) % 3 == 0 && k < n - 1) withCommas += ',';
+  }
+  String full = "+" + withCommas;
+  if (display.getStringWidth(full) <= 84) return full;
+  if (sats >= 1000000) return "+" + String(sats / 1000000.0, 1) + "M";
+  return "+" + String(sats / 1000) + "k";
+}
+
+// "You got sats": a big ₿ coin spins in and a shine sweeps across it while the
+// amount counts up beside it; then the reason slides in under the coin and the
+// pet's name. The coin sits in the top half so the two text lines below stay
+// clear. Light and tune are unchanged (the tune starts in triggerCelebration).
 void renderCelebration(SSD1306Wire &display) {
   esp_task_wdt_reset(); // Feed watchdog during celebration animation
   unsigned long now = millis();
-  
+  unsigned long t = now - celebrationStart;
+
   // Blink LED with nice rhythm - on/off every 250ms
-  if ((now - celebrationStart) % 500 < 250) {
+  if (t % 500 < 250) {
     digitalWrite(RGB_LED, HIGH);
   } else {
     digitalWrite(RGB_LED, LOW);
   }
-  
-  // Animation frame advances every 150ms; the coins change every 2 frames.
-  celebrationFrame = (int)((now - celebrationStart) / 150);
-  long step = celebrationFrame / 2;
-  if (step == lastCelebrationStepDrawn) return;  // identical frame already shown
+
+  // Redraw about 16 times a second (smooth spin), and only when the frame changes
+  celebrationFrame = (int)(t / 60);
+  long step = celebrationFrame;
+  if (step == lastCelebrationStepDrawn) return;
   lastCelebrationStepDrawn = step;
-  
-  display.clear();
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  // Determine if this is a fix reward or internal transfer
+
   bool isFixReward = (ganamosConfig.lastMessageType == "fix");
   bool isTransfer = (ganamosConfig.lastMessageType == "transfer");
-  
-  // Format sats amount with k suffix
-  String satsText;
-  if (satsEarned >= 1000) {
-    satsText = String(satsEarned / 1000) + "k";
+
+  display.clear();
+
+  // Coin: 0-1 s spins in (two turns); 1-3 s a shine sweeps across once a second; then still
+  const int CX = 6, CY = 1;
+  const unsigned char *coin;
+  if (t < 1000) {
+    coin = CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 1000) % CELEB_COIN_SPIN_FRAMES];
+  } else if (t < 3000) {
+    coin = CELEB_COIN_SHINE[((t - 1000) % 1000) * CELEB_COIN_SHINE_FRAMES / 1000];
   } else {
-    satsText = String(satsEarned);
+    coin = CELEB_COIN_SPIN[0];
   }
-  
-  // Line 1: Amount and type header
+  display.drawXbm(CX, CY, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
+
+  // A few twinkles around the coin while it shines
+  if (t >= 1200 && t < 3200) {
+    static const int8_t sparks[4][2] = {{2, 3}, {40, 4}, {39, 28}, {3, 29}};
+    for (int k = 0; k < 4; k++) {
+      if (((t / 160) + k) % 3 == 0) continue;
+      int x = sparks[k][0], y = sparks[k][1];
+      display.drawHorizontalLine(x - 1, y, 3);
+      display.drawVerticalLine(x, y - 1, 3);
+    }
+  }
+
+  // Amount: counts up from 0.8 s to 2 s, to the right of the coin
+  long shown = satsEarned;
+  if (t < 800) shown = 0;
+  else if (t < 2000) shown = (long)satsEarned * (long)(t - 800) / 1200;
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
   display.setFont(ArialMT_Plain_16);
-  if (isTransfer) {
-    display.drawString(64, 2, satsText + " Sats Received");
-  } else {
-    display.drawString(64, 2, satsText + " Sats Earned");
-  }
-  
-  // Line 2: Context message
+  display.drawString(84, 2, celebrationAmountText(display, shown));
   display.setFont(ArialMT_Plain_10);
-  String contextMsg;
-  
-  if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
-    // Fix reward: show "fix: [post title]"
-    contextMsg = "fix: " + ganamosConfig.lastPostTitle;
-  } else if (isTransfer && ganamosConfig.lastSenderName.length() > 0) {
-    // Internal transfer: show "sent from [sender name]"
-    contextMsg = "sent from " + ganamosConfig.lastSenderName;
-  } else if (celebrationMessage.length() > 0 && celebrationMessage != "null") {
-    // Fallback to celebration message
-    contextMsg = celebrationMessage;
-  } else {
-    // Default fallback
-    contextMsg = ganamosConfig.petName + " is happy!";
+  display.drawString(84, 20, isTransfer ? "sats received" : "sats earned");
+
+  // From 3 s: the reason slides in under the coin, then the pet's name
+  if (t >= 3000) {
+    String contextMsg;
+    if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
+      contextMsg = "fix: " + ganamosConfig.lastPostTitle;
+    } else if (isTransfer && ganamosConfig.lastSenderName.length() > 0) {
+      contextMsg = "sent from " + ganamosConfig.lastSenderName;
+    } else if (celebrationMessage.length() > 0 && celebrationMessage != "null") {
+      contextMsg = celebrationMessage;
+    } else {
+      contextMsg = ganamosConfig.petName + " is happy!";
+    }
+    // Shorten to fit the screen width
+    if (display.getStringWidth(contextMsg) > 124) {
+      while (contextMsg.length() > 3 && display.getStringWidth(contextMsg + "...") > 124) {
+        contextMsg.remove(contextMsg.length() - 1);
+      }
+      contextMsg.trim();
+      contextMsg += "...";
+    }
+    int slide = t < 3400 ? (int)(40 * (3400 - t) / 400) : 0;
+    display.drawString(64 + slide, 38, contextMsg);
   }
-  
-  // Truncate long messages to fit on screen
-  if (contextMsg.length() > 21) {
-    contextMsg = contextMsg.substring(0, 18) + "...";
+  if (t >= 3400) {
+    display.drawString(64, 51, ganamosConfig.petName + " is happy!");
   }
-  display.drawString(64, 22, contextMsg);
-  
-  // Spinning Bitcoin logos
-  int frame = (celebrationFrame / 2) % 4;
-  display.drawXbm(20, 36, 8, 8, bitcoin_spin_frames[frame]);
-  display.drawXbm(50, 36, 8, 8, bitcoin_spin_frames[(frame + 1) % 4]);
-  display.drawXbm(80, 36, 8, 8, bitcoin_spin_frames[(frame + 2) % 4]);
-  display.drawXbm(110, 36, 8, 8, bitcoin_spin_frames[(frame + 3) % 4]);
-  
-  // Additional happy message at bottom
-  display.drawString(64, 48, ganamosConfig.petName + " is happy!");
-  
+
   display.display();
 }
 
