@@ -111,6 +111,11 @@ struct PickleballState {
   // Rally difficulty
   uint8_t volleyCount = 0;            // Volleys in current rally (resets on point)
 
+  // Side whose hit is in flight (host): from a confirmed return until the
+  // other side returns it or the point ends, a press from this side is an
+  // extra press (fault). 255 = none (serve, new point).
+  uint8_t lastHitSide = 255;
+
   // CPU partner: with 3 players it fills the empty quadrant. Every pet derives
   // it from the same roster, so the wire protocol is unchanged; it is addressed
   // as player index PB_CPU_IDX (== playerCount). Only the host plays its shots.

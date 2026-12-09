@@ -120,6 +120,7 @@ static void renderScore(SSD1306Wire &display);
 static void sendGameStateToPlayers();
 static void handleLocalButtonPress();
 static void awardPoint(uint8_t scoringSide, uint8_t reason);
+static void pbHostOutOfTurnPress(uint8_t playerIdx);
 
 // Sound effects defined in main .ino (blocking, menu-only)
 extern void playButtonChirp();
@@ -255,6 +256,7 @@ static void pbStartMatch(unsigned long now) {
   pbState.hitConfirmed = false;
   pbState.confirmDeadline = 0;
   pbState.volleyCount = 0;
+  pbState.lastHitSide = 255;
   flushButtonQueue();
   for (int i = 0; i < MAX_GAME_PLAYERS; i++) pbState.playerLastSeen[i] = now;
   pbState.lastPresencePing = now;
@@ -288,9 +290,12 @@ static void pbHandleHostPacket(const uint8_t *mac, const uint8_t *data, unsigned
         msg.sequence <= pbState.playerButtonSequence[sender]) return;
     pbState.playerButtonSequence[sender] = msg.sequence;
     pbState.playerLastSeen[sender] = now;
-    // Presses only count for the volley currently waiting on a hit
+    // Presses count for the volley currently waiting on a hit; any other
+    // press while the ball is in play may be an extra one (see below)
     if (pbState.phase == PB_PHASE_BALL_LANDED && msg.volleyId == pbState.volleyId) {
       queueButtonPress((uint8_t)sender, msg.volleyId);
+    } else {
+      pbHostOutOfTurnPress((uint8_t)sender);
     }
   }
   else if (msgType == MSG_LOBBY_READY) {
@@ -449,6 +454,20 @@ static void pbProcessRx(unsigned long now) {
 // Practice (offline, single player)
 // ============================================================================
 
+// pbWait() that keeps sampling the buttons (every 5 ms, through the shared
+// debounce). Returns true if a press began during the wait.
+static bool pbWaitWatch(PbInput &input, unsigned long ms) {
+  bool pressed = false;
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    if (pbInputPressed(input, millis())) pressed = true;
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  return pressed;
+}
+
 // Solo: a rally streak against the CPU, which returns every ball a little
 // faster each time. One missed return ends the game; the score (returns in a
 // row) goes to the Pickleball leaderboard like a Flappy score.
@@ -522,19 +541,28 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
     const int endX = ballAtPlayer ? 29 : 99;
     const int startY = PB_COURT_MID_Y;
     const int endY = zone == 0 ? 23 : 48;
-    for (int frame = 1; frame <= 8; frame++) {
+    // While our return flies to the CPU and until it hits back, a press is
+    // an extra press and ends the rally. While the CPU's ball flies at us,
+    // an early press doesn't count (and isn't a fault).
+    bool extraPress = false;
+    for (int frame = 1; frame <= 8 && !extraPress; frame++) {
       int ballX = startX + ((endX - startX) * frame) / 8;
       int ballY = startY + ((endY - startY) * frame) / 8;
       int arc = (8 * frame * (8 - frame)) / 16;
       ballY -= arc;
       drawPracticeCourt(true, requiredPresses, "", ballX, ballY);
-      pbInputPressed(input, millis());  // keep debouncer current; early presses don't count
-      pbWait(PB_BALL_TRAVEL_MS / 8);
+      bool pressed = pbWaitWatch(input, PB_BALL_TRAVEL_MS / 8);
+      if (pressed && !ballAtPlayer) extraPress = true;
     }
 
     if (!ballAtPlayer) {
       // The CPU always returns, a little sooner as the rally grows.
-      pbWait(max(160, 520 - streak * 25));
+      if (!extraPress && pbWaitWatch(input, max(160, 520 - streak * 25))) extraPress = true;
+      if (extraPress) {
+        missed = true;
+        missLabel = "EXTRA PRESS";
+        break;
+      }
       ballAtPlayer = true;
       continue;
     }
@@ -973,7 +1001,10 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
             if (pressedIdx >= pbState.playerCount) continue;
             uint8_t presserSide = pbState.players[pressedIdx].side;
 
-            if (presserSide != targetSide) {
+            if (presserSide == pbState.lastHitSide) {
+              // Pressed again while their own return is still with the other side
+              awardPoint(1 - presserSide, PB_MISS_DOUBLE_FAULT);
+            } else if (presserSide != targetSide) {
               // Wrong side pressed — fault
               awardPoint(1 - presserSide, PB_MISS_WRONG_PLAYER);
             } else if (pbState.playerCount > 2 && pressedIdx != pbState.targetPlayerIdx) {
@@ -1011,6 +1042,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
           // --- Check confirm window expiry (successful hit!) ---
           if (pbState.hitConfirmed && (long)(now - pbState.confirmDeadline) >= 0) {
             pbState.hitConfirmed = false;
+            pbState.lastHitSide = targetSide;  // its presses are extra until returned
             pbState.volleyCount++;
             pbState.servingSide = targetSide;
             pbState.phase = PB_PHASE_SERVING;
@@ -1204,6 +1236,7 @@ static void awardPoint(uint8_t scoringSide, uint8_t reason) {
   pbState.phase = PB_PHASE_POINT_RESULT;
   pbState.phaseStartTime = millis();
   pbState.hitConfirmed = false;
+  pbState.lastHitSide = 255;
   flushButtonQueue();
 
   // Reset rally volley count (difficulty resets each point)
@@ -1237,11 +1270,30 @@ static void awardPoint(uint8_t scoringSide, uint8_t reason) {
 // Button handling
 // ============================================================================
 
+// A press the host got outside the current volley's hit window while the
+// ball is in play (serve pause, ball flying, or another volley's window). If
+// the presser's side made the return that is still in flight, it is an extra
+// press: the point goes to the other side. Presses before the first hit of a
+// point, or while the ball flies toward the presser (an early swing), are
+// ignored as before.
+static void pbHostOutOfTurnPress(uint8_t playerIdx) {
+  if (!pbState.isHost || playerIdx >= pbState.playerCount) return;
+  if (pbState.phase != PB_PHASE_SERVING && pbState.phase != PB_PHASE_BALL_TRAVEL &&
+      pbState.phase != PB_PHASE_BALL_LANDED) return;
+  if (pbState.lastHitSide > 1 || pbState.players[playerIdx].side != pbState.lastHitSide) return;
+  Serial.printf("Extra press from player %u after their return\n", playerIdx);
+  awardPoint(1 - pbState.lastHitSide, PB_MISS_DOUBLE_FAULT);
+}
+
 static void handleLocalButtonPress() {
-  if (pbState.phase == PB_PHASE_BALL_LANDED) {
+  if (pbState.phase == PB_PHASE_BALL_LANDED || pbState.phase == PB_PHASE_SERVING ||
+      pbState.phase == PB_PHASE_BALL_TRAVEL) {
+    // Every press while the ball is in play goes to the host, which decides:
+    // a hit in this volley's window, an extra press (fault), or nothing
     if (pbState.isHost) {
       // Host handles own button press directly
-      queueButtonPress(pbState.myPlayerIndex, pbState.volleyId);
+      if (pbState.phase == PB_PHASE_BALL_LANDED) queueButtonPress(pbState.myPlayerIndex, pbState.volleyId);
+      else pbHostOutOfTurnPress(pbState.myPlayerIndex);
     } else if (pbState.startReceived && pbState.playerCount > 0) {
       // Client: send button press to host, tagged with the current volley
       ButtonPressMessage msg;
@@ -1453,6 +1505,8 @@ static void renderPointResult(SSD1306Wire &display) {
     msg = "Wrong player!";
   } else if (pbState.lastPointReason == PB_MISS_DISCONNECTED) {
     msg = "Player left!";
+  } else if (pbState.lastPointReason == PB_MISS_DOUBLE_FAULT) {
+    msg = "Extra press!";
   } else {
     msg = "Fault!";
   }
