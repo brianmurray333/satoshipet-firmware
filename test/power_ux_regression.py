@@ -19,7 +19,7 @@ void delay(int n){tick+=n;}
 bool notificationActive=false, notificationReturnToSleep=false;
 bool isDisplayOff=false,isScreensaverActive=false,isBitcoinFactsActive=false;
 bool isLowBatteryWarningActive=false,showCelebration=false,showNewJobNotification=false,showRejection=false;
-unsigned long notificationStarted=0;
+unsigned long notificationStarted=0,celebrationStart=0,celebrationDuration=6000;
 const unsigned long NOTIFICATION_DURATION=6000;
 int petWarning=0, powered=0,led=0;
 const int NORMAL_BRIGHTNESS=255, RGB_LED=35, LOW=0, WIFI_OFF=0;
