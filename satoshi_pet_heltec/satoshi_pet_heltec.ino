@@ -1373,7 +1373,9 @@
     static unsigned long lastLoopDebug = 0;
     static unsigned long lastLoopTime = 0;
     unsigned long now = millis();
-    if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION) {
+    // (a sats celebration may run longer than a notification while its text scrolls)
+    bool celebrationRunning = showCelebration && now - celebrationStart < celebrationDuration;
+    if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION && !celebrationRunning) {
       notificationActive = false;
       petWarning = 0;
       isLowBatteryWarningActive = false;

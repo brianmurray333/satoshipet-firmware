@@ -61,6 +61,8 @@ static int petSpriteHomeX(PetKind kind) {
 bool showCelebration = false;
 unsigned long celebrationStart = 0;
 const unsigned long CELEBRATION_DURATION = 6000; // 6 seconds - longer celebration for earning sats!
+// This celebration's length: at least 6 s, longer when the reason has to scroll
+unsigned long celebrationDuration = CELEBRATION_DURATION;
 int celebrationFrame = 0;
 int satsEarned = 0;
 String celebrationMessage = "";
@@ -326,6 +328,7 @@ void triggerCelebration(int earnedSats, String message = "") {
   celebrationStart = millis();
   celebrationFrame = 0;
   lastCelebrationStepDrawn = -1;
+  celebrationDuration = CELEBRATION_DURATION;
   satsEarned = earnedSats;
   celebrationMessage = message;
   Serial.println("🎉 CELEBRATION! Earned " + String(earnedSats) + " sats!");
@@ -534,9 +537,14 @@ static String celebrationAmountText(SSD1306Wire &display, long sats) {
 }
 
 // "You got sats": a big ₿ coin spins in and a shine sweeps across it while the
-// amount counts up beside it; then the reason slides in under the coin and the
-// pet's name. The coin sits in the top half so the two text lines below stay
-// clear. Light and tune are unchanged (the tune starts in triggerCelebration).
+// amount counts up beside it, with twinkles all over the screen; then the
+// reason comes in on the bottom line (the twinkles go), scrolling sideways when
+// it is too long to fit so it can be read in full. Light and tune unchanged
+// (the tune starts in triggerCelebration).
+static const unsigned long CELEB_REASON_AT = 2400;   // ms: the reason line starts
+static const int CELEB_SCROLL_PX_PER_S = 40;
+static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the text
+
 void renderCelebration(SSD1306Wire &display) {
   esp_task_wdt_reset(); // Feed watchdog during celebration animation
   unsigned long now = millis();
@@ -549,8 +557,8 @@ void renderCelebration(SSD1306Wire &display) {
     digitalWrite(RGB_LED, LOW);
   }
 
-  // Redraw about 16 times a second (smooth spin), and only when the frame changes
-  celebrationFrame = (int)(t / 60);
+  // Redraw about 25 times a second (smooth spin and scroll), only when the frame changes
+  celebrationFrame = (int)(t / 40);
   long step = celebrationFrame;
   if (step == lastCelebrationStepDrawn) return;
   lastCelebrationStepDrawn = step;
@@ -558,66 +566,75 @@ void renderCelebration(SSD1306Wire &display) {
   bool isFixReward = (ganamosConfig.lastMessageType == "fix");
   bool isTransfer = (ganamosConfig.lastMessageType == "transfer");
 
+  // The reason line, and how long the celebration lasts so it can be read
+  String reason;
+  if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
+    reason = "fix: " + ganamosConfig.lastPostTitle;
+  } else if (isTransfer && ganamosConfig.lastSenderName.length() > 0) {
+    reason = "sent from " + ganamosConfig.lastSenderName;
+  } else if (celebrationMessage.length() > 0 && celebrationMessage != "null") {
+    reason = celebrationMessage;
+  } else {
+    reason = ganamosConfig.petName + " is happy!";
+  }
+  display.setFont(ArialMT_Plain_10);
+  int reasonW = display.getStringWidth(reason);
+  bool scrolls = reasonW > 124;
+  if (scrolls) {
+    unsigned long travel = (unsigned long)(128 - (124 - reasonW)) * 1000UL / CELEB_SCROLL_PX_PER_S;
+    celebrationDuration = max(CELEBRATION_DURATION, min(20000UL, CELEB_REASON_AT + travel + CELEB_SCROLL_HOLD));
+  }
+
   display.clear();
 
-  // Coin: 0-1 s spins in (two turns); 1-3 s a shine sweeps across once a second; then still
-  const int CX = 6, CY = 1;
+  // Coin: 0-1 s spins in (two turns); 1-2.4 s a shine sweeps across twice; then still
+  const int CX = 3, CY = 1;
   const unsigned char *coin;
   if (t < 1000) {
     coin = CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 1000) % CELEB_COIN_SPIN_FRAMES];
-  } else if (t < 3000) {
-    coin = CELEB_COIN_SHINE[((t - 1000) % 1000) * CELEB_COIN_SHINE_FRAMES / 1000];
+  } else if (t < CELEB_REASON_AT) {
+    coin = CELEB_COIN_SHINE[((t - 1000) % 700) * CELEB_COIN_SHINE_FRAMES / 700];
   } else {
     coin = CELEB_COIN_SPIN[0];
   }
   display.drawXbm(CX, CY, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
 
-  // A few twinkles around the coin while it shines
-  if (t >= 1200 && t < 3200) {
-    static const int8_t sparks[4][2] = {{2, 3}, {40, 4}, {39, 28}, {3, 29}};
-    for (int k = 0; k < 4; k++) {
-      if (((t / 160) + k) % 3 == 0) continue;
+  // Twinkles all over the screen (the bottom line too) until the reason comes in
+  if (t >= 900 && t < CELEB_REASON_AT) {
+    static const int8_t sparks[10][2] = {{47, 5}, {124, 4}, {50, 30}, {122, 34}, {8, 50},
+                                         {34, 57}, {62, 52}, {90, 58}, {116, 50}, {46, 44}};
+    for (int k = 0; k < 10; k++) {
+      if (((t / 140) + k) % 3 == 0) continue;
       int x = sparks[k][0], y = sparks[k][1];
-      display.drawHorizontalLine(x - 1, y, 3);
-      display.drawVerticalLine(x, y - 1, 3);
+      bool big = ((t / 280) + k) % 2;
+      display.drawHorizontalLine(x - (big ? 2 : 1), y, big ? 5 : 3);
+      display.drawVerticalLine(x, y - (big ? 2 : 1), big ? 5 : 3);
     }
   }
 
-  // Amount: counts up from 0.8 s to 2 s, to the right of the coin
+  // Amount: counts up from 0.6 s to 1.8 s, to the right of the coin
   long shown = satsEarned;
-  if (t < 800) shown = 0;
-  else if (t < 2000) shown = (long)satsEarned * (long)(t - 800) / 1200;
+  if (t < 600) shown = 0;
+  else if (t < 1800) shown = (long)satsEarned * (long)(t - 600) / 1200;
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   display.setFont(ArialMT_Plain_16);
-  display.drawString(84, 2, celebrationAmountText(display, shown));
+  display.drawString(87, 5, celebrationAmountText(display, shown));
   display.setFont(ArialMT_Plain_10);
-  display.drawString(84, 20, isTransfer ? "sats received" : "sats earned");
+  display.drawString(87, 24, isTransfer ? "sats received" : "sats earned");
 
-  // From 3 s: the reason slides in under the coin, then the pet's name
-  if (t >= 3000) {
-    String contextMsg;
-    if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
-      contextMsg = "fix: " + ganamosConfig.lastPostTitle;
-    } else if (isTransfer && ganamosConfig.lastSenderName.length() > 0) {
-      contextMsg = "sent from " + ganamosConfig.lastSenderName;
-    } else if (celebrationMessage.length() > 0 && celebrationMessage != "null") {
-      contextMsg = celebrationMessage;
+  // The reason, on the bottom line: slides in, or scrolls through when it's long
+  if (t >= CELEB_REASON_AT) {
+    unsigned long rt = t - CELEB_REASON_AT;
+    if (!scrolls) {
+      int slide = rt < 400 ? (int)(40 * (400 - rt) / 400) : 0;
+      display.drawString(64 + slide, 51, reason);
     } else {
-      contextMsg = ganamosConfig.petName + " is happy!";
+      long x = 128 - (long)(rt * CELEB_SCROLL_PX_PER_S / 1000);
+      long endX = 124 - reasonW;  // where the end of the text is on screen
+      if (x < endX) x = endX;
+      display.setTextAlignment(TEXT_ALIGN_LEFT);
+      display.drawString((int)x, 51, reason);
     }
-    // Shorten to fit the screen width
-    if (display.getStringWidth(contextMsg) > 124) {
-      while (contextMsg.length() > 3 && display.getStringWidth(contextMsg + "...") > 124) {
-        contextMsg.remove(contextMsg.length() - 1);
-      }
-      contextMsg.trim();
-      contextMsg += "...";
-    }
-    int slide = t < 3400 ? (int)(40 * (3400 - t) / 400) : 0;
-    display.drawString(64 + slide, 38, contextMsg);
-  }
-  if (t >= 3400) {
-    display.drawString(64, 51, ganamosConfig.petName + " is happy!");
   }
 
   display.display();
@@ -813,7 +830,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   
   // Check if we should show celebration
   if (showCelebration) {
-    if (millis() - celebrationStart < CELEBRATION_DURATION) {
+    if (millis() - celebrationStart < celebrationDuration) {
       renderCelebration(display);
       return; // Skip normal display
     } else {

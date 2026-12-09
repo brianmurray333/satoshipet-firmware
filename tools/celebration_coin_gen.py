@@ -7,7 +7,7 @@ import sys
 from PIL import Image, ImageDraw
 
 OUT = sys.argv[1]
-S = 30          # coin size (px)
+S = 40          # coin size (px)
 R = S / 2
 
 
@@ -15,22 +15,25 @@ def face():
     """The full-width coin face as a 1-bit image (1 = lit)."""
     im = Image.new("1", (S, S), 0)
     d = ImageDraw.Draw(im)
-    d.ellipse([0, 0, S - 1, S - 1], fill=1)          # rim
-    d.ellipse([2, 2, S - 3, S - 3], fill=0)          # gap
-    d.ellipse([4, 4, S - 5, S - 5], fill=1)          # inner disc (lit)
-    # The B, dark on the lit disc. Stem x 10..12, height y 9..20
-    x0, x1, top, mid, bot = 10, 19, 9, 14, 20
-    d.rectangle([x0, top, x0 + 2, bot], fill=0)                       # stem
-    d.rectangle([x0, top, x1 - 2, top + 1], fill=0)                   # top bar
-    d.rectangle([x0, mid, x1 - 1, mid + 1], fill=0)                   # middle bar
-    d.rectangle([x0, bot - 1, x1 - 1, bot], fill=0)                   # bottom bar
-    d.rectangle([x1 - 2, top + 1, x1 - 1, mid], fill=0)               # upper bowl side
-    d.rectangle([x1 - 1, mid + 1, x1, bot - 1], fill=0)               # lower bowl side (a touch wider)
-    d.point([(x1 - 2, top), (x1, mid + 1), (x1, bot - 1)], fill=1)    # round the corners
+    d.ellipse([0, 0, S - 1, S - 1], fill=1)          # rim (3 px)
+    d.ellipse([3, 3, S - 4, S - 4], fill=0)          # gap (2 px)
+    d.ellipse([5, 5, S - 6, S - 6], fill=1)          # inner disc (lit)
+    # The B, dark on the lit disc: stem 4 px, bars 2-3 px
+    x0, x1, top, mid, bot = 13, 26, 11, 19, 28
+    d.rectangle([x0, top, x0 + 3, bot], fill=0)                       # stem
+    d.rectangle([x0, top, x1 - 3, top + 2], fill=0)                   # top bar
+    d.rectangle([x0, mid, x1 - 2, mid + 2], fill=0)                   # middle bar
+    d.rectangle([x0, bot - 2, x1 - 2, bot], fill=0)                   # bottom bar
+    d.rectangle([x1 - 4, top + 1, x1 - 1, mid + 1], fill=0)           # upper bowl
+    d.rectangle([x1 - 3, mid + 1, x1, bot - 1], fill=0)               # lower bowl (a touch wider)
+    d.rectangle([x1 - 7, top + 3, x1 - 5, mid - 1], fill=1)           # bowl openings
+    d.rectangle([x1 - 6, mid + 3, x1 - 4, bot - 3], fill=1)
+    for (px_, py_) in [(x1 - 1, top + 1), (x1, bot - 1)]:
+        d.point((px_, py_), fill=1)                                   # round the bowl corners
     # the two ticks: joined to the B's top and bottom bars, ending 2 px inside the disc
-    for tx in (x0 + 1, x0 + 5):
-        d.rectangle([tx, top - 3, tx + 1, top - 1], fill=0)
-        d.rectangle([tx, bot + 1, tx + 1, bot + 3], fill=0)
+    for tx in (x0 + 1, x0 + 6):
+        d.rectangle([tx, top - 4, tx + 1, top - 1], fill=0)
+        d.rectangle([tx, bot + 1, tx + 1, bot + 4], fill=0)
     return im
 
 
@@ -42,7 +45,7 @@ def squash(im, k):
     out.paste(small, ((S - w) // 2, 0))
     if k < 0.35:  # edge-on: just a solid sliver
         d = ImageDraw.Draw(out)
-        d.rectangle([(S - w) // 2, 3, (S + w) // 2 - 1, S - 4], fill=1)
+        d.rectangle([(S - w) // 2, 4, (S + w) // 2 - 1, S - 5], fill=1)
     return out
 
 
@@ -52,7 +55,7 @@ def shine(im, p):
     px = out.load()
     for y in range(S):
         for x in range(S):
-            if (x - R + .5) ** 2 + (y - R + .5) ** 2 > (R - 4) ** 2:
+            if (x - R + .5) ** 2 + (y - R + .5) ** 2 > (R - 5) ** 2:
                 continue
             u = x + (y - S) * 0.45 - (p * (S + 14) - 7)
             if 0 <= u < 2.5:
@@ -82,7 +85,7 @@ def xbm(im):
 
 
 with open(OUT + "/celebration_coin.h", "w") as f:
-    f.write("#pragma once\n// Celebration coin frames (generated): 30x30, 1-bit XBM. A full ₿ coin\n")
+    f.write("#pragma once\n// Celebration coin frames (generated): 40x40, 1-bit XBM. A full ₿ coin\n")
     f.write("// turning edge-on and back (spin), and the full coin with a light band\n// sweeping across it (shine).\n")
     f.write("#include <Arduino.h>\n\n#define CELEB_COIN_SIZE %d\n\n" % S)
     for name, im in frames:
@@ -93,7 +96,7 @@ with open(OUT + "/celebration_coin.h", "w") as f:
     f.write("#define CELEB_COIN_SPIN_FRAMES 8\n#define CELEB_COIN_SHINE_FRAMES 8\n")
 
 # preview: base, some spin frames, some shine frames, scaled 8x in cyan
-sc = 8
+sc = 6
 picks = [base, spin[2], spin[4], shines[2], shines[4]]
 prev = Image.new("RGB", (len(picks) * (S * sc + 16) + 16, S * sc + 32), (0, 0, 0))
 for i, im in enumerate(picks):

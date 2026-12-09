@@ -89,3 +89,7 @@ extern bool isBatteryCharging();
 extern float getBatteryVoltage();
 
 #endif
+
+// How long the current sats celebration lasts (longer when its text scrolls)
+extern unsigned long celebrationDuration;
+extern unsigned long celebrationStart;
