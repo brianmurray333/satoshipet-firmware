@@ -23,6 +23,7 @@ static size_t _expectedLen(uint8_t type) {
     case MSG_PONG:           return sizeof(PingMessage);
     case MSG_LOBBY_READY:    return sizeof(LobbyReadyMessage);
     case MSG_GAME_START_ACK: return sizeof(GameStartAckMessage);
+    case MSG_LIVE_SCORE:     return sizeof(LiveScoreMessage);
     default:                 return 0;
   }
 }

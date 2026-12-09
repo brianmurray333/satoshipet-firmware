@@ -32,6 +32,7 @@ enum ESPNowMessageType : uint8_t {
   MSG_PONG           = ESPNOW_MSG_TYPE(0x07),  // Player -> Host: response to ping
   MSG_LOBBY_READY    = ESPNOW_MSG_TYPE(0x08),  // Player -> Host: player is connected via ESP-NOW
   MSG_GAME_START_ACK = ESPNOW_MSG_TYPE(0x09),  // Player -> Host: GAME_START generation received
+  MSG_LIVE_SCORE     = ESPNOW_MSG_TYPE(0x0A),  // Turn games: player -> room, running score
 };
 
 // Player info for ESP-NOW game
@@ -123,6 +124,19 @@ struct __attribute__((packed)) GameStartAckMessage {
   uint8_t type;
   uint32_t generation;
   uint8_t playerIndex;
+};
+
+// Live score of the player taking a turn in a Flappy / Sat Catcher room,
+// sent to the room's other pets every ~0.5 s (and on each point). Only a
+// display hint: the server's turn_submit result is what counts. Firmware
+// without this type drops it (unknown type).
+#define LIVE_SCORE_OVER 0x01   // flags: the run has ended; score is final
+struct __attribute__((packed)) LiveScoreMessage {
+  uint8_t type;           // MSG_LIVE_SCORE
+  uint32_t generation;    // hash of the room id: rejects other rooms
+  uint32_t sequence;      // per-sender, increasing: rejects stale packets
+  int16_t score;
+  uint8_t flags;
 };
 
 // ---- Receive queue ----

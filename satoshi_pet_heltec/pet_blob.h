@@ -66,6 +66,9 @@ int handleSatCatcherGame(SSD1306Wire &display);
 // Room turns: one run on the room's shared course (same seed for every player).
 // Return the score only: no coin cost, happiness or leaderboard.
 int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed);
+// While set, both room turns call this every frame with the running score
+// (game_rooms uses it to send live scores; it must return quickly).
+extern void (*roomTurnScoreHook)(int score);
 int playSatCatcherRoomTurn(SSD1306Wire &display, uint32_t seed);
 // Shared game-over: +10 happiness, score to the game's leaderboard (game is a
 // PetGame from economy.h), celebration on a top-5/personal best with a score

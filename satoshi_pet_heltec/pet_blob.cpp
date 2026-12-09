@@ -1788,6 +1788,8 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   return happinessIncrease;
 }
 
+void (*roomTurnScoreHook)(int score) = nullptr;
+
 // One Flappy Pet run on the current course (courseRngSeed first). Returns the
 // score; no coin cost, happiness or leaderboard (callers handle those).
 static int flappyRun(SSD1306Wire &display) {
@@ -2013,6 +2015,7 @@ static int flappyRun(SSD1306Wire &display) {
     display.display();
 
     soundUpdate();        // a note left playing must still end
+    if (roomTurnScoreHook) roomTurnScoreHook(score);
     esp_task_wdt_reset(); // Feed watchdog during game loop
     delay(16); // ~60 FPS
   }
@@ -2129,6 +2132,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
     lastFrame = now;
     esp_task_wdt_reset();
     soundUpdate();
+    if (roomTurnScoreHook) roomTurnScoreHook(score);
 
     // Input: one turn per press (either button)
     bool pressed = (debounceUpdate(bExt, now) == 1) | (debounceUpdate(bPrg, now) == 1);

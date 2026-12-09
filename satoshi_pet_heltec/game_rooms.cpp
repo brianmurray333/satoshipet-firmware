@@ -648,6 +648,96 @@ static bool showPickleballResult(SSD1306Wire &d, const Room &room, const PbMatch
 }
 
 // ============================================================================
+// Live scores (turn games): the player's pet sends its running score over
+// ESP-NOW to the other pets in the room, which show it while they wait. The
+// room's MACs come from the server like for Pickleball. Pets out of radio
+// range, or on another WiFi channel, just keep showing the server's view.
+// ============================================================================
+
+static uint32_t liveGen = 0;        // hash of the room id
+static uint32_t liveSeq = 0;
+static unsigned long liveSentAt = 0;
+static int liveSentScore = -1;
+
+static uint32_t roomHash(const char *id) {
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (; *id; id++) h = (h ^ (uint8_t)*id) * 16777619u;
+  return h;
+}
+
+// esp_now_send only queues the packet: cheap enough for a game frame.
+static void liveSend(int score, bool over) {
+  LiveScoreMessage m;
+  m.type = MSG_LIVE_SCORE;
+  m.generation = liveGen;
+  m.sequence = ++liveSeq;
+  m.score = (int16_t)constrain(score, 0, 32767);
+  m.flags = over ? LIVE_SCORE_OVER : 0;
+  espnowBroadcast((const uint8_t *)&m, sizeof(m));
+  liveSentAt = millis();
+  liveSentScore = score;
+}
+
+// Every frame of our turn: send on a new point (at most every 150 ms), and
+// every 500 ms regardless so a waiting pet that missed one catches up.
+static void liveScoreHook(int score) {
+  unsigned long since = millis() - liveSentAt;
+  if (since >= 500 || (score != liveSentScore && since >= 150)) liveSend(score, false);
+}
+
+// ESP-NOW for the length of playTurns(), restored on every return.
+struct LiveSession {
+  bool on = false;
+  explicit LiveSession(const Room &room) {
+    liveGen = roomHash(room.id);
+    liveSentScore = -1;
+    if (!espnowInit()) return;
+    for (int i = 0; i < room.count; i++) {
+      if (!room.players[i].isYou && room.players[i].hasMac) espnowAddPeer(room.players[i].mac);
+    }
+    WiFi.setSleep(false);  // a dozing radio misses most ESP-NOW packets
+    on = true;
+  }
+  ~LiveSession() {
+    roomTurnScoreHook = nullptr;
+    if (!on) return;
+    espnowDeinit();
+    WiFi.setSleep(true);   // as Pickleball leaves it
+  }
+};
+
+// What the waiting pets last heard.
+struct LiveView {
+  int player = -1;               // index in room.players
+  int score = 0;
+  bool over = false;
+  uint32_t seq = 0;
+  unsigned long at = 0;
+};
+
+static void liveReceive(const Room &room, LiveView &v) {
+  ESPNowRxPacket pkt;
+  uint8_t budget = ESPNOW_RX_QUEUE_LEN;
+  while (budget-- && espnowReceive(pkt)) {
+    if (pkt.data[0] != MSG_LIVE_SCORE || pkt.len < sizeof(LiveScoreMessage)) continue;
+    LiveScoreMessage m;
+    memcpy(&m, pkt.data, sizeof(m));
+    if (m.generation != liveGen) continue;
+    int who = -1;
+    for (int i = 0; i < room.count; i++) {
+      if (room.players[i].hasMac && memcmp(room.players[i].mac, pkt.mac, 6) == 0) who = i;
+    }
+    if (who < 0 || room.players[who].isYou) continue;
+    if (who == v.player && m.sequence <= v.seq) continue;  // stale or repeated
+    v.player = who;
+    v.seq = m.sequence;
+    v.score = m.score;
+    v.over = m.flags & LIVE_SCORE_OVER;
+    v.at = millis();
+  }
+}
+
+// ============================================================================
 // Playing
 // ============================================================================
 
@@ -658,10 +748,13 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
   unsigned long lastPoll = 0;
   int lastPlayed = -1;
   bool turnAnnounced = false;
+  LiveSession liveSession(room);
+  LiveView live;
   holdPressSwallow();
   while (true) {
     esp_task_wdt_reset();
     soundUpdate();
+    if (liveSession.on) liveReceive(room, live);
     if (millis() - lastPoll >= POLL_MS) {
       roomPoll(room);
       lastPoll = millis();
@@ -711,7 +804,13 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
           continue;
         }
         uint32_t seed = room.seed;
+        if (liveSession.on) roomTurnScoreHook = liveScoreHook;
         int score = room.game == GAME_SATCATCHER ? playSatCatcherRoomTurn(d, seed) : playFlappyRoomTurn(d, seed);
+        roomTurnScoreHook = nullptr;
+        if (liveSession.on) {
+          liveSend(score, true);  // twice: the last one matters most
+          liveSend(score, true);
+        }
         // Send the score; retry through a dropped connection
         bool sent = false;
         for (int attempt = 0; attempt < 4 && !sent; attempt++) {
@@ -739,7 +838,26 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
           ? "Best: " + String(room.players[bestIdx].isYou ? "You" : room.players[bestIdx].name) + " " + String(best)
           : String("No scores yet");
       String pot = room.bet ? "Pot: " + satsText(room.pot) : String("Free game");
-      drawScreen(d, title.c_str(), turnLine.c_str(), bestLine.c_str(), pot.c_str(), nullptr);
+      // Their score as they play, while packets keep coming (3 s grace)
+      bool showLive = turnIdx >= 0 && live.player == turnIdx && !room.players[turnIdx].played &&
+                      millis() - live.at < 3000;
+      if (showLive) {
+        d.clear();
+        d.setFont(ArialMT_Plain_10);
+        d.setTextAlignment(TEXT_ALIGN_LEFT);
+        d.drawString(0, 0, title);
+        d.drawLine(0, 12, 127, 12);
+        d.setFont(ArialMT_Plain_16);
+        d.drawString(0, 14, String(live.over ? "Final: " : "Score: ") + String(live.score));
+        d.setFont(ArialMT_Plain_10);
+        d.setTextAlignment(TEXT_ALIGN_RIGHT);
+        d.drawString(127, 18, String(played + 1) + "/" + String(room.count));
+        d.setTextAlignment(TEXT_ALIGN_LEFT);
+        d.drawString(0, 36, bestLine);
+        d.drawString(0, 50, pot);
+      } else {
+        drawScreen(d, title.c_str(), turnLine.c_str(), bestLine.c_str(), pot.c_str(), nullptr);
+      }
       d.display();
       holdPressUpdate(anyButtonDown());  // presses while waiting do nothing
     }
