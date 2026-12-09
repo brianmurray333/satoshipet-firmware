@@ -46,13 +46,13 @@ snap_len = 14;   // snap ridge length on each long side
 // above the split. A bump on it (45-degree lead-in, steep back) rides over the
 // front half's wall as the halves close, then drops into a groove: a crisp click.
 SNAP_TABS = true;
-tab_w    = 10;    // finger width (along the case)
+tab_w    = 12;    // finger width (along the case)
 tab_slit = 0.6;   // slit each side of the finger
 tab_t    = 1.0;   // finger thickness (the lip is 1.4)
-tab_free = 3.0;   // finger continues this far above the split before its root
-tab_bump = 0.5;   // bump height off the finger (reaches 0.3 into the front wall)
-tab_lead = 0.9;   // lead-in ramp height (below the bump's peak)
-tab_back = 0.2;   // steep back face height (above the peak): the click
+tab_free = 4.5;   // finger continues this far above the split before its root (longer = bends further safely)
+tab_bump = 0.8;   // bump height off the finger (reaches 0.6 into the front wall; 0.5 held too weakly)
+tab_lead = 1.0;   // lead-in ramp height (below the bump's peak)
+tab_back = 0.1;   // back face height (above the peak): near-square, so it catches and clicks
 tab_groove_clr = 0.1;
 tab_z    = split - lip_h/2;   // the bump's peak
 

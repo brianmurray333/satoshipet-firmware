@@ -72,7 +72,7 @@ All parts are already oriented for printing (outside face down, no supports need
 5. Snap the halves together and thread the keyring through the corner tube. On each long side a
    springy 10 mm finger in the back half's lip carries a bump that rides over the front's wall and
    clicks into a groove. To open, squeeze the long sides in at the middle and lift. Too stiff: lower
-   `tab_bump` (0.5) or `tab_t` (1.0); too soft: raise `tab_bump` a little.
+   `tab_bump` (0.8) or `tab_t` (1.0); too soft: raise `tab_bump` a little.
 
 To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.
 
