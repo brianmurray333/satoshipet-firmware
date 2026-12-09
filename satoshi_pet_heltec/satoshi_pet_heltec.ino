@@ -280,11 +280,51 @@
   }
 
   // Charging detection requires a hardware status signal, not a voltage guess.
-  // A LiPo never reads below ~3 V while it can power the board, so a reading
-  // under 2.5 V means no battery voltage reaches the sense pin (no battery
-  // plugged in, or a bad battery lead) and the board is running on USB.
+  // A LiPo can't keep the board running below ~3 V, so if we are running and
+  // the sense pin reads under 3 V, USB is what powers us: no battery, a bad
+  // lead, a cell that's flat or protection-tripped, or a misread divider.
+  // Low-battery alerts and the radio-off power save are skipped then.
   bool batteryPresent() {
-    return getBatteryVoltage() >= 2.5f;
+    return getBatteryVoltage() >= 3.0f;
+  }
+
+  // Boot diagnostic: read the sense pin with the divider switch at each level,
+  // so a log shows which level is right and what the battery really reads.
+  void logBatteryProbe() {
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
+    pinMode(ADC_CTRL, OUTPUT);
+    for (int level : {HIGH, LOW}) {
+      digitalWrite(ADC_CTRL, level);
+      delay(10);
+      long sum = 0, lo = 100000, hi = 0;
+      for (int i = 0; i < 8; i++) {
+        int mv = analogReadMilliVolts(VBAT_PIN);
+        sum += mv; if (mv < lo) lo = mv; if (mv > hi) hi = mv;
+        delay(2);
+      }
+      float pinMv = sum / 8.0f;
+      Serial.printf("🔋 Probe ctrl=%s: pin %.0f mV (min %ld max %ld) -> %.2f V battery\n",
+                    level == HIGH ? "HIGH" : "LOW", pinMv, lo, hi, pinMv / 1000.0f * 4.9f);
+    }
+    // getBatteryVoltage() sets the level it settles on next time it samples.
+  }
+
+  // One line per battery sample: voltage, percent, and how fast it's moving.
+  // Rising while plugged in means it charges; flat or falling means it doesn't.
+  void logBatteryTrend(unsigned long now) {
+    static float firstV = -1, lastV = -1;
+    static unsigned long firstAt = 0, lastAt = 0;
+    float v = cachedBatteryVoltage;
+    if (firstV < 0) { firstV = lastV = v; firstAt = lastAt = now; }
+    float mins = (now - lastAt) / 60000.0f;
+    float totalMins = (now - firstAt) / 60000.0f;
+    Serial.printf("🔋 Battery %.3f V %d%% | %+.0f mV/min recent | %+.0f mV over %.0f min | %s\n",
+                  v, getBatteryPercentage(),
+                  mins > 0.1f ? (v - lastV) * 1000.0f / mins : 0.0f,
+                  (v - firstV) * 1000.0f, totalMins,
+                  v >= 3.0f ? "on battery or charging" : "too low to run on: USB power");
+    lastV = v; lastAt = now;
   }
 
   bool isBatteryCharging() {
@@ -1152,8 +1192,10 @@
     
     // Quick battery test before main loop starts
     Serial.println("\n=== Battery Quick Test ===");
+    logBatteryProbe();
     float testVoltage = getBatteryVoltage();
-    Serial.printf("Voltage: %.2f V\n", testVoltage);
+    Serial.printf("Voltage: %.2f V (%s)\n", testVoltage,
+                  testVoltage >= 3.0f ? "battery" : "below 3 V: treating as USB power");
     Serial.println("==========================\n");
     
     // Initialize lastButtonPress to prevent immediate screensaver activation
@@ -1415,6 +1457,7 @@
     if (cachedBatteryPct < 0 || (now - lastBatteryCheck >= BATTERY_CHECK_INTERVAL)) {
       cachedBatteryPct = getBatteryPercentage();
       lastBatteryCheck = now;
+      logBatteryTrend(now);
       
       // Trigger low battery warning at 10% (only once per charge cycle)
       if (cachedBatteryPct <= 10 && batteryPresent() && !lowBatteryAlertPlayed && !isLowBatteryWarningActive) {
