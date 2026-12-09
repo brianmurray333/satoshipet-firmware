@@ -35,6 +35,9 @@ PetKind petKindFromString(const String& petType) {
   if (petType.equalsIgnoreCase("turtle")) return PET_TURTLE;
   if (petType.equalsIgnoreCase("rabbit") || petType.equalsIgnoreCase("bunny")) return PET_BUNNY;
   if (petType.equalsIgnoreCase("owl")) return PET_OWL;
+  if (petType.equalsIgnoreCase("panda")) return PET_PANDA;
+  if (petType.equalsIgnoreCase("fox")) return PET_FOX;
+  if (petType.equalsIgnoreCase("bear")) return PET_BEAR;
   return PET_CAT;  // "cat" and unknown types
 }
 
@@ -248,6 +251,13 @@ const FoodOption SQUIRREL_FOOD_OPTIONS[] PROGMEM = {
 };
 
 // Turtle food options
+// Bear: nuts and fish (the fish uses the tuna art)
+const FoodOption BEAR_FOOD_OPTIONS[] PROGMEM = {
+  {"Acorn",  100, 10, acorn_bitmap},
+  {"Peanut", 250, 25, peanut_bitmap},
+  {"Fish",  1000, 100, tuna_bitmap}
+};
+
 const FoodOption TURTLE_FOOD_OPTIONS[] PROGMEM = {
   {"Lettuce", 100, 10, lettuce_bitmap},
   {"Celery",  250, 25, celery_bitmap},
@@ -272,6 +282,9 @@ static const FoodOption* getPetFoodOptions() {
     case PET_BUNNY: return RABBIT_FOOD_OPTIONS;
     case PET_SQUIRREL: return SQUIRREL_FOOD_OPTIONS;
     case PET_TURTLE: return TURTLE_FOOD_OPTIONS;
+    case PET_PANDA: return RABBIT_FOOD_OPTIONS;   // greens
+    case PET_BEAR: return BEAR_FOOD_OPTIONS;
+    case PET_FOX:                                  // the cat menu: mouse/milk/tuna
     case PET_OWL:
     case PET_CAT:
     default: return CAT_FOOD_OPTIONS;

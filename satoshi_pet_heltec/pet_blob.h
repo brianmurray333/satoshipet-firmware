@@ -27,6 +27,9 @@ enum PetKind : uint8_t {
   PET_TURTLE,
   PET_BUNNY,
   PET_OWL,
+  PET_PANDA,
+  PET_FOX,
+  PET_BEAR,
   PET_KIND_COUNT
 };
 PetKind petKindFromString(const String& petType);
