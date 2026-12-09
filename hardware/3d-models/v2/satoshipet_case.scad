@@ -61,6 +61,15 @@ beam_lead = 1.0;   // lead-in ramp height below the peak
 beam_back = 0.4;   // back face height above the peak: a ~60-degree catch that pulls the halves together
 beam_preload = 0.15; // groove's catch face sits this much below the bump's: the beam stays a hair bent, so no play
 beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
+// Extra catch by the keyring: a short beam on the keyring-side long wall, so
+// the seam holds right where tugs on the ring land. Shorter than the main
+// beams, so it is thinner and its bump lower, to bend no harder than they do.
+KEY_BEAM = true;
+kb_y0  = 11.0;     // beam start (clear of the keyring tube); ends 2 mm before the main beam
+kb_len = 12;
+kb_t   = 1.0;      // beam thickness (the lip is 1.4)
+kb_bump = 0.45;
+kb_bump_len = 5;
 tab_w    = 12;    // finger width (along the case)
 tab_slit = 0.6;   // slit each side of the finger
 tab_t    = 1.0;   // finger thickness (the lip is 1.4)
@@ -163,7 +172,21 @@ win_x  = 13.5; win_y  = 25;    // the OLED's dark area measured 25 mm long on th
 win_chamfer = true;            // 45 deg bevel out to the front face
 
 /* ---------- other parts ---------- */
-key_c   = [6, 6.6];  key_d = 4.5; key_od = 9;    // keyring tube through both halves
+key_c   = [6, 6.6];  key_d = 4.5; key_od = 9;    // keyring column through both halves (solid with RING_TUNNEL)
+// Keyring tunnel: a curved channel for a split ring that goes in through the
+// back face and comes out of the keyring end wall below the seam, so the ring
+// holds both halves together at that corner (a tug can't peel them apart).
+// It follows the ring's own curve (a split ring is a rigid circle), so a
+// 20-25 mm ring with ~1.5 mm wire winds through it. It runs beside the
+// corner post, clear of it and of the buzzer.
+RING_TUNNEL = true;
+ring_r   = 10;     // curve radius: a 20 mm ring
+tun_d    = 3.6;    // channel (1.5 mm wire + room to wind)
+tun_wall = 1.1;    // wall around the channel where it crosses the cavity
+tun_x    = 7.8;    // across: the channel's plane
+tun_in_y = 5.0;    // where it enters the back face, from the keyring end
+tun_out_z = 6.5;   // where it leaves the end wall, from the front face (seam at split)
+tun_seam_gap = 0.15; // the back half's sleeve stops this far above the seam
                                                  // (hole 5.5 -> 4.5 to make room for the corner post; still takes a split ring)
 // Corner locating post: a thick crescent on the back half that drops into a
 // matching slot in the front half, between the keyring tube and the corner
@@ -322,8 +345,8 @@ module snap_tab_grooves() {
       linear_extrude(tab_w + 1) mirror([1, 0]) tab_profile_2d(tab_groove_clr);
   }
 }
-module beam_profile_2d(grow = 0) {
-  polygon([[-grow, beam_z - beam_lead - grow], [beam_bump + grow, beam_z], [beam_bump + grow, beam_z + 0.05],
+module beam_profile_2d(grow = 0, bump = beam_bump) {
+  polygon([[-grow, beam_z - beam_lead - grow], [bump + grow, beam_z], [bump + grow, beam_z + 0.05],
            [-grow, beam_z + beam_back + grow]]);
 }
 // Bumps on the beams (back half)
@@ -343,6 +366,49 @@ module snap_beam_grooves() {
     translate([wall + clr, L/2 - beam_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(beam_bump_len + 1)])
       linear_extrude(beam_bump_len + 1) mirror([1, 0]) translate([0, -beam_preload]) beam_profile_2d(0.1);
 }
+// Extra catch by the keyring (side 0 only): bump, the cuts that free and thin
+// the beam, and its groove in the front half
+module key_beam() {
+  if (KEY_BEAM)
+    translate([wall + clr, kb_y0 + kb_len/2 - kb_bump_len/2, 0]) rotate([90, 0, 0]) translate([0, 0, -kb_bump_len])
+      linear_extrude(kb_bump_len) mirror([1, 0]) beam_profile_2d(0, kb_bump);
+}
+module key_beam_clear() {
+  if (KEY_BEAM) {
+    translate([wall + eps, kb_y0, split - beam_slot]) cube([clr + lip_t + 0.5, kb_len, beam_slot + 0.02]);
+    translate([wall + clr + kb_t, kb_y0, split - lip_h - 1]) cube([lip_t - kb_t + 0.5, kb_len, lip_h + 1]);
+  }
+}
+module key_beam_groove() {
+  if (KEY_BEAM)
+    translate([wall + clr, kb_y0 + kb_len/2 - kb_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(kb_bump_len + 1)])
+      linear_extrude(kb_bump_len + 1) mirror([1, 0]) translate([0, -beam_preload]) beam_profile_2d(0.1, kb_bump);
+}
+
+// Keyring tunnel: an arc of radius ring_r in the plane x = tun_x, from the
+// back face (y = tun_in_y) to the end wall (z = tun_out_z)
+tun_p1 = [tun_in_y, T];
+tun_p2 = [0, tun_out_z];
+tun_ch = norm(tun_p2 - tun_p1);
+tun_u  = (tun_p2 - tun_p1) / tun_ch;
+tun_c  = (tun_p1 + tun_p2) / 2 + sqrt(ring_r * ring_r - tun_ch * tun_ch / 4) * [tun_u[1], -tun_u[0]];  // ring centre, outside the corner
+function tun_ang(p) = atan2(p[0] - tun_c[0], -(p[1] - tun_c[1]));
+tun_a0 = tun_ang(tun_p2) - 15;   // run on past both faces
+tun_a1 = tun_ang(tun_p1) + 15;
+module tun_arc(d) {
+  translate([tun_x, tun_c[0], tun_c[1]]) rotate([0, 90, 0]) rotate([0, 0, tun_a0])
+    rotate_extrude(angle = tun_a1 - tun_a0, $fn = 120) translate([ring_r, 0]) circle(d = d, $fn = 32);
+}
+module tun_sleeve(front) {
+  if (RING_TUNNEL) intersection() {
+    tun_arc(tun_d + 2 * tun_wall);
+    outer_body();
+    if (front) translate([-1, -1, -1]) cube([W + 2, L + 2, split + 1]);
+    else translate([-1, -1, split + tun_seam_gap]) cube([W + 2, L + 2, T]);
+  }
+}
+module tun_hole() { if (RING_TUNNEL) tun_arc(tun_d); }
+
 module mirror_x_if(m) { if (m) translate([W, 0, 0]) mirror([1, 0, 0]) children(); else children(); }
 
 module snap_ridges(extra = 0) {  // on the outside of the lip's long sides
@@ -476,8 +542,9 @@ module front_half() {
         }
       }
       board_retention();
-      // keyring tube
+      // keyring column (+ the tunnel's sleeve)
       translate([key_c[0], key_c[1], 0]) cylinder(d = key_od, h = split);
+      tun_sleeve(true);
       // buzzer ring
       translate([buz_c[0], buz_c[1], floor_f - eps]) difference() {
         union() {
@@ -514,8 +581,8 @@ module front_half() {
           translate([-win_x/2 - floor_f, -win_y/2 - floor_f, -eps]) cube([win_x + 2*floor_f, win_y + 2*floor_f, eps]);
         }
     }
-    // keyring hole
-    translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
+    // keyring hole: the curved tunnel, or the old straight hole
+    if (RING_TUNNEL) tun_hole(); else translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
     // slot for the back half's corner post (eats into the keyring tube)
     translate([0, 0, split - post_slot]) linear_extrude(post_slot + 1) post_2d(post_clr);
     // buzzer sound grille
@@ -533,6 +600,7 @@ module front_half() {
     snap_ridges(extra = 0.1);
     snap_tab_grooves();
     snap_beam_grooves();
+    key_beam_groove();
     // Bitcoin logo, engraved in the front face
     // (with the PRG key the logo moves right and shrinks a little to clear the key)
     translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2 + (PRG_KEY ? logo_dy_prg : 0), -eps])
@@ -626,17 +694,20 @@ module back_half() {
         usb_post_keepout();
         snap_tab_clear();
         snap_beam_clear();
+        key_beam_clear();
       }
       snap_ridges();
       snap_tabs();
       snap_beams();
+      key_beam();
       // corner locating post, rooted in a block that fills the corner between
       // the keyring tube and the wall; the tip is stepped in for an easy start
       translate([0, 0, split - eps]) linear_extrude(2.5) post_2d(post_clr);
       translate([0, 0, split - post_h + 0.9]) linear_extrude(post_h - 0.9 + eps) post_2d();
       for (i = [0:2]) translate([0, 0, split - post_h + 0.3 * i]) linear_extrude(0.3 + eps) offset(delta = -0.15 * (3 - i)) post_2d();
-      // keyring tube
+      // keyring column (+ the tunnel's sleeve)
       translate([key_c[0], key_c[1], split]) cylinder(d = key_od, h = T - split);
+      tun_sleeve(false);
       // button backstop: tapered post from the back wall down to just above the
       // switch body, between its legs (the battery pocket starts ~6 mm further in)
       if (BTN_BACKSTOP) hull() {
@@ -663,7 +734,7 @@ module back_half() {
         }
       }
     }
-    translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
+    if (RING_TUNNEL) tun_hole(); else translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
     // paw + heart, engraved in the back face
     translate([W/2, L/2, T - engrave + eps]) linear_extrude(engrave) paw_heart();
   }
