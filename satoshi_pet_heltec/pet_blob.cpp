@@ -2012,6 +2012,7 @@ static int flappyRun(SSD1306Wire &display) {
     display.drawString(0, 0, "Score: " + String(score));
     display.display();
 
+    soundUpdate();        // a note left playing must still end
     esp_task_wdt_reset(); // Feed watchdog during game loop
     delay(16); // ~60 FPS
   }

@@ -95,11 +95,15 @@ bool soundBusy() {
   return s_active;
 }
 
-void soundPlayBlocking(const ToneNote* notes, uint8_t count, bool respectQuietHours) {
-  soundPlay(notes, count, respectQuietHours);
+void soundFinish() {
   while (s_active) {
     soundUpdate();
     esp_task_wdt_reset();
     delay(2);
   }
+}
+
+void soundPlayBlocking(const ToneNote* notes, uint8_t count, bool respectQuietHours) {
+  soundPlay(notes, count, respectQuietHours);
+  soundFinish();
 }

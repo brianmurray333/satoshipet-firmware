@@ -15,6 +15,7 @@
 extern bool anyButtonDown();
 extern void playButtonChirp();
 extern void playMenuSelectTone();
+extern void playMenuSelectToneBlocking();
 bool wifiReady();
 void wifiRadioOff();
 
@@ -154,6 +155,9 @@ static HTTPClient &roomsHttp() {
 // GET (body == nullptr) or POST JSON. Parses the reply (success or error) into
 // out. Returns the HTTP code, negative on transport failure.
 static int roomsRequest(const String &path, const JsonDocument *body, JsonDocument &out) {
+  // The request blocks for up to 8 s without servicing the sound sequencer:
+  // finish any tone first so the buzzer isn't left holding a note
+  soundFinish();
   lastError[0] = 0;
   HTTPClient &http = roomsHttp();
   if (!ganamosHttpBegin(http, path)) {
@@ -699,7 +703,8 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
       holdPressDrawBar(d, false);
       d.display();
       if (ev == PRESS_HOLD) {
-        playMenuSelectTone();
+        // Blocking: turn_begin and the game don't service soundUpdate()
+        playMenuSelectToneBlocking();
         if (!roomAction(room, "turn_begin")) {
           showMessage(d, "Couldn't start turn", lastError, 1800);
           lastPoll = 0;
