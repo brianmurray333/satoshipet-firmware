@@ -45,7 +45,21 @@ snap_len = 14;   // snap ridge length on each long side
 // is cut free by two slits and thinned, so it is a springy finger rooted 3 mm
 // above the split. A bump on it (45-degree lead-in, steep back) rides over the
 // front half's wall as the halves close, then drops into a groove: a crisp click.
-SNAP_TABS = true;
+SNAP_TABS = false;  // upright fingers: printed with the layers across them, one snapped off
+// Snap beams (replace the fingers): on each long side a 20 mm stretch of the
+// back half's lip is separated from the ledge above it by a thin slot, so it
+// is a beam held at both ends that bows inward in the middle. It bends along
+// the printed layers (the strong way) at full lip thickness. A bump in its
+// middle (45-degree lead-in, near-square back) clicks into a groove in the
+// front half's wall.
+SNAP_BEAMS = true;
+beam_len  = 20;    // free length of the beam
+beam_slot = 0.6;   // slot between the beam and the ledge above it
+beam_bump = 0.7;   // bump height off the lip (0.5 mm into the front wall)
+beam_bump_len = 8; // bump length along the case
+beam_lead = 1.0;   // lead-in ramp height below the peak
+beam_back = 0.1;   // back face height above the peak (near-square: it catches)
+beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
 tab_w    = 12;    // finger width (along the case)
 tab_slit = 0.6;   // slit each side of the finger
 tab_t    = 1.0;   // finger thickness (the lip is 1.4)
@@ -307,6 +321,27 @@ module snap_tab_grooves() {
       linear_extrude(tab_w + 1) mirror([1, 0]) tab_profile_2d(tab_groove_clr);
   }
 }
+module beam_profile_2d(grow = 0) {
+  polygon([[-grow, beam_z - beam_lead - grow], [beam_bump + grow, beam_z], [beam_bump + grow, beam_z + 0.05],
+           [-grow, beam_z + beam_back + grow]]);
+}
+// Bumps on the beams (back half)
+module snap_beams() {
+  if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
+    translate([wall + clr, L/2 - beam_bump_len/2, 0]) rotate([90, 0, 0]) translate([0, 0, -beam_bump_len])
+      linear_extrude(beam_bump_len) mirror([1, 0]) beam_profile_2d();
+}
+// The slot that frees each beam from the ledge above (back half)
+module snap_beam_clear() {
+  if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
+    translate([wall + eps, L/2 - beam_len/2, split - beam_slot]) cube([clr + lip_t + 0.5, beam_len, beam_slot + 0.02]);
+}
+// Grooves in the front half's inner wall for the bumps
+module snap_beam_grooves() {
+  if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
+    translate([wall + clr, L/2 - beam_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(beam_bump_len + 1)])
+      linear_extrude(beam_bump_len + 1) mirror([1, 0]) beam_profile_2d(0.1);
+}
 module mirror_x_if(m) { if (m) translate([W, 0, 0]) mirror([1, 0, 0]) children(); else children(); }
 
 module snap_ridges(extra = 0) {  // on the outside of the lip's long sides
@@ -496,6 +531,7 @@ module front_half() {
     // groove for the snap ridges
     snap_ridges(extra = 0.1);
     snap_tab_grooves();
+    snap_beam_grooves();
     // Bitcoin logo, engraved in the front face
     // (with the PRG key the logo moves right and shrinks a little to clear the key)
     translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2 + (PRG_KEY ? logo_dy_prg : 0), -eps])
@@ -588,9 +624,11 @@ module back_half() {
         // and room for the front's USB-C corner posts, which stand above the split
         usb_post_keepout();
         snap_tab_clear();
+        snap_beam_clear();
       }
       snap_ridges();
       snap_tabs();
+      snap_beams();
       // corner locating post, rooted in a block that fills the corner between
       // the keyring tube and the wall; the tip is stepped in for an easy start
       translate([0, 0, split - eps]) linear_extrude(2.5) post_2d(post_clr);
@@ -657,6 +695,14 @@ module post_test() {
   intersection() { front_half(); translate([-1, L - 14, -1]) cube([W + 2, 15, split + 2]); }
 }
 
+// quick check of the snap: the middle 30 mm of both halves (~15 min).
+// Press them together: a click on both sides, and they shouldn't pull apart easily.
+module snap_test() {
+  translate([0, -(L/2 - 15), 0]) intersection() { front_half(); translate([-1, L/2 - 15, -1]) cube([W + 2, 30, split + 2]); }
+  translate([W + 6, -(L/2 - 15), 0])
+    intersection() { print_back(); translate([-1, L/2 - 15, -1]) cube([W + 2, 30, T + 2]); }
+}
+
 module prg_test() {
   intersection() { front_half(); translate([-1, arm_y0 - 4, -1]) cube([W + 2, L, split + 2]); }
 }
@@ -666,5 +712,6 @@ else if (PART == "back") print_back();
 else if (PART == "screen_test") screen_test();
 else if (PART == "fit_test") fit_test();
 else if (PART == "prg_test") prg_test();
+else if (PART == "snap_test") snap_test();
 else if (PART == "post_test") post_test();
 else { color("hotpink") front_half(); color("lightsteelblue") translate([0, 0, 6]) back_half(); }

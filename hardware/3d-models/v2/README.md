@@ -31,6 +31,7 @@ what didn't work in v1.
 | `stl/prg-test-A.stl`, `-B`, `-C` | The USB-C end of that front (~12 min each), with the key's nub 0.3 / 0.6 / 0.9 mm above the button. Pick the one that clicks when pressed and not at rest |
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |
 | `stl/screen-test.stl` | Front wall + rails + board pocket, variant A (~10 min). Drop the board in (USB-C end first) to check the pocket, screen depth and window position before printing a full case |
+| `stl/snap-test.stl` | The middle 30 mm of both halves (~15 min): checks the snap click and hold before a full print |
 | `stl/fit-test.stl` | The USB-C end of both halves (~15 min). Checks the lip/snap fit and the USB-C opening |
 | `satoshipet_case.scad`, `artwork.scad` | OpenSCAD source; every dimension is a named parameter at the top |
 
@@ -70,9 +71,9 @@ All parts are already oriented for printing (outside face down, no supports need
    centre stop); the leads leave through either open corner. A thin foam pad on top keeps it from
    rattling. Plug it in.
 5. Snap the halves together and thread the keyring through the corner tube. On each long side a
-   springy 10 mm finger in the back half's lip carries a bump that rides over the front's wall and
-   clicks into a groove. To open, squeeze the long sides in at the middle and lift. Too stiff: lower
-   `tab_bump` (0.8) or `tab_t` (1.0); too soft: raise `tab_bump` a little.
+   20 mm stretch of the back half's lip is a beam (freed from the ledge above by a thin slot) that
+   bows inward as the halves close; a bump in its middle clicks into a groove in the front. Try
+   `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.7); too soft: raise it.
 
 To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.
 
