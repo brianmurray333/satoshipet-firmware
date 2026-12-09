@@ -58,7 +58,8 @@ beam_slot = 0.6;   // slot between the beam and the ledge above it
 beam_bump = 0.7;   // bump height off the lip (0.5 mm into the front wall)
 beam_bump_len = 8; // bump length along the case
 beam_lead = 1.0;   // lead-in ramp height below the peak
-beam_back = 0.1;   // back face height above the peak (near-square: it catches)
+beam_back = 0.4;   // back face height above the peak: a ~60-degree catch that pulls the halves together
+beam_preload = 0.15; // groove's catch face sits this much below the bump's: the beam stays a hair bent, so no play
 beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
 tab_w    = 12;    // finger width (along the case)
 tab_slit = 0.6;   // slit each side of the finger
@@ -340,7 +341,7 @@ module snap_beam_clear() {
 module snap_beam_grooves() {
   if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
     translate([wall + clr, L/2 - beam_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(beam_bump_len + 1)])
-      linear_extrude(beam_bump_len + 1) mirror([1, 0]) beam_profile_2d(0.1);
+      linear_extrude(beam_bump_len + 1) mirror([1, 0]) translate([0, -beam_preload]) beam_profile_2d(0.1);
 }
 module mirror_x_if(m) { if (m) translate([W, 0, 0]) mirror([1, 0, 0]) children(); else children(); }
 
