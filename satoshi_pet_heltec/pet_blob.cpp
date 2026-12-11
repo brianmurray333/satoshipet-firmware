@@ -74,7 +74,7 @@ String celebrationMessage = "";
 // New job notification state
 bool showNewJobNotification = false;
 unsigned long newJobNotificationStart = 0;
-const unsigned long NEW_JOB_NOTIFICATION_DURATION = 9000; // "New job!", the chest, then 5 s of the job itself
+const unsigned long NEW_JOB_NOTIFICATION_DURATION = 10000; // "New job!", the chest, then 5 s of the job itself
 // This one's length (fixed now: long titles wrap instead of scrolling)
 unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
@@ -386,16 +386,17 @@ static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the te
 //  1. "New job!" in big letters beside the big spinning ₿ coin (with its
 //     shine and twinkles) from "sats earned", so it's clear straight away
 //     what this is (0-1.6 s).
-//  2. A treasure chest drops in, rattles and bursts open; the reward counts
-//     up above it while ₿ coins spill out over both sides (1.6-4 s).
+//  2. A treasure chest drops in low on the screen, rattles and bursts open;
+//     the reward counts up above it while ₿ coins spill out over both sides
+//     (1.6-5 s).
 //  3. The job itself, which matters most: its title in big letters (smaller
-//     when long, on up to four lines), the reward under it (4 s on).
+//     when long, on up to four lines), the reward under it (5 s on).
 // The chirp starts in triggerNewJobNotification.
 static const unsigned long JOB_CHEST_AT = 1600;       // part 2
 static const unsigned long JOB_OPEN_AT = JOB_CHEST_AT + 800;   // lid starts to lift
 static const unsigned long JOB_OPENED_AT = JOB_OPEN_AT + 200;  // open: reward and coins
-static const unsigned long JOB_INFO_AT = 4000;        // part 3
-static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 13;     // chest's resting spot
+static const unsigned long JOB_INFO_AT = 5000;        // part 3
+static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 22;     // chest's resting spot: low, under the reward
 static const int JOB_COINS = 14;
 
 // Word-wraps `text` to `maxW` px in the current font, at most `maxLines`
@@ -514,10 +515,7 @@ void renderNewJobNotification(SSD1306Wire &display) {
       long shown = newJobReward;
       if (t < JOB_OPENED_AT + 600) shown = (long)newJobReward * (long)(t - JOB_OPENED_AT) / 600;
       display.setFont(ArialMT_Plain_16);
-      display.drawString(64, t < JOB_OPENED_AT + 150 ? -2 : 0, celebrationAmountText(display, shown).substring(1) + " sats");
-    } else {
-      display.setFont(ArialMT_Plain_10);
-      display.drawString(64, 0, "New job!");
+      display.drawString(64, t < JOB_OPENED_AT + 150 ? 0 : 2, celebrationAmountText(display, shown).substring(1) + " sats");
     }
   } else {
     // 3. The job: title big (smaller and on more lines if it's long), then
