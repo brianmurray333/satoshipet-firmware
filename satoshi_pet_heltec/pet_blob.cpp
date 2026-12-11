@@ -786,6 +786,106 @@ void renderCelebration(SSD1306Wire &display) {
   display.display();
 }
 
+// Paired: "<name> Connected!" over the pet, who hops for joy (three hops,
+// then a little wiggle through its idle gestures) with sparkles twinkling on
+// both sides. The light blinks along and a bright rising tune plays (always:
+// someone is right there setting the pet up, so not held for quiet hours).
+static const ToneNote PET_CONNECTED_TUNE[] = {
+  {784, 90}, {0, 20}, {988, 90}, {0, 20}, {1175, 90}, {0, 20}, {1568, 160}, {0, 50},
+  {1319, 90}, {0, 20}, {1568, 320}
+};
+static const unsigned long PET_CONNECTED_MS = 4500;
+
+void showPetConnected(SSD1306Wire &display, const String &petName) {
+  PetKind kind = currentPetKind();
+  const PetSpriteAnim &anim = getPetSpriteAnim(kind, ANIM_DEFAULT);
+  int frames = getPetAnimFrameCount(kind, ANIM_DEFAULT);
+
+  // The title: big if it fits, else small, else the name cut short
+  String name = petName.length() ? petName : String("Pet");
+  const char *tail = " Connected!";
+  const uint8_t *font = ArialMT_Plain_16;
+  display.setFont(font);
+  if (display.getStringWidth(name + tail) > 126) {
+    font = ArialMT_Plain_10;
+    display.setFont(font);
+    if (display.getStringWidth(name + tail) > 126) {
+      while (name.length() > 1 && display.getStringWidth(name + ".." + tail) > 126) name.remove(name.length() - 1);
+      name += "..";
+    }
+  }
+  String title = name + tail;
+  bool big = font == ArialMT_Plain_16;
+
+  // Pet: centred, just under the title (its feet may touch the bottom edge)
+  const int px = (128 - anim.width) / 2;
+  const int restY = big ? 16 : 13;
+
+  // Sparkles in the side margins, left and right of the pet
+  static const int8_t sparks[10][2] = {{8, 24}, {22, 36}, {6, 48}, {26, 56}, {18, 18},
+                                       {120, 24}, {106, 36}, {122, 48}, {102, 56}, {110, 18}};
+
+  soundPlay(PET_CONNECTED_TUNE, (uint8_t)(sizeof(PET_CONNECTED_TUNE) / sizeof(PET_CONNECTED_TUNE[0])), false);
+  unsigned long start = millis();
+  long lastStep = -1;
+  for (;;) {
+    unsigned long t = millis() - start;
+    if (t >= PET_CONNECTED_MS) break;
+    esp_task_wdt_reset();
+    soundUpdate();
+    digitalWrite(RGB_LED, (t % 400) < 200 ? HIGH : LOW);
+
+    long step = (long)(t / 40);  // ~25 frames a second
+    if (step != lastStep) {
+      lastStep = step;
+      display.clear();
+
+      // Three hops of 450 ms each in the first 1.6 s (a little squash-free
+      // arc, 6 px high), then the idle gestures play while it bobs
+      int y = restY, frame = 0;
+      if (t >= 200 && t < 1550) {
+        unsigned long h = (t - 200) % 450;
+        float u = h / 450.0f;               // 0..1 through one hop
+        y = restY - (int)(20.0f * u * (1.0f - u) + 0.5f);  // peak 5 px
+      } else if (t >= 1550) {
+        unsigned long g = t - 1550;
+        frame = frames > 1 ? 1 + (int)((g / 220) % (unsigned long)(frames - 1)) : 0;
+        y = restY - ((g % 900) < 450 ? 1 : 0);
+      }
+      display.drawXbm(px, y, anim.width, anim.height, getPetSprite(kind, ANIM_DEFAULT, frame));
+
+      // Sparkles: pop in after the first hop, twinkling big and small
+      if (t >= 300) {
+        for (int k = 0; k < 10; k++) {
+          if (((t / 160) + k) % 3 == 0) continue;
+          int x = sparks[k][0], sy = sparks[k][1];
+          bool large = ((t / 320) + k) % 2;
+          display.drawHorizontalLine(x - (large ? 2 : 1), sy, large ? 5 : 3);
+          display.drawVerticalLine(x, sy - (large ? 2 : 1), large ? 5 : 3);
+          if (large) {  // a little glint on the diagonals
+            display.setPixel(x - 2, sy - 2);
+            display.setPixel(x + 2, sy - 2);
+            display.setPixel(x - 2, sy + 2);
+            display.setPixel(x + 2, sy + 2);
+          }
+        }
+      }
+
+      // Title on top, over a cleared band so the hop never runs into it
+      display.setColor(BLACK);
+      display.fillRect(0, 0, 128, big ? 16 : 12);
+      display.setColor(WHITE);
+      display.setFont(font);
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawString(64, 0, title);
+      display.display();
+    }
+    delay(10);
+  }
+  digitalWrite(RGB_LED, LOW);
+  soundFinish();
+}
+
 void initPet(String petType) {
   // Initialize pet stats based on type
   petStats.happiness = 50;  // Start at neutral happiness

@@ -1581,13 +1581,8 @@
           Serial.println("Successfully paired and saved to flash memory!");
           consecutiveConfig404s = 0;
           
-          display.clear();
-          display.setFont(ArialMT_Plain_10);
-          display.setTextAlignment(TEXT_ALIGN_CENTER);
-          display.drawString(64, 20, "Connected!");
-          display.drawString(64, 35, ganamosConfig.petName);
-          display.display();
-          delay(2000);
+          // "<name> Connected!", the pet hopping for joy, lights and a tune
+          showPetConnected(display, ganamosConfig.petName);
           
           // Start onboarding flow
           onboardingStep = 1;

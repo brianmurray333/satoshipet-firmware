@@ -83,6 +83,10 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);
 void handleJobsMenu(SSD1306Wire &display);
 void triggerNewJobNotification(String title, int reward);
 void renderNewJobNotification(SSD1306Wire &display);
+// Just paired with the app: "<name> Connected!" on top, the pet hopping
+// happily in the middle with sparkles on both sides, the light blinking and a
+// happy tune. Blocks for about 4.5 s.
+void showPetConnected(SSD1306Wire &display, const String &petName);
 void triggerRejection(String message);
 void renderRejection(SSD1306Wire &display);
 
