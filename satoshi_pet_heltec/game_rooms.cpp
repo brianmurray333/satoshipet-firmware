@@ -898,6 +898,7 @@ static int playPickleball(SSD1306Wire &d, Room &room, bool &again) {
     PbRosterEntry &e = roster[n];
     memcpy(e.mac, p.mac, 6);
     e.initial = p.name[0];
+    e.initial2 = p.name[0] ? p.name[1] : 0;
     e.side = SIDE[p.seat];
     e.position = POS[p.seat];
     if (!p.hasMac) macsOk = false;

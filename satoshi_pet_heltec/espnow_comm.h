@@ -39,6 +39,7 @@ enum ESPNowMessageType : uint8_t {
 struct ESPNowPlayer {
   uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
   char petInitial = 0;       // First letter of pet name
+  char petInitial2 = 0;      // Second letter (local only, from the room roster): shown when two pets share a first letter
   uint8_t side = 0;          // 0 = left, 1 = right
   uint8_t position = 0;      // 0 = top, 1 = bottom
   bool connected = false;    // ESP-NOW peer confirmed

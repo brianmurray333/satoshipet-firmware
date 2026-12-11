@@ -116,6 +116,9 @@ static void renderCountdown(SSD1306Wire &display, int secondsLeft);
 static void renderBallTravel(SSD1306Wire &display);
 static void renderBallLanded(SSD1306Wire &display);
 static void renderPointResult(SSD1306Wire &display);
+static void pbPlayerLabel(int i, char out[4]);
+static void pbNoteLanding();
+static void pbForgetLanding();
 static void renderGameOver(SSD1306Wire &display);
 static void renderScore(SSD1306Wire &display);
 static void sendGameStateToPlayers();
@@ -740,6 +743,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
     ESPNowPlayer &pl = pbState.players[i];
     memcpy(pl.mac, roster[i].mac, 6);
     pl.petInitial = roster[i].initial ? roster[i].initial : '?';
+    pl.petInitial2 = roster[i].initial ? roster[i].initial2 : 0;
     pl.side = roster[i].side;
     pl.position = roster[i].position;
     if (i != myIndex && !macIsZero(pl.mac)) espnowAddPeer(pl.mac);
@@ -1149,7 +1153,8 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
     if (gameRunning) {
       now = millis();
       bool animated = (pbState.phase == PB_PHASE_BALL_TRAVEL ||
-                       pbState.phase == PB_PHASE_BALL_LANDED);
+                       pbState.phase == PB_PHASE_BALL_LANDED ||
+                       (pbState.phase == PB_PHASE_POINT_RESULT && now - pbState.phaseStartTime < 400));
       bool draw = false;
       uint32_t sig = pbRenderSignature(now);
       if (forceRedraw || sig != lastSignature) {
@@ -1184,9 +1189,13 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
             renderCourt(display);
             renderScore(display);
             if (pbState.phase == PB_PHASE_BALL_TRAVEL) renderBallTravel(display);
-            if (pbState.phase == PB_PHASE_BALL_LANDED) renderBallLanded(display);
+            if (pbState.phase == PB_PHASE_BALL_LANDED) {
+              renderBallLanded(display);
+              pbNoteLanding();
+            }
             break;
           case PB_PHASE_POINT_RESULT:
+            pbForgetLanding();
             renderCourt(display);
             renderScore(display);
             renderPointResult(display);
@@ -1382,9 +1391,10 @@ static void renderCourt(SSD1306Wire &display) {
       : PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2;
     int y = (p.position == 0) ? PB_COURT_Y + 4 : PB_COURT_MID_Y + 4;
 
-    char initial[2] = {p.petInitial ? p.petInitial : '?', '\0'};
+    char label[4];
+    pbPlayerLabel(i, label);
     display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(x, y, initial);
+    display.drawString(x, y, label);
   }
   if (pbState.cpuActive) {
     int x = (pbState.cpuSide == 0)
@@ -1408,49 +1418,93 @@ static void renderCourt(SSD1306Wire &display) {
     }
 
     if (playersOnSide == 1 && soloIdx >= 0) {
-      int baseX = (side == 0) ? PB_COURT_X + 5 : PB_COURT_X + PB_COURT_W - 12;
+      // Beside the player's letter, on the net side (the outer edge is where
+      // the paddle swings)
+      int baseX = (side == 0) ? PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2 + 13
+                              : PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2 - 13;
       uint8_t playerPos = pbState.players[soloIdx].position;
 
       // The zone matching the player's position = 1 press, the other = 2
       if (playerPos == 0) {
-        display.drawString(baseX, PB_COURT_Y + 2, "1");
-        display.drawString(baseX, PB_COURT_MID_Y + 2, "2");
+        display.drawString(baseX, PB_COURT_Y + 4, "1");
+        display.drawString(baseX, PB_COURT_MID_Y + 4, "2");
       } else {
-        display.drawString(baseX, PB_COURT_Y + 2, "2");
-        display.drawString(baseX, PB_COURT_MID_Y + 2, "1");
+        display.drawString(baseX, PB_COURT_Y + 4, "2");
+        display.drawString(baseX, PB_COURT_MID_Y + 4, "1");
       }
     }
   }
 }
 
+// A pickleball paddle (head over handle), 9x13, drawn rotated about the end
+// of its handle; deg 0 = upright, positive tips the head clockwise.
+static const char *const PB_PADDLE[13] = {
+  "..#####..", ".#######.", "#########", "#########", "#########", "#########",
+  ".#######.", "..#####..", "...###...", "....#....", "....#....", "....#....", "....#...."};
+
+static void drawPaddle(SSD1306Wire &display, int px, int py, float deg) {
+  float a = deg * 0.0174533f, c = cosf(a), s = sinf(a);
+  for (int y = 0; y < 13; y++) {
+    for (int x = 0; x < 9; x++) {
+      if (PB_PADDLE[y][x] != '#') continue;
+      float dx = x - 4, dy = y - 12;
+      for (float ox = 0; ox < 1; ox += 0.5f) {
+        for (float oy = 0; oy < 1; oy += 0.5f) {
+          float rx = (dx + ox) * c - (dy + oy) * s, ry = (dx + ox) * s + (dy + oy) * c;
+          display.setPixel(px + (int)lroundf(rx), py + (int)lroundf(ry));
+        }
+      }
+    }
+  }
+}
+
+// Where the ball last waited to be hit (each pet notes it while drawing), so
+// the swing that sends it back comes from that zone. A serve has none.
+static int8_t pbLandSide = -1, pbLandZone = -1;
+static void pbNoteLanding() { pbLandSide = pbState.ballSide; pbLandZone = pbState.ballZone; }
+static void pbForgetLanding() { pbLandSide = pbLandZone = -1; }
+
 static void renderBallTravel(SSD1306Wire &display) {
-  // Animate ball from serving side's edge to the target zone
-  float progress = (float)(millis() - pbState.phaseStartTime) / PB_BALL_TRAVEL_MS;
+  // The hitter's paddle swings at the far edge of their side: back, through
+  // the ball (a little burst), follow-through. The ball leaves the paddle at
+  // contact and flies to the target zone on the other side.
+  unsigned long t = millis() - pbState.phaseStartTime;
+  const unsigned long CONTACT = 90;  // ms: paddle meets the ball
+  uint8_t from = pbState.servingSide;
+  int zoneH = PB_COURT_MID_Y - PB_COURT_Y;
+  int hitY = (pbLandSide == (int)from && pbLandZone >= 0)
+                 ? (pbLandZone == 0 ? PB_COURT_Y + zoneH / 2 : PB_COURT_MID_Y + zoneH / 2)
+                 : PB_COURT_Y + PB_COURT_H / 2;  // serve: from mid-height
+
+  if (t < 300) {
+    float ang = t < CONTACT ? -75.0f + 75.0f * t / CONTACT
+                            : min(45.0f, (t - CONTACT) * 45.0f / 120.0f);
+    if (from == 1) ang = -ang;
+    int px = from == 0 ? PB_COURT_X + 7 : PB_COURT_X + PB_COURT_W - 8;
+    drawPaddle(display, px, hitY + 9, ang);
+  }
+  int startX = from == 0 ? PB_COURT_X + 11 : PB_COURT_X + PB_COURT_W - 12;
+  int startY = hitY - 2;
+  if (t >= CONTACT - 10 && t < CONTACT + 110) {
+    for (int k = 0; k < 6; k++) {
+      float a = k * 1.0472f;
+      display.drawLine(startX + (int)(5 * cosf(a)), startY + (int)(5 * sinf(a)),
+                       startX + (int)(8 * cosf(a)), startY + (int)(8 * sinf(a)));
+    }
+  }
+
+  float progress = t <= CONTACT ? 0.0f : (float)(t - CONTACT) / (PB_BALL_TRAVEL_MS - CONTACT);
   if (progress > 1.0f) progress = 1.0f;
-
-  int startX, endX;
-  if (pbState.servingSide == 0) {
-    startX = PB_COURT_X + 10;  // Left side
-    endX = PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2; // Right zone center
-  } else {
-    startX = PB_COURT_X + PB_COURT_W - 10; // Right side
-    endX = PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2; // Left zone center
-  }
-
-  int targetY;
-  if (pbState.ballZone == 0) {
-    targetY = PB_COURT_Y + (PB_COURT_MID_Y - PB_COURT_Y) / 2;
-  } else {
-    targetY = PB_COURT_MID_Y + (PB_COURT_Y + PB_COURT_H - PB_COURT_MID_Y) / 2;
-  }
-
+  int endX = from == 0 ? PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2  // right zone centre
+                       : PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2;            // left zone centre
+  int targetY = pbState.ballZone == 0 ? PB_COURT_Y + zoneH / 2 : PB_COURT_MID_Y + zoneH / 2;
   int ballX = startX + (int)((endX - startX) * progress);
-  int startY = PB_COURT_Y + PB_COURT_H / 2; // Start from center height
-  // Keep top/bottom ambiguous for 60% of flight, then curve toward the zone.
+  int midY = PB_COURT_Y + PB_COURT_H / 2;
+  // Head to mid-height first (top/bottom stays a guess), then curve to the zone
   float reveal = progress <= 0.6f ? 0.0f : (progress - 0.6f) / 0.4f;
-  int ballY = startY + (int)((targetY - startY) * reveal);
+  int ballY = progress <= 0.6f ? startY + (int)((midY - startY) * (progress / 0.6f))
+                               : midY + (int)((targetY - midY) * reveal);
   ballY -= (int)(5.0f * 4.0f * progress * (1.0f - progress));
-
   display.fillCircle(ballX, ballY, 3);
 }
 
@@ -1497,27 +1551,69 @@ static void renderCountdown(SSD1306Wire &display, int secondsLeft) {
   }
 }
 
-static void renderPointResult(SSD1306Wire &display) {
-  display.setFont(ArialMT_Plain_10);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-
-  const char *msg;
-  if (pbState.lastPointReason == PB_MISS_TIMEOUT) {
-    msg = "Miss!";
-  } else if (pbState.lastPointReason == PB_MISS_WRONG_PLAYER) {
-    msg = "Wrong player!";
-  } else if (pbState.lastPointReason == PB_MISS_DISCONNECTED) {
-    msg = "Player left!";
-  } else if (pbState.lastPointReason == PB_MISS_DOUBLE_FAULT) {
-    msg = "Extra press!";
-  } else {
-    msg = "Fault!";
+// The letter(s) shown for player i: the first letter of the pet's name, or
+// the first two when another pet in the match shares the first ("Ch", "Co").
+static void pbPlayerLabel(int i, char out[4]) {
+  if (i == PB_CPU_IDX && pbState.cpuActive) { strcpy(out, "CPU"); return; }
+  if (i < 0 || i >= pbState.playerCount) { strcpy(out, "?"); return; }
+  const ESPNowPlayer &p = pbState.players[i];
+  out[0] = p.petInitial ? p.petInitial : '?';
+  out[1] = 0;
+  out[2] = 0;
+  if (!p.petInitial2) return;
+  for (int k = 0; k < pbState.playerCount && k < MAX_GAME_PLAYERS; k++) {
+    if (k != i && toupper((unsigned char)pbState.players[k].petInitial) == toupper((unsigned char)out[0])) {
+      out[1] = p.petInitial2;
+      return;
+    }
   }
+}
 
-  // Show which side scored
-  const char *side = (pbState.lastPointWinner == 0) ? "LEFT scores!" : "RIGHT scores!";
-  display.drawString(64, PB_COURT_Y + PB_COURT_H / 2 - 10, msg);
-  display.drawString(64, PB_COURT_Y + PB_COURT_H / 2 + 2, side);
+static void renderPointResult(SSD1306Wire &display) {
+  // A framed box pops up over the court: who missed (or what went wrong) in
+  // big letters, then which side scores and the new score.
+  char who[4];
+  pbPlayerLabel(pbState.targetPlayerIdx, who);
+  char head[24];
+  if (pbState.lastPointReason == PB_MISS_TIMEOUT) {
+    snprintf(head, sizeof(head), "%s missed!", who);
+  } else if (pbState.lastPointReason == PB_MISS_WRONG_PLAYER) {
+    snprintf(head, sizeof(head), "Wrong player!");
+  } else if (pbState.lastPointReason == PB_MISS_DISCONNECTED) {
+    snprintf(head, sizeof(head), "Player left!");
+  } else if (pbState.lastPointReason == PB_MISS_DOUBLE_FAULT) {
+    snprintf(head, sizeof(head), "Extra press!");
+  } else {
+    snprintf(head, sizeof(head), "Fault!");
+  }
+  char line2[28];
+  snprintf(line2, sizeof(line2), "%s scores  %u - %u", pbState.lastPointWinner == 0 ? "Left" : "Right",
+           (unsigned)pbState.scoreLeft, (unsigned)pbState.scoreRight);
+
+  display.setFont(ArialMT_Plain_16);
+  int w = max(92, (int)display.getStringWidth(head) + 12);
+  display.setFont(ArialMT_Plain_10);
+  w = min(124, max(w, (int)display.getStringWidth(line2) + 12));
+  const int h = 34;
+
+  // Pops in over the first 160 ms
+  unsigned long t = millis() - pbState.phaseStartTime;
+  float s = t < 160 ? t / 160.0f : 1.0f;
+  int bw = max(4, (int)(w * s)), bh = max(4, (int)(h * s));
+  int x = 64 - bw / 2, y = PB_COURT_Y + PB_COURT_H / 2 - bh / 2;
+  display.setColor(BLACK);
+  display.fillRect(x - 1, y - 1, bw + 2, bh + 2);
+  display.setColor(WHITE);
+  display.drawRect(x, y, bw, bh);
+  if (bw > 6 && bh > 6) display.drawRect(x + 2, y + 2, bw - 4, bh - 4);
+  if (t < 160) return;
+
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  if (display.getStringWidth(head) > w - 8) display.setFont(ArialMT_Plain_10);
+  display.drawString(64, y + 3, head);
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(64, y + 20, line2);
 }
 
 static void renderGameOver(SSD1306Wire &display) {

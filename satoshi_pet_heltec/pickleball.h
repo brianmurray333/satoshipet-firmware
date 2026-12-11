@@ -16,7 +16,7 @@
 #define PB_REACTION_STEP       50    // Shrinks by this much per volley
 #define PB_CONFIRM_WINDOW_MS   250   // After required presses, wait this long for over-press
 #define PB_BALL_TRAVEL_MS      350   // Ball animation across net (ms)
-#define PB_POINT_DISPLAY_MS    1500  // Show point result (ms)
+#define PB_POINT_DISPLAY_MS    2000  // Show point result (ms)
 #define PB_COUNTDOWN_SECS      3     // 3-2-1 countdown before game
 #define PB_SERVE_DELAY_MS      800   // Pause before next serve
 #define PB_HOST_LOST_MS        5000  // Client ends game after 5s without host packets
@@ -133,6 +133,7 @@ struct PickleballState {
 struct PbRosterEntry {
   uint8_t mac[6];
   char initial;
+  char initial2;     // second letter of the pet's name (0 if none)
   uint8_t side;      // 0 = left, 1 = right
   uint8_t position;  // 0 = top, 1 = bottom
 };
