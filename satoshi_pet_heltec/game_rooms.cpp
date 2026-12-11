@@ -1,4 +1,5 @@
 #include "game_rooms.h"
+#include "game_time.h"
 #include "config.h"
 #include "economy.h"
 #include "hold_press.h"
@@ -583,6 +584,23 @@ static bool chooseAgain(SSD1306Wire &d, const char *title, const char *l1, const
   int choice = 0;  // 0 = Play again, 1 = Leave
   unsigned long lastInput = millis();
   holdPressSwallow();  // a press already down (e.g. the last shot) doesn't count
+  // Out of game time: the game just played counted in full; now only Leave
+  if (gameTimeUp()) {
+    while (millis() - lastInput < 30000) {
+      esp_task_wdt_reset();
+      soundUpdate();
+      drawScreen(d, title, l1, l2, l3, "Game time's up  > Leave");
+      PressEvent ev = holdPressUpdate(anyButtonDown());
+      holdPressDrawBar(d, false);
+      d.display();
+      if (ev == PRESS_HOLD) {
+        playMenuSelectTone();
+        break;
+      }
+      delay(25);
+    }
+    return false;
+  }
   while (millis() - lastInput < 30000) {
     esp_task_wdt_reset();
     soundUpdate();

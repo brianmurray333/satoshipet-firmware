@@ -13,6 +13,7 @@
   #include "pickleball.h"
 #include "game_rooms.h"
 #include "setup_portal.h"
+#include "game_time.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -1054,6 +1055,7 @@
       // FIRST: Check if device is already paired (before WiFi setup)
     // This determines whether we need mandatory WiFi setup or can try quick reconnect
     hadSavedConfigOnBoot = loadDeviceConfig();
+    gameTimeBegin();  // today's game time survives a reboot
 #ifdef WOKWI_SIMULATOR
     // Wokwi is an isolated functional test fixture. Seed a paired device so the
     // complete UI can be exercised without a phone, personal WiFi, or production
@@ -1252,6 +1254,7 @@
     // Lighter power save while exchanging data keeps request latency low.
     WiFi.setSleep(WIFI_PS_MIN_MODEM);
     bool fetchSuccess = fetchGanamosConfig();
+    if (fetchSuccess) gameTimeFlush();  // a game-time report that couldn't go out earlier
     syncAttempted = true;
     lastSyncSucceeded = fetchSuccess;
     esp_task_wdt_reset();
@@ -2016,7 +2019,10 @@
             bool goHome = false;
             int game = 0, mode = 0;  // where each menu's cursor starts
             while (!goHome) {
-              game = runListMenu("Choose game", GAME_OPTIONS, 4, game);
+              // Game time: checked each time the game list opens, never mid-round
+              if (!gameTimeGate(display)) break;
+              String gameTitle = gameTimeLimited() ? "Games: " + gameTimeLeftLabel() : String("Choose game");
+              game = runListMenu(gameTitle.c_str(), GAME_OPTIONS, 4, game);
               if (game < 0) break;
               mode = 0;
               while (true) {
@@ -2028,6 +2034,7 @@
                 playMenuSelectToneBlocking();  // Games run their own blocking loops
                 bool backToMenu = false;
                 bool toGameList = false;
+                gameTimeSessionStart();
                 if (mode == 0) {
                   // Solo: each applies its own happiness and leaderboard
                   if (game == 0) handleLightningGame(display);
@@ -2047,6 +2054,13 @@
                   backToMenu = exitTo == FRIENDS_EXIT_BACK;
                   toGameList = exitTo == FRIENDS_EXIT_GAME_LIST;
 #endif
+                }
+                gameTimeSessionEnd();
+                if (gameTimeUp()) {
+                  // Used up the last of today's game time: say so, then home
+                  gameTimeAfterSession(display);
+                  goHome = true;
+                  break;
                 }
                 if (toGameList) break;
                 if (!backToMenu) { goHome = true; break; }

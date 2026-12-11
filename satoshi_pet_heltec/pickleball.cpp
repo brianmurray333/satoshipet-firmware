@@ -1,4 +1,5 @@
 #include "pickleball.h"
+#include "game_time.h"
 #include "config.h"
 #include "button_handler.h"
 #include "sound.h"
@@ -631,7 +632,9 @@ int handlePickleballPractice(SSD1306Wire &display, bool *backToMenu) {
     char title[24];
     snprintf(title, sizeof(title), "Rally over: %d", streak);
     holdPressSwallow();  // a press already down when the menu opens doesn't count
-    int pick = runListMenu(title, OPTIONS, 2);
+    // Out of game time: only "Menu" (the rally that just ended still counted)
+    bool timeUp = gameTimeUp();
+    int pick = timeUp ? (runListMenu(title, OPTIONS + 1, 1) == 0 ? 1 : -2) : runListMenu(title, OPTIONS, 2);
     if (pick == 0) {
       playMenuSelectToneBlocking();  // the rally runs its own blocking loop
       continue;

@@ -1,4 +1,5 @@
 #include "config.h"
+#include "game_time.h"
 #include "ca_roots.h"
 #include "economy.h"
 #include <HTTPClient.h>
@@ -329,6 +330,11 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
   if (!ganamosHttpBegin(http, path)) {
     return false;
   }
+  // Game time: the server answers with this day's total
+  {
+    String gameDay = gameTimeDay();
+    if (gameDay.length()) http.addHeader("X-Game-Day", gameDay);
+  }
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) {
     http.addHeader("X-Game-Secret-Claim", gameSecret());
@@ -429,6 +435,11 @@ static bool parseConfigResponse(HTTPClient& http) {
 
   // Game rooms
   ganamosConfig.openRooms = config["openRooms"] | 0;
+  // Game time (sent with 0 when the family has no limit; absent on old servers)
+  if (config["gameLimitMin"].is<int>()) {
+    gameTimeApplyServer(config["gameLimitMin"].as<int>(), config["gameBonusMin"] | 0,
+                        config["gameSecondsToday"] | -1L, gameTimeDay());
+  }
   if (config["gameSecretAccepted"].is<bool>()) {
     markGameSecretClaimed(config["gameSecretAccepted"].as<bool>());
   }
@@ -773,4 +784,32 @@ bool markJobComplete(String jobId) {
   http.end();
   if (httpCode < 0) ganamosHttpReset();
   return success;
+}
+
+int postGameTime(const String &day, long seconds, int &limitMin, int &bonusMin, long &serverSeconds) {
+  if (WiFi.status() != WL_CONNECTED || ganamosConfig.deviceId.length() == 0) return 0;
+  HTTPClient &http = ganamosHttp;
+  if (!ganamosHttpBegin(http, "/api/device/game-time?deviceId=" + ganamosConfig.deviceId)) return 0;
+  http.addHeader("Content-Type", "application/json");
+  JsonDocument body;
+  body["day"] = day;
+  body["seconds"] = seconds;
+  String payload;
+  serializeJson(body, payload);
+  int code = http.POST(payload);
+  if (code != 200) {
+    if (code > 0) http.getString();
+    http.end();
+    if (code < 0) ganamosHttpReset();
+    return (code == 400 || code == 404) ? -1 : 0;
+  }
+  String resp = http.getString();
+  http.end();
+  JsonDocument doc;
+  if (resp.length() < 600 && !deserializeJson(doc, resp)) {
+    limitMin = doc["gameLimitMin"] | limitMin;
+    bonusMin = doc["gameBonusMin"] | bonusMin;
+    serverSeconds = doc["gameSecondsToday"] | -1L;
+  }
+  return 1;
 }
