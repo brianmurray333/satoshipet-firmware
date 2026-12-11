@@ -88,18 +88,17 @@ def panda(frame):
 
 def fox(frame):
     im, d = canvas()
-    d.polygon([(8, 24), (12, 2), (26, 14)], fill=0, outline=1, width=3)
-    d.polygon([(52, 24), (48, 2), (34, 14)], fill=0, outline=1, width=3)
-    d.polygon([(11, 4), (13, 1), (16, 8)], fill=1)
-    d.polygon([(49, 4), (47, 1), (44, 8)], fill=1)
-    d.line([12, 9, 15, 19], fill=1, width=1); d.line([48, 9, 45, 19], fill=1, width=1)
-    head = [(9, 22), (18, 13), (30, 11), (42, 13), (51, 22), (56, 33), (48, 37), (38, 46), (30, 49), (22, 46), (12, 37), (4, 33)]
+    # One outline: pointed ears, a fur tuft at each cheek, a narrow chin.
+    # Nothing crosses the face (the old cheek-mask lines read as scribbles).
+    head = [(11, 2), (22, 12), (30, 10), (38, 12), (49, 2), (53, 19), (57, 30), (51, 31), (54, 35),
+            (38, 46), (30, 49), (22, 46), (6, 35), (9, 31), (3, 30), (7, 19)]
     d.polygon(head, fill=0, outline=1, width=3)
-    d.line([6, 32, 15, 33, 25, 37], fill=1, width=2)   # cheek mask, meeting at the nose
-    d.line([54, 32, 45, 33, 35, 37], fill=1, width=2)
-    eyes_on_white(d, frame, 21, 39, 24)
-    d.ellipse([27, 37, 33, 41], fill=1)  # nose
-    mouth(d, frame, 30, 42)
+    d.polygon([(12, 8), (18, 13), (11, 17)], fill=1)   # inner ears, solid
+    d.polygon([(48, 8), (42, 13), (49, 17)], fill=1)
+    eyes_on_white(d, frame, 21, 39, 25)
+    d.polygon([(27, 35), (33, 35), (30, 39)], fill=1)  # nose
+    d.ellipse([27, 34, 33, 38], fill=1)
+    mouth(d, frame, 30, 39)
     return im
 
 
