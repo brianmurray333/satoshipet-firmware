@@ -1986,6 +1986,8 @@
             // Go to normal pet screen
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+            // A job that came in during setup shows now
+            releaseHeldNewJob();
           }
         }
         return; // Don't process other button actions during onboarding

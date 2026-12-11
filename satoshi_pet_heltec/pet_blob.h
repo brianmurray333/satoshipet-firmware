@@ -83,6 +83,9 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);
 void handleJobsMenu(SSD1306Wire &display);
 void triggerNewJobNotification(String title, int reward);
 void renderNewJobNotification(SSD1306Wire &display);
+// New jobs that arrive while pairing or during the first-time intro wait;
+// call this when the intro ends to show the one that came in.
+void releaseHeldNewJob();
 // Just paired with the app: "<name> Connected!" on top, the pet hopping
 // happily in the middle with sparkles on both sides, the light blinking and a
 // happy tune. Blocks for about 4.5 s.

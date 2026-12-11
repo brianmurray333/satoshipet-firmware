@@ -358,7 +358,22 @@ void triggerCelebration(int earnedSats, String message = "") {
   playSatsEarnedSound();
 }
 
+// A job that came in while the pet was pairing or showing its first-time
+// intro: shown once the intro is done (see releaseHeldNewJob).
+static bool newJobHeld = false;
+static String heldJobTitle;
+static int heldJobReward = 0;
+
 void triggerNewJobNotification(String title, int reward) {
+  extern bool isPaired;
+  extern int onboardingStep;
+  if (!isPaired || onboardingStep > 0) {
+    newJobHeld = true;
+    heldJobTitle = title;
+    heldJobReward = reward;
+    Serial.println("📋 New job held until setup is done: " + title);
+    return;
+  }
   showNewJobNotification = true;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
@@ -373,6 +388,12 @@ void triggerNewJobNotification(String title, int reward) {
   // Play the new job chirp
   extern void playNewJobChirp();
   playNewJobChirp();
+}
+
+void releaseHeldNewJob() {
+  if (!newJobHeld) return;
+  newJobHeld = false;
+  triggerNewJobNotification(heldJobTitle, heldJobReward);
 }
 
 static String celebrationAmountText(SSD1306Wire &display, long sats);
