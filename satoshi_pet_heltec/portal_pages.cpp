@@ -83,8 +83,7 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
   p += "<div class='intro'>";
   p += PET_ICON_SVG;
   p += "<h1>Set up your pet</h1>"
-       "<p class='muted'>Connect your pet to your home Wi&#8209;Fi so it can earn sats. "
-       "It works with 2.4&nbsp;GHz networks only.</p></div>";
+       "<p class='muted'>Connect your pet to your home Wi&#8209;Fi so it can earn sats.</p></div>";
   p += "<div class='head'><h2>Choose your Wi&#8209;Fi</h2>";
   if (!scanning) p += std::string("<a class='icon' href='/scan' aria-label='Refresh'>") + REFRESH_SVG + "</a>";
   p += "</div>";
@@ -103,8 +102,12 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
     }
   }
 
-  // Escape hatch for a network that isn't listed (hidden, or out of range of the scan)
-  p += "<details><summary>Other network</summary>"
+  // Escape hatch for a network that isn't listed (hidden, out of range, or
+  // 5 GHz only). The pet's radio only hears 2.4 GHz, so everything listed
+  // above already works; the band only needs explaining here.
+  p += "<details><summary>Don't see your network?</summary>"
+       "<p class='muted'>Your pet can only join 2.4&nbsp;GHz Wi&#8209;Fi, so 5&nbsp;GHz&#8209;only networks won't show up. "
+       "Many routers have a 2.4&nbsp;GHz network too, sometimes with its own name. You can also type the name here.</p>"
        "<form method='POST' action='/connect' autocomplete='off'>"
        "<label for='os'>Network name</label>"
        "<input type='text' id='os' name='s' maxlength='32' autocapitalize='none' autocorrect='off' spellcheck='false'>"
