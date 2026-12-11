@@ -916,6 +916,13 @@ static void trackBalanceChange(int satoshis) {
   oldBalance = satoshis;
 }
 
+// Offline: the last try to join the saved Wi-Fi failed (e.g. away from home).
+// A hold on the pet screen then opens Wi-Fi setup, so the screens say so.
+static bool offlineNeedsWifi() {
+  extern bool wifiLastConnectFailed;
+  return wifiLastConnectFailed && WiFi.status() != WL_CONNECTED;
+}
+
 void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPercent) {
   unsigned long funcStart = millis();
 
@@ -1066,7 +1073,10 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
     satsText += " \xB7 $" + String(roundedUsd);  // \xB7 is the interpunct (·)
   }
 
-  display.drawString(0, 54, satsText);
+  // Offline: every other 3 s the bottom line says how to get back on Wi-Fi
+  // (a hold on this screen opens Wi-Fi setup)
+  bool wifiHint = offlineNeedsWifi() && (millis() / 3000) % 2 == 1;
+  display.drawString(0, 54, wifiHint ? String("Hold for Wi-Fi") : satsText);
 
   // Right side: Draw pet sprite - position and size vary by pet type/animation
   PetKind kind = currentPetKind();
@@ -1129,7 +1139,8 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
   
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  if (holdHintsVisible()) display.drawString(64, 50, "Tap: next  Hold: pick");
+  if (offlineNeedsWifi()) display.drawString(64, 50, "No Wi-Fi? Hold on pet");
+  else if (holdHintsVisible()) display.drawString(64, 50, "Tap: next  Hold: pick");
   display.display();
 }
 
