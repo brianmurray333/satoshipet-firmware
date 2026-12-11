@@ -18,6 +18,7 @@ extern bool lastSyncSucceeded;
 #include "display_assets.h"
 #include "food_bitmaps.h"
 #include "celebration_coin.h"
+#include "treasure_chest.h"
 #include "sound.h"
 #include "hold_press.h"
 #include "button_handler.h"
@@ -73,7 +74,9 @@ String celebrationMessage = "";
 // New job notification state
 bool showNewJobNotification = false;
 unsigned long newJobNotificationStart = 0;
-const unsigned long NEW_JOB_NOTIFICATION_DURATION = 5000; // 5 seconds
+const unsigned long NEW_JOB_NOTIFICATION_DURATION = 7000; // at least 7 s: the chest opens, then the title
+// This one's length: longer when the title has to scroll
+unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
 int newJobReward = 0;
 
@@ -359,6 +362,7 @@ void triggerNewJobNotification(String title, int reward) {
   showNewJobNotification = true;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
+  newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
   newJobTitle = title;
   newJobReward = reward;
   
@@ -371,45 +375,124 @@ void triggerNewJobNotification(String title, int reward) {
   playNewJobChirp();
 }
 
-void renderNewJobNotification(SSD1306Wire &display) {
-  unsigned long now = millis();
-  
-  // Blink LED
-  if ((now - newJobNotificationStart) % 600 < 300) {
-    digitalWrite(RGB_LED, HIGH);
-  } else {
-    digitalWrite(RGB_LED, LOW);
-  }
+static String celebrationAmountText(SSD1306Wire &display, long sats);
+// Shared with the "sats earned" screen: when its reason line starts, and how
+// a long bottom line scrolls
+static const unsigned long CELEB_REASON_AT = 2400;   // ms: the reason line starts
+static const int CELEB_SCROLL_PX_PER_S = 40;
+static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the text
 
-  // Only the coin animation changes (every 150 ms); skip identical frames.
-  long step = (long)((now - newJobNotificationStart) / 150);
+// "New job!": a treasure chest drops into the middle of the screen and
+// bounces, rattles, and its lid swings open with a burst of light. The job's
+// reward pops up above it, counting up, while ₿ coins spill out over both
+// sides and tumble down the screen. Then the title comes in on the bottom
+// line (scrolling sideways when it's long), like the "sats earned" screen.
+// The chirp starts in triggerNewJobNotification.
+static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 13;  // chest's resting spot
+static const unsigned long JOB_OPEN_AT = 1500;        // lid starts to lift
+static const unsigned long JOB_OPENED_AT = 1700;      // fully open: reward and coins
+static const unsigned long JOB_TITLE_AT = 3400;       // the title line starts
+static const int JOB_COINS = 18;
+
+void renderNewJobNotification(SSD1306Wire &display) {
+  esp_task_wdt_reset();
+  unsigned long now = millis();
+  unsigned long t = now - newJobNotificationStart;
+
+  // Blink LED
+  digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
+
+  // About 25 frames a second, only when the frame changes
+  long step = (long)(t / 40);
   if (step == lastNewJobStepDrawn) return;
   lastNewJobStepDrawn = step;
-  
-  display.clear();
-  display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  // "NEW JOB!" header
-  display.drawString(64, 2, "NEW JOB!");
-  
-  // Reward
+
+  String title = newJobTitle.length() > 0 && newJobTitle != "null" ? newJobTitle : String("Open Ganamos to see it");
   display.setFont(ArialMT_Plain_10);
-  extern String formatSatsShort(int sats);
-  display.drawString(64, 22, formatSatsShort(newJobReward) + " sats");
-  
-  // Job title (may already be truncated from server)
-  String title = newJobTitle;
-  if (title.length() > 20) {
-    title = title.substring(0, 18) + "..";
+  int titleW = display.getStringWidth(title);
+  bool scrolls = titleW > 124;
+  if (scrolls) {
+    unsigned long travel = (unsigned long)(128 - (124 - titleW)) * 1000UL / CELEB_SCROLL_PX_PER_S;
+    newJobDuration = max(NEW_JOB_NOTIFICATION_DURATION, min(20000UL, JOB_TITLE_AT + travel + CELEB_SCROLL_HOLD));
   }
-  display.drawString(64, 38, title);
-  
-  // Spinning coins animation
-  int frame = ((now - newJobNotificationStart) / 150) % 4;
-  display.drawXbm(20, 52, 8, 8, bitcoin_spin_frames[frame]);
-  display.drawXbm(100, 52, 8, 8, bitcoin_spin_frames[(frame + 2) % 4]);
-  
+
+  display.clear();
+
+  // Top line: "New job!" until the chest opens, then the reward counting up
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_10);
+  if (t < JOB_OPENED_AT) {
+    display.drawString(64, 0, "New job!");
+  } else {
+    long shown = newJobReward;
+    if (t < JOB_OPENED_AT + 800) shown = (long)newJobReward * (long)(t - JOB_OPENED_AT) / 800;
+    display.setFont(ArialMT_Plain_16);
+    // no "+": it's on offer. Pops in a touch high, then settles
+    String amount = celebrationAmountText(display, shown).substring(1) + " sats";
+    display.drawString(64, t < JOB_OPENED_AT + 150 ? -2 : 0, amount);
+  }
+
+  // Chest: drops in (0-0.45 s), one small bounce, rattles twice, then opens
+  int cx = JOB_CX, cy = JOB_CY;
+  if (t < 450) {
+    long left = 450 - (long)t;
+    cy = JOB_CY - (int)(left * left * (JOB_CY + CHEST_H) / (450L * 450L));
+  } else if (t < 650) {
+    long u = (long)t - 450;  // 0..200: up 3 px and back
+    cy = JOB_CY - (int)(3 - (u - 100) * (u - 100) * 3 / 10000);
+  } else if ((t >= 850 && t < 1050) || (t >= 1200 && t < 1400)) {
+    cx += ((t / 50) % 2) ? 1 : -1;
+  }
+  const unsigned char *chest = t < JOB_OPEN_AT ? chest_closed : t < JOB_OPEN_AT + 100 ? chest_ajar1 : t < JOB_OPENED_AT ? chest_ajar2 : chest_open;
+  display.drawXbm(cx, cy, CHEST_W, CHEST_H, chest);
+
+  // Rays of light out of the open chest, to each side of the lid
+  if (t >= JOB_OPENED_AT && t < JOB_TITLE_AT) {
+    int len = 4 + (int)((t - JOB_OPENED_AT) / 80) % 4;
+    int y = JOB_CY + 12;
+    display.drawLine(JOB_CX - 3, y, JOB_CX - 3 - len, y - len / 2);
+    display.drawLine(JOB_CX - 3, y + 5, JOB_CX - 3 - len, y + 5);
+    display.drawLine(JOB_CX + CHEST_W + 2, y, JOB_CX + CHEST_W + 2 + len, y - len / 2);
+    display.drawLine(JOB_CX + CHEST_W + 2, y + 5, JOB_CX + CHEST_W + 2 + len, y + 5);
+  }
+
+  // Coins: one after another they pop out of the chest's mouth, arc out over
+  // the left or right side and tumble down the screen
+  if (t >= JOB_OPENED_AT) {
+    for (int i = 0; i < JOB_COINS; i++) {
+      unsigned long t0 = JOB_OPENED_AT + (unsigned long)i * 85;
+      if (t < t0) break;
+      float dt = (t - t0) / 1000.0f;
+      float side = (i % 2) ? 1.0f : -1.0f;
+      float vx = side * (float)(28 + (i * 29) % 45);
+      float vy = -(float)(55 + (i * 41) % 45);
+      int x = 64 - 4 + (int)(side * (6 + (i % 3) * 4)) + (int)(vx * dt);
+      int y = JOB_CY + 14 + (int)(vy * dt + 0.5f * 300.0f * dt * dt);
+      if (y > 64 || x < -8 || x > 128) continue;
+      display.drawXbm(x, y, 8, 8, bitcoin_spin_frames[((t / 90) + i) % 4]);
+    }
+  }
+
+  // The title on the bottom line: slides in, or scrolls through when it's long
+  if (t >= JOB_TITLE_AT) {
+    unsigned long rt = t - JOB_TITLE_AT;
+    display.setFont(ArialMT_Plain_10);
+    display.setColor(BLACK);
+    display.fillRect(0, 51, 128, 13);  // over any coin still falling
+    display.setColor(WHITE);
+    if (!scrolls) {
+      int slide = rt < 400 ? (int)(40 * (400 - rt) / 400) : 0;
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawString(64 + slide, 52, title);
+    } else {
+      long x = 128 - (long)(rt * CELEB_SCROLL_PX_PER_S / 1000);
+      long endX = 124 - titleW;
+      if (x < endX) x = endX;
+      display.setTextAlignment(TEXT_ALIGN_LEFT);
+      display.drawString((int)x, 52, title);
+    }
+  }
+
   display.display();
 }
 
@@ -554,9 +637,6 @@ static String celebrationAmountText(SSD1306Wire &display, long sats) {
 // reason comes in on the bottom line (the twinkles go), scrolling sideways when
 // it is too long to fit so it can be read in full. Light and tune unchanged
 // (the tune starts in triggerCelebration).
-static const unsigned long CELEB_REASON_AT = 2400;   // ms: the reason line starts
-static const int CELEB_SCROLL_PX_PER_S = 40;
-static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the text
 
 void renderCelebration(SSD1306Wire &display) {
   esp_task_wdt_reset(); // Feed watchdog during celebration animation

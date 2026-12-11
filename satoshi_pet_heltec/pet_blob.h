@@ -38,6 +38,7 @@ extern bool showCelebration;
 extern bool showNewJobNotification;
 extern unsigned long newJobNotificationStart;
 extern const unsigned long NEW_JOB_NOTIFICATION_DURATION;
+extern unsigned long newJobDuration;  // this one's length (longer when the title scrolls)
 extern bool showRejection;
 extern unsigned long rejectionStart;
 extern String rejectionMessage;

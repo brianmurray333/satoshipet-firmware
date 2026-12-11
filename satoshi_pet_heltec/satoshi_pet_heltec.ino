@@ -1419,7 +1419,8 @@
     static unsigned long lastLoopTime = 0;
     unsigned long now = millis();
     // (a sats celebration may run longer than a notification while its text scrolls)
-    if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION && !(showCelebration && now - celebrationStart < celebrationDuration)) {
+    if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION && !(showCelebration && now - celebrationStart < celebrationDuration) &&
+        !(showNewJobNotification && now - newJobNotificationStart < newJobDuration)) {
       notificationActive = false;
       petWarning = 0;
       isLowBatteryWarningActive = false;
@@ -1706,7 +1707,7 @@
       }
 
       // Check if new job notification should end
-      if (showNewJobNotification && (millis() - newJobNotificationStart >= NEW_JOB_NOTIFICATION_DURATION)) {
+      if (showNewJobNotification && (millis() - newJobNotificationStart >= newJobDuration)) {
         showNewJobNotification = false;
         digitalWrite(RGB_LED, LOW);
       }
