@@ -149,10 +149,12 @@ std::string portalPagePassword(const std::string &ssid, bool secure) {
 }
 
 // While the pet joins, the page asks /status. Once it has joined, the page
-// says what to do next and links to Ganamos, where the pet shows up as
-// online. The pet's own network then goes away, and the phone falls back to
-// home Wi-Fi: if the page is still open by then (a normal browser tab rather
-// than the phone's setup sheet), it goes on to Ganamos by itself.
+// says what to do next. In the iPhone's Wi-Fi setup sheet no outside site can
+// load (every name still points at the pet), so there it says to tap Done and
+// open the Ganamos app; it reloads once so the sheet re-checks the network,
+// which the pet now answers as online, and the sheet shows Done. In a normal
+// browser it links to Ganamos, and goes there by itself once the pet's network
+// is gone and the phone is back on home Wi-Fi.
 std::string portalPageConnecting(const std::string &ssid, bool joined) {
   std::string name = portalHtmlEscape(ssid);
   std::string p = head("Connecting");
@@ -161,20 +163,25 @@ std::string portalPageConnecting(const std::string &ssid, bool joined) {
   p += "<p class='muted'>This takes a few seconds.</p></div>";
   p += std::string("<div class='center' id='k'") + (joined ? "" : " hidden") + "><div class='ok'>&#10003;</div>"
        "<h1>Your pet is online</h1>"
-       "<p class='muted'>Go back to the Ganamos app and enter the code on your pet's screen.</p>"
-       "<a class='go' href='" PORTAL_GANAMOS_URL "'>Open Ganamos</a></div>";
+       "<p class='muted' id='m'>Tap Done, then open the Ganamos app and enter the code on your pet's screen.</p>"
+       "<a class='go' id='g' style='display:none' href='" PORTAL_GANAMOS_URL "'>Open Ganamos</a></div>";
   // Each check gives up after 3 s: while the pet's radio is busy joining, a
   // request can stall, and without a timeout the page would stop checking
   p += std::string("<script>(function(){var ok=") + (joined ? "1" : "0") + ",miss=0;"
+       // The iPhone setup sheet's browser leaves "Safari/" out of its name
+       "var ua=navigator.userAgent,sheet=/iPhone|iPad|iPod/.test(ua)&&!/Safari\\//.test(ua);"
+       "if(!sheet){document.getElementById('g').style.display='';"
+       "document.getElementById('m').textContent='Open Ganamos and enter the code on your pet\\'s screen.'}"
        "function go(){location.href='" PORTAL_GANAMOS_URL "'}"
        "function tick(){var c=window.AbortController?new AbortController():null;"
        "var t=setTimeout(function(){if(c)c.abort()},3000);"
        "fetch('/status',{cache:'no-store',signal:c?c.signal:undefined}).then(function(r){clearTimeout(t);return r.json()}).then(function(j){miss=0;"
-       "if(j.s==='ok'&&!ok){ok=1;document.getElementById('w').hidden=true;document.getElementById('k').hidden=false}"
+       "if(j.s==='ok'&&!ok){ok=1;if(sheet){location.replace('/');return}"
+       "document.getElementById('w').hidden=true;document.getElementById('k').hidden=false}"
        "else if(j.s==='fail'){location.href='/';return}"
        "setTimeout(tick,1200)}).catch(function(){clearTimeout(t);"
-       // the pet's network is gone: once it had joined, head to Ganamos
-       "if(ok&&++miss>=2){setTimeout(go,2500);return}setTimeout(tick,1500)})}"
+       // the pet's network is gone: once it had joined, a browser heads to Ganamos
+       "if(ok&&++miss>=2){if(!sheet)setTimeout(go,2500);return}setTimeout(tick,1500)})}"
        "setTimeout(tick,1500)})()</script>";
   p += FOOT;
   return p;

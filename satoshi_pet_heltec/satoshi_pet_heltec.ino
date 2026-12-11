@@ -1563,8 +1563,9 @@
     sectionStart = millis();
     
     if (!isPaired) {
-      // Check every 5 seconds if we're now paired
-      if (now - lastUpdate > 5000) {
+      // Check every 7 seconds if we're now paired (the server allows a pet
+      // 10 config requests a minute; every 5 s ran into its limit)
+      if (now - lastUpdate > 7000) {
         lastUpdate = now;
         
         if (!wifiReady()) {

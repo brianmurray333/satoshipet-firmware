@@ -45,6 +45,9 @@ int main() {
   // Already joined (the phone's sheet reloaded): success shows straight away
   p = portalPageConnecting("funnycat", true);
   assert(has(p, "id='w' hidden") && !has(p, "id='k' hidden") && has(p, "var ok=1") && has(p, "Your pet is online"));
+  // In the iPhone setup sheet no outside site loads: it says tap Done, and the
+  // link to Ganamos only shows in a normal browser
+  assert(has(p, "Tap Done") && has(p, "id='g' style='display:none'") && has(p, "Safari"));
   assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
   assert(portalHtmlEscape(std::string("a\x01" "b")) == "a&#65533;b");
   // Form/query decoding

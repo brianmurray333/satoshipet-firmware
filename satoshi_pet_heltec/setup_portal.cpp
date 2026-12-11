@@ -116,9 +116,19 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
   // Timestamped so a slow setup sheet can be traced (path only, never the body)
   Serial.printf("Portal %lu ms: %s %s\n", millis(), method.c_str(), path.c_str());
   if (s_joinState == JOIN_OK && path != "/status") {
-    // Joined: whatever the phone loads (its setup sheet reloads the first
-    // page), it sees that the pet is online, never the network list again
-    sendPage(c, portalPageConnecting(s_joinSsid, true));
+    // Joined. The phone's "is there internet?" checks now get the answer
+    // that means online, so its setup sheet shows Done and doesn't open
+    // again; anything else it loads shows that the pet is online, never the
+    // network list again.
+    if (path == "/hotspot-detect.html" || path == "/library/test/success.html") {
+      const std::string ok = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
+      writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+                      std::to_string(ok.size()) + "\r\n\r\n" + ok);
+    } else if (path == "/generate_204" || path == "/gen_204") {
+      writeAll(c, "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    } else {
+      sendPage(c, portalPageConnecting(s_joinSsid, true));
+    }
   } else if (path == "/" && method == "GET") {
     pollScan();
     sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
@@ -317,11 +327,12 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   if (joined) {
     // Keep the setup network up until the "Connecting" page has seen it
     // worked (plus a moment to show it), up to 15 s, so the phone gets the
-    // success screen and the link on to Ganamos
+    // success screen and its setup sheet sees the network as online
     s_joinState = JOIN_OK;
     s_okSentAt = 0;
     unsigned long okStart = millis();
-    while (millis() - okStart < 15000 && !(s_okSentAt && millis() - s_okSentAt > 2500)) serviceFor(dns, server, 100);
+    // (6 s after "ok": the sheet reloads and re-checks the network in that time)
+    while (millis() - okStart < 15000 && !(s_okSentAt && millis() - s_okSentAt > 6000)) serviceFor(dns, server, 100);
     Serial.printf("Setup portal: joined; phone %s\n", s_okSentAt ? "saw it" : "didn't check in");
     return true;
   }
