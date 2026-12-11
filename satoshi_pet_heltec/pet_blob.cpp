@@ -383,8 +383,9 @@ static const int CELEB_SCROLL_PX_PER_S = 40;
 static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the text
 
 // "New job!" in three parts:
-//  1. "New job!" in big letters with a spinning ₿ coin on each side, so it's
-//     clear straight away what this is (0-1.6 s).
+//  1. "New job!" in big letters beside the big spinning ₿ coin (with its
+//     shine and twinkles) from "sats earned", so it's clear straight away
+//     what this is (0-1.6 s).
 //  2. A treasure chest drops in, rattles and bursts open; the reward counts
 //     up above it while ₿ coins spill out over both sides (1.6-4 s).
 //  3. The job itself, which matters most: its title in big letters (smaller
@@ -396,17 +397,6 @@ static const unsigned long JOB_OPENED_AT = JOB_OPEN_AT + 200;  // open: reward a
 static const unsigned long JOB_INFO_AT = 4000;        // part 3
 static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 13;     // chest's resting spot
 static const int JOB_COINS = 14;
-
-// The 8x8 spinning coin at twice the size
-static void drawCoin2x(SSD1306Wire &display, int x, int y, int frame) {
-  const unsigned char *bits = bitcoin_spin_frames[frame % 4];
-  for (int row = 0; row < 8; row++) {
-    uint8_t b = pgm_read_byte(bits + row);
-    for (int col = 0; col < 8; col++) {
-      if (b & (1 << col)) display.fillRect(x + col * 2, y + row * 2, 2, 2);
-    }
-  }
-}
 
 // Word-wraps `text` to `maxW` px in the current font, at most `maxLines`
 // lines (the last one ends in ".." if the text doesn't fit, and *cut says so).
@@ -463,12 +453,24 @@ void renderNewJobNotification(SSD1306Wire &display) {
   int spin = (int)(t / 90);
 
   if (t < JOB_CHEST_AT) {
-    // 1. "New job!" between two spinning coins, popping in a touch big
+    // 1. The big ₿ coin from "sats earned" on the left (spins in, then a
+    // shine sweeps across it), twinkles around, "New job!" beside it
+    const unsigned char *coin = t < 800 ? CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 800) % CELEB_COIN_SPIN_FRAMES]
+                                        : CELEB_COIN_SHINE[((t - 800) % 700) * CELEB_COIN_SHINE_FRAMES / 700];
+    display.drawXbm(3, 12, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
+    if (t >= 500) {
+      static const int8_t sparks[8][2] = {{50, 8}, {122, 6}, {47, 50}, {124, 46}, {60, 58}, {104, 57}, {8, 6}, {40, 4}};
+      for (int k = 0; k < 8; k++) {
+        if (((t / 140) + k) % 3 == 0) continue;
+        int x = sparks[k][0], y = sparks[k][1];
+        bool big = ((t / 280) + k) % 2;
+        display.drawHorizontalLine(x - (big ? 2 : 1), y, big ? 5 : 3);
+        display.drawVerticalLine(x, y - (big ? 2 : 1), big ? 5 : 3);
+      }
+    }
     display.setFont(ArialMT_Plain_16);
-    int y = t < 200 ? 22 - (int)(200 - t) / 40 : 22;
-    display.drawString(64, y, "New job!");
-    drawCoin2x(display, 4, 22, spin);
-    drawCoin2x(display, 108, 22, spin + 2);
+    int y = t < 200 ? 23 - (int)(200 - t) / 40 : 23;  // pops in a touch high
+    display.drawString(86, y, "New job!");
   } else if (t < JOB_INFO_AT) {
     // 2. The chest: drops in, one small bounce, rattles twice, then opens
     unsigned long c = t - JOB_CHEST_AT;
