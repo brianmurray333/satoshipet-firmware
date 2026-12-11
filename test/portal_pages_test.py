@@ -40,6 +40,11 @@ int main() {
   assert(!has(p, "<script>x"));
   // Once joined, the page points the phone back to Ganamos
   assert(has(p, "fetch('/status'") && has(p, "https://ganamos.earth/connect-pet?from=pet") && has(p, "Open Ganamos"));
+  // Each status check times out, so a stalled request can't stop the page
+  assert(has(p, "AbortController") && has(p, "id='k' hidden") && has(p, "var ok=0"));
+  // Already joined (the phone's sheet reloaded): success shows straight away
+  p = portalPageConnecting("funnycat", true);
+  assert(has(p, "id='w' hidden") && !has(p, "id='k' hidden") && has(p, "var ok=1") && has(p, "Your pet is online"));
   assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
   assert(portalHtmlEscape(std::string("a\x01" "b")) == "a&#65533;b");
   // Form/query decoding

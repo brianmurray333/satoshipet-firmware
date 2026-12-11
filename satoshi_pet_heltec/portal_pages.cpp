@@ -153,22 +153,26 @@ std::string portalPagePassword(const std::string &ssid, bool secure) {
 // online. The pet's own network then goes away, and the phone falls back to
 // home Wi-Fi: if the page is still open by then (a normal browser tab rather
 // than the phone's setup sheet), it goes on to Ganamos by itself.
-std::string portalPageConnecting(const std::string &ssid) {
+std::string portalPageConnecting(const std::string &ssid, bool joined) {
   std::string name = portalHtmlEscape(ssid);
   std::string p = head("Connecting");
-  p += "<div class='center' id='w'><div class='spin'></div>";
+  p += std::string("<div class='center' id='w'") + (joined ? " hidden" : "") + "><div class='spin'></div>";
   p += "<h1>Connecting to " + name + "</h1>";
   p += "<p class='muted'>This takes a few seconds.</p></div>";
-  p += "<div class='center' id='k' hidden><div class='ok'>&#10003;</div>"
+  p += std::string("<div class='center' id='k'") + (joined ? "" : " hidden") + "><div class='ok'>&#10003;</div>"
        "<h1>Your pet is online</h1>"
        "<p class='muted'>Go back to the Ganamos app and enter the code on your pet's screen.</p>"
        "<a class='go' href='" PORTAL_GANAMOS_URL "'>Open Ganamos</a></div>";
-  p += "<script>(function(){var ok=0,miss=0;"
+  // Each check gives up after 3 s: while the pet's radio is busy joining, a
+  // request can stall, and without a timeout the page would stop checking
+  p += std::string("<script>(function(){var ok=") + (joined ? "1" : "0") + ",miss=0;"
        "function go(){location.href='" PORTAL_GANAMOS_URL "'}"
-       "function tick(){fetch('/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){miss=0;"
+       "function tick(){var c=window.AbortController?new AbortController():null;"
+       "var t=setTimeout(function(){if(c)c.abort()},3000);"
+       "fetch('/status',{cache:'no-store',signal:c?c.signal:undefined}).then(function(r){clearTimeout(t);return r.json()}).then(function(j){miss=0;"
        "if(j.s==='ok'&&!ok){ok=1;document.getElementById('w').hidden=true;document.getElementById('k').hidden=false}"
        "else if(j.s==='fail'){location.href='/';return}"
-       "setTimeout(tick,1200)}).catch(function(){"
+       "setTimeout(tick,1200)}).catch(function(){clearTimeout(t);"
        // the pet's network is gone: once it had joined, head to Ganamos
        "if(ok&&++miss>=2){setTimeout(go,2500);return}setTimeout(tick,1500)})}"
        "setTimeout(tick,1500)})()</script>";

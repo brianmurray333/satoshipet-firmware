@@ -7,6 +7,7 @@
 // every SSID is HTML-escaped (and URL-encoded in links) before it reaches a
 // page.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,8 @@ struct PortalNet {
   std::string ssid;
   int rssi;     // dBm
   bool secure;  // needs a password
+  int channel = 0;            // from the scan, so joining needs no scan of its own
+  uint8_t bssid[6] = {0};     // the strongest access point with this name
 };
 
 static const size_t PORTAL_SSID_MAX = 32;  // 802.11 limit
@@ -34,7 +37,9 @@ std::string portalPagePassword(const std::string &ssid, bool secure);
 // network now, so the pet's own screen shows the result.
 // Where the setup page sends people once the pet is online
 #define PORTAL_GANAMOS_URL "https://ganamos.earth/connect-pet?from=pet"
-std::string portalPageConnecting(const std::string &ssid);
+// joined: the pet is already on the network, so show the success state
+// straight away (e.g. when the phone's setup sheet reloads its first page)
+std::string portalPageConnecting(const std::string &ssid, bool joined = false);
 
 // Value of `key` in a query string or form body ("a=1&b=x%20y"), URL-decoded
 // ('+' is a space). Empty when absent.

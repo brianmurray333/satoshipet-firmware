@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <algorithm>
+#include <cstring>
 
 static const size_t MAX_LISTED = 15;
 static const unsigned long CONNECT_TIMEOUT_MS = 20000;
@@ -37,6 +38,7 @@ static IPAddress s_ip;
 static int s_bestChannel = 1;                 // channel of the strongest network seen
 static volatile int s_lastReason = 0;         // last station disconnect reason
 static volatile bool s_staDropped = false;    // a join attempt ended without success
+static unsigned long s_okSentAt = 0;          // when the phone was first told "ok"
 
 // Strongest entry per name, hidden networks dropped, best signal first.
 static void collectScan(int n) {
@@ -52,12 +54,15 @@ static void collectScan(int n) {
       bestRssi = rssi;
       s_bestChannel = WiFi.channel(i);
     }
+    PortalNet net{ssid, rssi, secure};
+    net.channel = WiFi.channel(i);
+    if (const uint8_t *b = WiFi.BSSID(i)) memcpy(net.bssid, b, 6);
     auto same = std::find_if(s_nets.begin(), s_nets.end(), [&](const PortalNet &x) { return x.ssid == ssid; });
     if (same != s_nets.end()) {
-      if (rssi > same->rssi) *same = {ssid, rssi, secure};
+      if (rssi > same->rssi) *same = net;
       continue;
     }
-    s_nets.push_back({ssid, rssi, secure});
+    s_nets.push_back(net);
   }
   std::sort(s_nets.begin(), s_nets.end(), [](const PortalNet &a, const PortalNet &b) { return a.rssi > b.rssi; });
   if (s_nets.size() > MAX_LISTED) s_nets.resize(MAX_LISTED);
@@ -93,6 +98,7 @@ static void sendPage(WiFiClient &c, const std::string &html) {
 
 static void sendStatus(WiFiClient &c) {
   const char *st = s_joinState == JOIN_OK ? "ok" : s_joinState == JOIN_FAILED ? "fail" : s_joinState == JOIN_RUNNING ? "joining" : "idle";
+  if (s_joinState == JOIN_OK && !s_okSentAt) s_okSentAt = millis();
   std::string body = std::string("{\"s\":\"") + st + "\"}";
   writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
                   std::to_string(body.size()) + "\r\n\r\n" + body);
@@ -109,7 +115,11 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
   s_lastActivity = millis();
   // Timestamped so a slow setup sheet can be traced (path only, never the body)
   Serial.printf("Portal %lu ms: %s %s\n", millis(), method.c_str(), path.c_str());
-  if (path == "/" && method == "GET") {
+  if (s_joinState == JOIN_OK && path != "/status") {
+    // Joined: whatever the phone loads (its setup sheet reloads the first
+    // page), it sees that the pet is online, never the network list again
+    sendPage(c, portalPageConnecting(s_joinSsid, true));
+  } else if (path == "/" && method == "GET") {
     pollScan();
     sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
   } else if (path == "/status" && method == "GET") {
@@ -270,7 +280,20 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
     Serial.printf("Setup portal: joining %s (attempt %d)\n", s_joinSsid.c_str(), attempts);
     s_staDropped = false;
     s_lastReason = 0;
-    WiFi.begin(s_joinSsid.c_str(), s_joinPass.empty() ? nullptr : s_joinPass.c_str());
+    // First try straight to the access point the scan found: with its channel
+    // and BSSID the radio doesn't scan every channel first, which takes it off
+    // the setup network's channel and stalls the phone's page. Later attempts
+    // let it search, in case that access point has gone.
+    const PortalNet *seen = nullptr;
+    for (const PortalNet &n : s_nets) {
+      if (n.ssid == s_joinSsid && n.channel > 0) seen = &n;
+    }
+    const char *pass = s_joinPass.empty() ? nullptr : s_joinPass.c_str();
+    if (attempts == 1 && seen) {
+      WiFi.begin(s_joinSsid.c_str(), pass, seen->channel, seen->bssid);
+    } else {
+      WiFi.begin(s_joinSsid.c_str(), pass);
+    }
     while (millis() - start < CONNECT_TIMEOUT_MS) {
       dns.processNextRequest();
       serviceHttp(server);
@@ -292,10 +315,14 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   s_joinPass.assign(s_joinPass.size(), '\0');  // don't leave it lying in RAM
   s_joinPass.clear();
   if (joined) {
-    // Keep the setup network up a few seconds more, so the "Connecting" page
-    // can see it worked and send the phone on to Ganamos
+    // Keep the setup network up until the "Connecting" page has seen it
+    // worked (plus a moment to show it), up to 15 s, so the phone gets the
+    // success screen and the link on to Ganamos
     s_joinState = JOIN_OK;
-    serviceFor(dns, server, 5000);
+    s_okSentAt = 0;
+    unsigned long okStart = millis();
+    while (millis() - okStart < 15000 && !(s_okSentAt && millis() - s_okSentAt > 2500)) serviceFor(dns, server, 100);
+    Serial.printf("Setup portal: joined; phone %s\n", s_okSentAt ? "saw it" : "didn't check in");
     return true;
   }
 
