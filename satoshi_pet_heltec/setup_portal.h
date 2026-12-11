@@ -1,6 +1,6 @@
 #pragma once
 
-// WiFi setup portal: an open "SatoshiPet-Setup" access point with a captive
+// WiFi setup portal: an open "SatoshiPet-Setup-XXXX" access point with a captive
 // page that lists nearby networks, asks for the chosen network's password,
 // then joins it. Replaces WiFiManager, whose fixed pages added a menu step,
 // a slow blocking scan on every visit and hidden pages (firmware upload,
@@ -19,3 +19,9 @@ typedef void (*PortalStatusFn)(const char *line1, const char *line2);
 // driver) or `timeoutMs` passes with nobody using the portal (false; 0 waits
 // forever). Leaves the radio in station mode either way.
 bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status);
+
+// This pet's setup network name: "SatoshiPet-Setup-" and four hex digits from
+// its chip ID. Each pet's is its own, so a phone that joined one pet's setup
+// network never drops onto another pet's (same name = same network to a
+// phone) when the first one closes.
+const char *setupApName();

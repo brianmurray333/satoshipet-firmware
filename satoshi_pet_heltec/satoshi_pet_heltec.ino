@@ -973,7 +973,7 @@
     delay(100);
     
     // Blocks until a network is joined, or 3 minutes pass with nobody using it
-    bool connected = runSetupPortal("SatoshiPet-Setup", 180000, drawPortalStatus);
+    bool connected = runSetupPortal(setupApName(), 180000, drawPortalStatus);
     
     if (connected) {
       Serial.println(F("✅ WiFi connected via config portal!"));
@@ -1090,7 +1090,7 @@
         wifiConfigured = wifiReady();
       }
       if (!wifiConfigured) {
-        wifiConfigured = runSetupPortal("SatoshiPet-Setup", 0, drawPortalStatus);
+        wifiConfigured = runSetupPortal(setupApName(), 0, drawPortalStatus);
       }
       
       if (wifiConfigured && WiFi.status() == WL_CONNECTED) {

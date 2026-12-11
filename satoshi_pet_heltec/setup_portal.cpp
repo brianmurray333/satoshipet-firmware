@@ -40,13 +40,26 @@ static volatile int s_lastReason = 0;         // last station disconnect reason
 static volatile bool s_staDropped = false;    // a join attempt ended without success
 static unsigned long s_okSentAt = 0;          // when the phone was first told "ok"
 
-// Strongest entry per name, hidden networks dropped, best signal first.
+static std::string s_apName;  // the setup network being served
+
+const char *setupApName() {
+  static char name[24] = {0};
+  if (!name[0]) {
+    uint64_t mac = ESP.getEfuseMac();  // the last bytes differ between chips
+    snprintf(name, sizeof(name), "SatoshiPet-Setup-%02X%02X", (unsigned)((mac >> 32) & 0xFF), (unsigned)((mac >> 40) & 0xFF));
+  }
+  return name;
+}
+
+// Strongest entry per name, hidden networks and other pets' setup networks
+// dropped, best signal first.
 static void collectScan(int n) {
   s_nets.clear();
   int bestRssi = -1000;
   for (int i = 0; i < n; i++) {
     String name = WiFi.SSID(i);
     if (name.length() == 0 || name.length() > PORTAL_SSID_MAX) continue;
+    if (name.startsWith("SatoshiPet-Setup")) continue;  // another pet, never a home network
     std::string ssid(name.c_str());
     int rssi = WiFi.RSSI(i);
     bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
@@ -347,7 +360,9 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   } else {
     s_error = "Couldn't join " + s_joinSsid + ". Check the password and try again.";
   }
-  if (status) status("Couldn't connect.", "Rejoin SatoshiPet-Setup");
+  // The network name is long now (it has the pet's own code), so it gets
+  // the second line to itself
+  if (status) status("Not connected. Rejoin", s_apName.c_str());
   s_lastActivity = millis();
   return false;
 }
@@ -355,6 +370,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
 bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status) {
   // Full speed while serving: at 80 MHz phones drop off or fail to join
   setCpuFrequencyMhz(240);
+  s_apName = apName;
   s_nets.clear();
   s_error.clear();
   s_scanning = false;
