@@ -74,8 +74,8 @@ String celebrationMessage = "";
 // New job notification state
 bool showNewJobNotification = false;
 unsigned long newJobNotificationStart = 0;
-const unsigned long NEW_JOB_NOTIFICATION_DURATION = 7000; // at least 7 s: the chest opens, then the title
-// This one's length: longer when the title has to scroll
+const unsigned long NEW_JOB_NOTIFICATION_DURATION = 9000; // "New job!", the chest, then 5 s of the job itself
+// This one's length (fixed now: long titles wrap instead of scrolling)
 unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
 int newJobReward = 0;
@@ -382,17 +382,68 @@ static const unsigned long CELEB_REASON_AT = 2400;   // ms: the reason line star
 static const int CELEB_SCROLL_PX_PER_S = 40;
 static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the text
 
-// "New job!": a treasure chest drops into the middle of the screen and
-// bounces, rattles, and its lid swings open with a burst of light. The job's
-// reward pops up above it, counting up, while ₿ coins spill out over both
-// sides and tumble down the screen. Then the title comes in on the bottom
-// line (scrolling sideways when it's long), like the "sats earned" screen.
+// "New job!" in three parts:
+//  1. "New job!" in big letters with a spinning ₿ coin on each side, so it's
+//     clear straight away what this is (0-1.6 s).
+//  2. A treasure chest drops in, rattles and bursts open; the reward counts
+//     up above it while ₿ coins spill out over both sides (1.6-4 s).
+//  3. The job itself, which matters most: its title in big letters (smaller
+//     when long, on up to four lines), the reward under it (4 s on).
 // The chirp starts in triggerNewJobNotification.
-static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 13;  // chest's resting spot
-static const unsigned long JOB_OPEN_AT = 1500;        // lid starts to lift
-static const unsigned long JOB_OPENED_AT = 1700;      // fully open: reward and coins
-static const unsigned long JOB_TITLE_AT = 3400;       // the title line starts
-static const int JOB_COINS = 18;
+static const unsigned long JOB_CHEST_AT = 1600;       // part 2
+static const unsigned long JOB_OPEN_AT = JOB_CHEST_AT + 800;   // lid starts to lift
+static const unsigned long JOB_OPENED_AT = JOB_OPEN_AT + 200;  // open: reward and coins
+static const unsigned long JOB_INFO_AT = 4000;        // part 3
+static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 13;     // chest's resting spot
+static const int JOB_COINS = 14;
+
+// The 8x8 spinning coin at twice the size
+static void drawCoin2x(SSD1306Wire &display, int x, int y, int frame) {
+  const unsigned char *bits = bitcoin_spin_frames[frame % 4];
+  for (int row = 0; row < 8; row++) {
+    uint8_t b = pgm_read_byte(bits + row);
+    for (int col = 0; col < 8; col++) {
+      if (b & (1 << col)) display.fillRect(x + col * 2, y + row * 2, 2, 2);
+    }
+  }
+}
+
+// Word-wraps `text` to `maxW` px in the current font, at most `maxLines`
+// lines (the last one ends in ".." if the text doesn't fit, and *cut says so).
+// Returns the count.
+static int wrapLines(SSD1306Wire &display, const String &text, int maxW, int maxLines, String *out, bool *cut) {
+  int n = 0;
+  String line;
+  int i = 0, len = text.length();
+  while (i < len && n < maxLines) {
+    int sp = text.indexOf(' ', i);
+    if (sp < 0) sp = len;
+    String word = text.substring(i, sp);
+    String trial = line.length() ? line + " " + word : word;
+    if (display.getStringWidth(trial) <= maxW) {
+      line = trial;
+      i = sp + 1;
+      continue;
+    }
+    if (!line.length()) {  // one word wider than the screen: cut it
+      while (word.length() > 1 && display.getStringWidth(word) > maxW) word.remove(word.length() - 1);
+      out[n++] = word;
+      i += word.length();
+      continue;
+    }
+    out[n++] = line;
+    line = "";
+  }
+  bool more = i < len || (line.length() && n >= maxLines);
+  if (!more && line.length()) out[n++] = line;
+  *cut = more && n > 0;
+  if (*cut) {  // more text than lines: end the last one with ".."
+    String last = out[n - 1];
+    while (last.length() && display.getStringWidth(last + "..") > maxW) last.remove(last.length() - 1);
+    out[n - 1] = last + "..";
+  }
+  return n;
+}
 
 void renderNewJobNotification(SSD1306Wire &display) {
   esp_task_wdt_reset();
@@ -407,90 +458,90 @@ void renderNewJobNotification(SSD1306Wire &display) {
   if (step == lastNewJobStepDrawn) return;
   lastNewJobStepDrawn = step;
 
-  String title = newJobTitle.length() > 0 && newJobTitle != "null" ? newJobTitle : String("Open Ganamos to see it");
-  display.setFont(ArialMT_Plain_10);
-  int titleW = display.getStringWidth(title);
-  bool scrolls = titleW > 124;
-  if (scrolls) {
-    unsigned long travel = (unsigned long)(128 - (124 - titleW)) * 1000UL / CELEB_SCROLL_PX_PER_S;
-    newJobDuration = max(NEW_JOB_NOTIFICATION_DURATION, min(20000UL, JOB_TITLE_AT + travel + CELEB_SCROLL_HOLD));
-  }
-
   display.clear();
-
-  // Top line: "New job!" until the chest opens, then the reward counting up
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.setFont(ArialMT_Plain_10);
-  if (t < JOB_OPENED_AT) {
-    display.drawString(64, 0, "New job!");
-  } else {
-    long shown = newJobReward;
-    if (t < JOB_OPENED_AT + 800) shown = (long)newJobReward * (long)(t - JOB_OPENED_AT) / 800;
+  int spin = (int)(t / 90);
+
+  if (t < JOB_CHEST_AT) {
+    // 1. "New job!" between two spinning coins, popping in a touch big
     display.setFont(ArialMT_Plain_16);
-    // no "+": it's on offer. Pops in a touch high, then settles
-    String amount = celebrationAmountText(display, shown).substring(1) + " sats";
-    display.drawString(64, t < JOB_OPENED_AT + 150 ? -2 : 0, amount);
-  }
-
-  // Chest: drops in (0-0.45 s), one small bounce, rattles twice, then opens
-  int cx = JOB_CX, cy = JOB_CY;
-  if (t < 450) {
-    long left = 450 - (long)t;
-    cy = JOB_CY - (int)(left * left * (JOB_CY + CHEST_H) / (450L * 450L));
-  } else if (t < 650) {
-    long u = (long)t - 450;  // 0..200: up 3 px and back
-    cy = JOB_CY - (int)(3 - (u - 100) * (u - 100) * 3 / 10000);
-  } else if ((t >= 850 && t < 1050) || (t >= 1200 && t < 1400)) {
-    cx += ((t / 50) % 2) ? 1 : -1;
-  }
-  const unsigned char *chest = t < JOB_OPEN_AT ? chest_closed : t < JOB_OPEN_AT + 100 ? chest_ajar1 : t < JOB_OPENED_AT ? chest_ajar2 : chest_open;
-  display.drawXbm(cx, cy, CHEST_W, CHEST_H, chest);
-
-  // Rays of light out of the open chest, to each side of the lid
-  if (t >= JOB_OPENED_AT && t < JOB_TITLE_AT) {
-    int len = 4 + (int)((t - JOB_OPENED_AT) / 80) % 4;
-    int y = JOB_CY + 12;
-    display.drawLine(JOB_CX - 3, y, JOB_CX - 3 - len, y - len / 2);
-    display.drawLine(JOB_CX - 3, y + 5, JOB_CX - 3 - len, y + 5);
-    display.drawLine(JOB_CX + CHEST_W + 2, y, JOB_CX + CHEST_W + 2 + len, y - len / 2);
-    display.drawLine(JOB_CX + CHEST_W + 2, y + 5, JOB_CX + CHEST_W + 2 + len, y + 5);
-  }
-
-  // Coins: one after another they pop out of the chest's mouth, arc out over
-  // the left or right side and tumble down the screen
-  if (t >= JOB_OPENED_AT) {
-    for (int i = 0; i < JOB_COINS; i++) {
-      unsigned long t0 = JOB_OPENED_AT + (unsigned long)i * 85;
-      if (t < t0) break;
-      float dt = (t - t0) / 1000.0f;
-      float side = (i % 2) ? 1.0f : -1.0f;
-      float vx = side * (float)(28 + (i * 29) % 45);
-      float vy = -(float)(55 + (i * 41) % 45);
-      int x = 64 - 4 + (int)(side * (6 + (i % 3) * 4)) + (int)(vx * dt);
-      int y = JOB_CY + 14 + (int)(vy * dt + 0.5f * 300.0f * dt * dt);
-      if (y > 64 || x < -8 || x > 128) continue;
-      display.drawXbm(x, y, 8, 8, bitcoin_spin_frames[((t / 90) + i) % 4]);
+    int y = t < 200 ? 22 - (int)(200 - t) / 40 : 22;
+    display.drawString(64, y, "New job!");
+    drawCoin2x(display, 4, 22, spin);
+    drawCoin2x(display, 108, 22, spin + 2);
+  } else if (t < JOB_INFO_AT) {
+    // 2. The chest: drops in, one small bounce, rattles twice, then opens
+    unsigned long c = t - JOB_CHEST_AT;
+    int cx = JOB_CX, cy = JOB_CY;
+    if (c < 300) {
+      long left = 300 - (long)c;
+      cy = JOB_CY - (int)(left * left * (JOB_CY + CHEST_H) / (300L * 300L));
+    } else if (c < 450) {
+      long u = (long)c - 300;  // 0..150: up 3 px and back
+      cy = JOB_CY - (int)(3 - (u - 75) * (u - 75) * 3 / 5625);
+    } else if ((c >= 480 && c < 620) || (c >= 650 && c < 790)) {
+      cx += ((c / 50) % 2) ? 1 : -1;
     }
-  }
+    const unsigned char *chest = t < JOB_OPEN_AT ? chest_closed : t < JOB_OPEN_AT + 100 ? chest_ajar1 : t < JOB_OPENED_AT ? chest_ajar2 : chest_open;
+    display.drawXbm(cx, cy, CHEST_W, CHEST_H, chest);
 
-  // The title on the bottom line: slides in, or scrolls through when it's long
-  if (t >= JOB_TITLE_AT) {
-    unsigned long rt = t - JOB_TITLE_AT;
-    display.setFont(ArialMT_Plain_10);
-    display.setColor(BLACK);
-    display.fillRect(0, 51, 128, 13);  // over any coin still falling
-    display.setColor(WHITE);
-    if (!scrolls) {
-      int slide = rt < 400 ? (int)(40 * (400 - rt) / 400) : 0;
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64 + slide, 52, title);
+    // Rays of light to each side of the open lid
+    if (t >= JOB_OPENED_AT) {
+      int len = 4 + (int)((t - JOB_OPENED_AT) / 80) % 4;
+      int y = JOB_CY + 12;
+      display.drawLine(JOB_CX - 3, y, JOB_CX - 3 - len, y - len / 2);
+      display.drawLine(JOB_CX - 3, y + 5, JOB_CX - 3 - len, y + 5);
+      display.drawLine(JOB_CX + CHEST_W + 2, y, JOB_CX + CHEST_W + 2 + len, y - len / 2);
+      display.drawLine(JOB_CX + CHEST_W + 2, y + 5, JOB_CX + CHEST_W + 2 + len, y + 5);
+
+      // Coins pop out of the chest's mouth, arc over the sides and tumble down
+      for (int i = 0; i < JOB_COINS; i++) {
+        unsigned long t0 = JOB_OPENED_AT + (unsigned long)i * 80;
+        if (t < t0) break;
+        float dt = (t - t0) / 1000.0f;
+        float side = (i % 2) ? 1.0f : -1.0f;
+        float vx = side * (float)(28 + (i * 29) % 45);
+        float vy = -(float)(55 + (i * 41) % 45);
+        int x = 64 - 4 + (int)(side * (6 + (i % 3) * 4)) + (int)(vx * dt);
+        int y2 = JOB_CY + 14 + (int)(vy * dt + 0.5f * 300.0f * dt * dt);
+        if (y2 > 64 || x < -8 || x > 128) continue;
+        display.drawXbm(x, y2, 8, 8, bitcoin_spin_frames[(spin + i) % 4]);
+      }
+
+      // The reward pops up above the chest, counting up
+      long shown = newJobReward;
+      if (t < JOB_OPENED_AT + 600) shown = (long)newJobReward * (long)(t - JOB_OPENED_AT) / 600;
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, t < JOB_OPENED_AT + 150 ? -2 : 0, celebrationAmountText(display, shown).substring(1) + " sats");
     } else {
-      long x = 128 - (long)(rt * CELEB_SCROLL_PX_PER_S / 1000);
-      long endX = 124 - titleW;
-      if (x < endX) x = endX;
-      display.setTextAlignment(TEXT_ALIGN_LEFT);
-      display.drawString((int)x, 52, title);
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(64, 0, "New job!");
     }
+  } else {
+    // 3. The job: title big (smaller and on more lines if it's long), then
+    // the reward between two small spinning coins
+    String title = newJobTitle.length() > 0 && newJobTitle != "null" ? newJobTitle : String("Open Ganamos to see it");
+    String lines[4];
+    display.setFont(ArialMT_Plain_16);
+    bool cut = false;
+    int n = wrapLines(display, title, 124, 2, lines, &cut);
+    bool big = true;
+    if (cut) {  // doesn't fit in two big lines: go smaller, on up to four
+      display.setFont(ArialMT_Plain_10);
+      n = wrapLines(display, title, 124, 4, lines, &cut);
+      big = false;
+    }
+    int lineH = big ? 18 : 12;
+    int top = max(0, (48 - n * lineH) / 2);  // centred above the reward line
+    int slide = t < JOB_INFO_AT + 300 ? (int)(JOB_INFO_AT + 300 - t) / 15 : 0;  // eases up into place
+    for (int k = 0; k < n; k++) display.drawString(64, top + k * lineH + slide, lines[k]);
+
+    display.setFont(ArialMT_Plain_10);
+    String reward = celebrationAmountText(display, newJobReward).substring(1) + " sats reward";
+    int w = display.getStringWidth(reward);
+    display.drawString(64, 52, reward);
+    display.drawXbm(64 - w / 2 - 12, 54, 8, 8, bitcoin_spin_frames[spin % 4]);
+    display.drawXbm(64 + w / 2 + 4, 54, 8, 8, bitcoin_spin_frames[(spin + 2) % 4]);
   }
 
   display.display();
