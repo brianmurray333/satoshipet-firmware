@@ -1516,8 +1516,44 @@
     invalidateRender();  // Show fresh data on the next render pass
   }
 
+  // Serial monitor commands, for checking a pet on the bench. Type a word and
+  // press Enter (any line ending):
+  //   beep  plays a test tone (ignores quiet hours) and prints the buzzer
+  //         pins, the clock and whether it's quiet hours right now
+  static const ToneNote BUZZER_TEST_TONE[] = {{523, 300}, {659, 300}, {784, 300}, {2000, 600}};
+  void serialCommands() {
+    static char buf[16];
+    static uint8_t len = 0;
+    while (Serial.available()) {
+      int c = Serial.read();
+      if (c == '\r' || c == '\n') {
+        buf[len] = '\0';
+        if (len && strcasecmp(buf, "beep") == 0) {
+          time_t nowEpoch = time(nullptr);
+          char when[24] = "not synced yet";
+          if (nowEpoch >= 1600000000) {
+            struct tm tmNow;
+            localtime_r(&nowEpoch, &tmNow);
+            strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tmNow);
+          }
+          Serial.println(F("BEEP: playing C-E-G then a 2 kHz tone (quiet hours ignored)"));
+          Serial.println(F("BEEP: buzzer on GPIO 48 (other lead to GND), or case v2: GPIO 46 with GPIO 45 held low"));
+          Serial.printf("BEEP: local time %s (TZ %s), quiet hours (8pm-8am) %s\n", when,
+                        getenv("TZ") ? getenv("TZ") : "unset", isQuietHours() ? "ON" : "off");
+          soundPlay(BUZZER_TEST_TONE, NOTE_COUNT(BUZZER_TEST_TONE), false);
+        } else if (len) {
+          Serial.printf("Unknown command '%s' (try: beep)\n", buf);
+        }
+        len = 0;
+      } else if (len < sizeof(buf) - 1) {
+        buf[len++] = (char)c;
+      }
+    }
+  }
+
   void loop() {
     esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
+    serialCommands();
     soundUpdate();
     wifiService();
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
