@@ -15,6 +15,7 @@
 #include "setup_portal.h"
 #include "game_time.h"
 #include "fact_art.h"
+#include "menu_icons.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -892,21 +893,19 @@
   int runListMenu(const char* title, const char* const* options, int count, int initial) {
     int selected = (initial >= 0 && initial < count) ? initial : 0;
     unsigned long lastInput = millis();
+    // One choice at a time on a card, with its own little animation
+    // (menu_icons.cpp); redrawn a few times a second while nothing is pressed
+    unsigned long shownAt = millis(), drawnAt = 0;
     auto render = [&]() {
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_LEFT);
-      display.drawString(0, 0, title);
-      display.drawLine(0, 12, 127, 12);
-      for (int i = 0; i < count; i++) {
-        display.drawString(4, 15 + i * 12, String(i == selected ? "> " : "  ") + options[i]);
-      }
+      drawMenuCard(display, title, options, count, selected, millis() - shownAt);
       display.display();
+      drawnAt = millis();
     };
     render();
     while (millis() - lastInput < 30000) {
       PressEvent ev = holdPressUpdate(anyButtonDown());
       if (holdPressActive()) lastInput = lastButtonPress = millis();
+      else if (millis() - drawnAt >= 120) render();
       if (ev == PRESS_TAP) {
         lastInput = lastButtonPress = millis();
         selected = (selected + 1) % count;
