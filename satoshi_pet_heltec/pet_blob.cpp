@@ -2956,3 +2956,145 @@ void renderOnboardingStep(SSD1306Wire &display, int step, const String &petName)
   }
   display.display();
 }
+
+// ===== Warning screens: hungry, sad, died, low battery =====
+// The title across the top (16 px, 10 px if the name is long), the pet's own
+// sad (or died) animation on the left, and on the right the number big with
+// an icon and a bar showing how full it is.
+
+// The title, big if it fits, else small, else the name cut short
+static void warnTitle(SSD1306Wire &display, const String &petName, const char *tail) {
+  String name = petName.length() ? petName : String("Pet");
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  if (display.getStringWidth(name + tail) > 126) {
+    display.setFont(ArialMT_Plain_10);
+    while (name.length() > 1 && display.getStringWidth(name + ".." + tail) > 126) name.remove(name.length() - 1);
+    if (display.getStringWidth(name + tail) > 126) name += "..";
+  }
+  display.drawString(64, 0, name + tail);
+}
+
+// The pet on the left, under the title; its feet may touch the bottom edge
+static void warnPet(SSD1306Wire &display, PetAnimationState state, unsigned long t, bool hold) {
+  PetKind kind = currentPetKind();
+  const PetSpriteAnim &anim = getPetSpriteAnim(kind, state);
+  int frames = getPetAnimFrameCount(kind, state);
+  int frame = 0;
+  if (frames > 0) {
+    // Sad loops gently; died plays once then sways on its last frames
+    int step = (int)(t / 400);
+    if (!hold) frame = step % frames;
+    else frame = step < frames ? step : frames - 2 + (step % 2);
+    if (frame < 0) frame = 0;
+  }
+  int x = 30 - anim.width / 2;
+  int y = 64 - anim.height + 3;
+  display.drawXbm(x, y, anim.width, anim.height, getPetSprite(kind, state, frame));
+  // Keep the title band clear
+  display.setColor(BLACK);
+  display.fillRect(0, 0, 128, 16);
+  display.setColor(WHITE);
+}
+
+// A food bowl with steam rising (16 x 14)
+static void drawBowlIcon(SSD1306Wire &display, int x, int y, unsigned long t) {
+  display.drawHorizontalLine(x, y + 7, 16);
+  display.drawCircleQuads(x + 8, y + 7, 7, 0x4 | 0x8);  // the bowl's lower half
+  display.drawHorizontalLine(x + 4, y + 14, 8);
+  int s = (t / 250) % 2;
+  for (int k = 0; k < 2; k++) {
+    int sx = x + 5 + k * 6;
+    display.setPixel(sx + s, y + 1);
+    display.setPixel(sx + 1 - s, y + 3);
+    display.setPixel(sx + s, y + 5);
+  }
+}
+
+// An 11 x 10 heart
+static void drawBigHeart(SSD1306Wire &display, int x, int y) {
+  static const uint16_t ROWS[10] = {0x18C, 0x3DE, 0x7FF, 0x7FF, 0x7FF, 0x3FE, 0x1FC, 0x0F8, 0x070, 0x020};
+  for (int r = 0; r < 10; r++)
+    for (int c = 0; c < 11; c++)
+      if (ROWS[r] & (0x400 >> c)) display.setPixel(x + c, y + r);
+}
+
+// The number big, then an icon and a bar (blinking when nearly empty)
+static void warnMeter(SSD1306Wire &display, int value, unsigned long t, bool heart) {
+  value = constrain(value, 0, 100);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_24);
+  display.drawString(95, 16, String(value) + "%");
+  if (heart) {
+    // A heart that beats: a quick double thump
+    unsigned long b = t % 1000;
+    bool small = b < 120 || (b >= 240 && b < 360);
+    if (small) onbHeart(display, 64, 49);
+    else drawBigHeart(display, 62, 47);
+  } else {
+    drawBowlIcon(display, 59, 45, t);
+  }
+  const int bx = 78, by = 49, bw = 46, bh = 8;
+  display.drawRect(bx, by, bw, bh);
+  int fill = (bw - 4) * value / 100;
+  if (value > 0 && fill < 1) fill = 1;
+  if (value > 15 || (t / 400) % 2 == 0) display.fillRect(bx + 2, by + 2, fill, bh - 4);
+}
+
+void renderHungerWarning(SSD1306Wire &display, String petName, int fullness) {
+  unsigned long t = millis();
+  display.clear();
+  warnPet(display, ANIM_SAD, t, false);
+  warnTitle(display, petName, " is hungry!");
+  warnMeter(display, fullness, t, false);
+  display.display();
+}
+
+void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness) {
+  unsigned long t = millis();
+  display.clear();
+  warnPet(display, ANIM_SAD, t, false);
+  warnTitle(display, petName, " is sad!");
+  warnMeter(display, happiness, t, true);
+  display.display();
+}
+
+void renderDeathWarning(SSD1306Wire &display, String petName) {
+  unsigned long t = millis();
+  display.clear();
+  warnPet(display, ANIM_DIE, t, true);
+  warnTitle(display, petName, " died!");
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(95, 16, "Eat &");
+  display.drawString(95, 32, "play to");
+  display.drawString(95, 48, "revive!");
+  display.display();
+}
+
+// Low battery: a battery whose last bar blinks, the percentage big
+void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent) {
+  unsigned long t = millis();
+  int pct = constrain(batteryPercent, 0, 100);
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(64, 0, "Low battery");
+  // The battery: body 44 x 26 with a nub, a fill for the charge left
+  const int x = 6, y = 27, w = 44, h = 26;
+  display.drawRect(x, y, w, h);
+  display.drawRect(x + 1, y + 1, w - 2, h - 2);
+  display.fillRect(x + w, y + 8, 4, h - 16);
+  int fill = (w - 8) * pct / 100;
+  if (fill < 3) fill = 3;
+  if ((t / 500) % 2 == 0) display.fillRect(x + 4, y + 4, fill, h - 8);
+  // A little lightning bolt above it: plug me in
+  display.drawLine(x + 24, 17, x + 20, 21);
+  display.drawLine(x + 20, 21, x + 25, 21);
+  display.drawLine(x + 25, 21, x + 21, 25);
+  display.setFont(ArialMT_Plain_24);
+  display.drawString(94, 18, String(pct) + "%");
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(94, 50, "Please charge");
+  display.display();
+}

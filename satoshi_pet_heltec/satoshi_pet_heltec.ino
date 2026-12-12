@@ -28,10 +28,6 @@
   // Arduino IDE and non-IDE toolchains such as PlatformIO/Wokwi.
   bool isQuietHours();
   void playLowBatterySound();
-  void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent);
-  void renderDeathWarning(SSD1306Wire &display, String petName);
-  void renderHungerWarning(SSD1306Wire &display, String petName, int fullness);
-  void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness);
   void handleFactoryReset();
   void playButtonChirp();
   void playMenuSelectTone();
@@ -1872,12 +1868,12 @@
         if (isDisplayOff) {
           // Display is completely OFF - no rendering needed (maximum power saving)
         } else if (isLowBatteryWarningActive) {
-          if (renderDue(renderKey(SCREEN_LOW_BATTERY, cachedBatteryPct), now, STATIC_SCREEN_REFRESH_MS)) {
+          if (renderDue(renderKey(SCREEN_LOW_BATTERY, cachedBatteryPct), now, 250)) {  // the charge blinks
             renderLowBatteryWarning(display, cachedBatteryPct);
           }
         } else if (petWarning) {
           int value = petWarning == 1 ? petStats.fullness : petStats.happiness;
-          if (renderDue(renderKey(SCREEN_PET_WARNING, ((uint32_t)petWarning << 8) | (value & 0xFF)), now, STATIC_SCREEN_REFRESH_MS)) {
+          if (renderDue(renderKey(SCREEN_PET_WARNING, ((uint32_t)petWarning << 8) | (value & 0xFF)), now, ANIMATED_FRAME_MS)) {
             if (petWarning == 3) renderDeathWarning(display, ganamosConfig.petName);
             else if (petWarning == 1) renderHungerWarning(display, ganamosConfig.petName, petStats.fullness);
             else renderSadnessWarning(display, ganamosConfig.petName, petStats.happiness);
@@ -2428,73 +2424,6 @@
   void playNewJobChirp() {
     // Distinct attention-getting chirp - rising G5, B5, D6
     soundPlay(NEW_JOB_CHIRP, NOTE_COUNT(NEW_JOB_CHIRP));
-  }
-
-  void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    // Battery icon area (simple representation)
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 8, "Low Battery");
-    
-    // Large battery percentage
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 28, String(batteryPercent) + "%");
-    
-    // Instruction
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, "Please charge soon");
-    
-    display.display();
-  }
-
-  void renderDeathWarning(SSD1306Wire &display, String petName) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 4, petName + " died!");
-    
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 26, "Hunger and happiness");
-    display.drawString(64, 38, "reached zero.");
-    
-    display.drawString(64, 54, "Eat & play to revive!");
-    
-    display.display();
-  }
-
-  void renderHungerWarning(SSD1306Wire &display, String petName, int fullness) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 4, petName + " is hungry!");
-    
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 24, String(fullness) + "%");
-    
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, petName + " needs to eat!");
-    
-    display.display();
-  }
-
-  void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 4, petName + " is sad!");
-    
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 24, String(happiness) + "%");
-    
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, "Play with " + petName + "!");
-    
-    display.display();
   }
 
   void renderFactoryResetPrompt(int selectedOption) {
