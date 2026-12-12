@@ -117,6 +117,9 @@
   bool consumeButtonUntilRelease = false;
   bool lastSyncSucceeded = false;
   bool syncAttempted = false;  // a sync has been tried since boot (success or not)
+  // Syncs failed in a row; the warning icon waits for two, so one slow or
+  // dropped request (a server hiccup, a weak signal) doesn't flag a problem
+  int syncFailStreak = 0;
   unsigned long buttonPressTime = 0;
   unsigned long lastButtonPress = 0;
   bool hadSavedConfigOnBoot = false; // Track if we loaded saved config on boot
@@ -1370,6 +1373,7 @@
     if (fetchSuccess) gameTimeFlush();  // a game-time report that couldn't go out earlier
     syncAttempted = true;
     lastSyncSucceeded = fetchSuccess;
+    syncFailStreak = fetchSuccess ? 0 : syncFailStreak + 1;
     esp_task_wdt_reset();
 
     unsigned long fetchTime = millis() - fetchStart;
@@ -1848,6 +1852,7 @@
           syncPending = false;
           syncAttempted = true;
           lastSyncSucceeded = false;
+          syncFailStreak++;
           Serial.println(F("❌ WiFi reconnect failed - sync skipped"));
         }
       }

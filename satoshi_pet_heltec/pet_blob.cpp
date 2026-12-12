@@ -1169,6 +1169,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   extern bool wifiLastConnectFailed;
   extern bool syncPending;
   extern bool syncAttempted;
+  extern int syncFailStreak;
   const uint8_t* statusIcon = nullptr;
   if (syncPending || wifiConnecting) {
     // Syncing (e.g. just woke up): animated ". .. ..." rather than a warning
@@ -1178,8 +1179,8 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
     statusIcon = ICON_WIFI_OFF;                 // the last connect attempt failed
   } else if (getPendingSpendCount() || getPendingGameScoreCount()) {
     statusIcon = ICON_UPLOAD;
-  } else if (syncAttempted && !lastSyncSucceeded) {
-    statusIcon = ICON_WARNING;                  // a sync was tried and failed
+  } else if (syncAttempted && !lastSyncSucceeded && syncFailStreak >= 2) {
+    statusIcon = ICON_WARNING;                  // syncs keep failing, not just one hiccup
   }
   if (statusIcon) display.drawXbm(128 - 18 - 12, 0, 9, 8, statusIcon);
   
