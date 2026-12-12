@@ -267,11 +267,16 @@ static void serviceHttp(WiFiServer &server) {
   }
 }
 
+// The pet's screen animates between status reports (satoshi_pet_heltec.ino);
+// a no-op where nothing provides it. It redraws at most a few times a second.
+__attribute__((weak)) void portalScreenTick() {}
+
 static void serviceFor(DNSServer &dns, WiFiServer &server, unsigned long ms) {
   unsigned long start = millis();
   while (millis() - start < ms) {
     dns.processNextRequest();
     serviceHttp(server);
+    portalScreenTick();
     delay(5);
   }
 }
@@ -325,6 +330,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
         break;
       }
       if (s_staDropped) break;  // this attempt is over; maybe try again
+      portalScreenTick();
       delay(20);
     }
     if (joined) break;
@@ -384,7 +390,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   WiFi.persistent(true);  // a successful join is remembered across reboots
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(false);
-  if (status) status("Looking for Wi-Fi...", nullptr);
+  if (status) status("Finding Wi-Fi...", nullptr);
   int n = WiFi.scanNetworks();
   if (n >= 0) collectScan(n);
 
@@ -445,6 +451,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
       }
     }
     if (timeoutMs && millis() - s_lastActivity > timeoutMs) break;
+    portalScreenTick();
     delay(1);
   }
 

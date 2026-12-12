@@ -927,22 +927,97 @@
     Serial.println("Game bonus: Happiness " + String(oldHappiness) + " → " + String(petStats.happiness));
   }
 
+  // A twinkle: a plus that grows and shrinks; glints on the diagonals at full size
+  static void drawTwinkle(SSD1306Wire &d, int x, int y, int size) {
+    if (size <= 0) return;
+    if (size == 1) { d.setPixel(x, y); return; }
+    d.drawHorizontalLine(x - size + 1, y, 2 * size - 1);
+    d.drawVerticalLine(x, y - size + 1, 2 * size - 1);
+    if (size >= 3) {
+      d.setPixel(x - 1, y - 1); d.setPixel(x + 1, y - 1);
+      d.setPixel(x - 1, y + 1); d.setPixel(x + 1, y + 1);
+    }
+  }
+
+  // Twinkles at the given spots, each on its own beat
+  static void drawBootTwinkles(SSD1306Wire &d, unsigned long t, const int8_t (*pts)[2], int n) {
+    static const uint8_t SIZES[8] = {0, 1, 2, 3, 3, 2, 1, 0};
+    for (int k = 0; k < n; k++) {
+      int s = SIZES[((t / 90) + k * 3) % 8];
+      drawTwinkle(d, pts[k][0], pts[k][1], s);
+    }
+  }
+
+  // ---- Wi-Fi setup screens ----
+  // The setup portal reports each step once (drawPortalStatus); the pet's
+  // screen then animates between reports (portalScreenTick, called from the
+  // portal's loops): a Wi-Fi sign filling up, twinkles, and bouncing coins
+  // while it's busy. Text is 16 px where it fits, else 10 px.
+  static String portalLine1, portalLine2;
+  static bool portalHasLine2 = false;
+  static unsigned long portalShownAt = 0, portalDrawnAt = 0;
+
+  static void drawFitted(SSD1306Wire &d, int y, const String &text) {
+    String s = text;
+    d.setFont(ArialMT_Plain_16);
+    if (d.getStringWidth(s) > 126) {
+      d.setFont(ArialMT_Plain_10);
+      y += 3;
+    }
+    while (s.length() && d.getStringWidth(s) > 128) s.remove(s.length() - 1);
+    d.drawString(64, y, s);
+  }
+
+  static void drawPortalFrame() {
+    SSD1306Wire &d = display;
+    unsigned long t = millis() - portalShownAt;
+    d.clear();
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+
+    // The Wi-Fi sign: a dot and three arcs that light up one by one
+    const int wx = 64, wy = 13;
+    d.fillCircle(wx, wy, 1);
+    int lit = (int)((t / 300) % 4);
+    for (int a = 1; a <= 3; a++) {
+      if (a > lit) continue;
+      d.drawCircleQuads(wx, wy, a * 4, 0x1 | 0x2);
+    }
+    static const int8_t SPARKS[][2] = {{10, 6}, {30, 11}, {98, 11}, {118, 6}, {6, 56}, {122, 56}};
+    drawBootTwinkles(d, t, SPARKS, 6);
+
+    bool busy = portalLine1.endsWith("...") || portalLine1.startsWith("Connecting");
+    if (portalHasLine2) {
+      drawFitted(d, 17, portalLine1);
+      drawFitted(d, 36, portalLine2);
+    } else {
+      drawFitted(d, 24, portalLine1);
+    }
+    if (busy && !portalHasLine2) {
+      // Three little coins hopping in turn
+      for (int k = 0; k < 3; k++) {
+        unsigned long u = (t + 1000 - k * 150) % 600;
+        int hop = u < 300 ? (int)(u * (300 - u) / 7500) : 0;  // up to 3 px
+        int cx = 52 + k * 12, cy = 52 - hop;
+        d.drawCircle(cx, cy, 3);
+        d.drawVerticalLine(cx, cy - 1, 3);
+      }
+    }
+    d.display();
+    portalDrawnAt = millis();
+  }
+
   // The setup portal's progress on the pet's own screen.
   void drawPortalStatus(const char* line1, const char* line2) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 12, "WiFi setup");
-    display.drawString(64, line2 ? 26 : 34, line1);
-    if (line2) {
-      String l2(line2);
-      // Big if it fits at the big size (measured in that font), else small
-      display.setFont(ArialMT_Plain_16);
-      if (display.getStringWidth(l2) > 128) display.setFont(ArialMT_Plain_10);
-      while (l2.length() && display.getStringWidth(l2) > 128) l2.remove(l2.length() - 1);
-      display.drawString(64, 40, l2);
-    }
-    display.display();
+    portalLine1 = line1 ? line1 : "";
+    portalHasLine2 = line2 != nullptr;
+    portalLine2 = line2 ? line2 : "";
+    portalShownAt = millis();
+    drawPortalFrame();
+  }
+
+  // Called from the portal's loops; redraws a few times a second
+  void portalScreenTick() {
+    if (portalShownAt && millis() - portalDrawnAt >= 150) drawPortalFrame();
   }
 
   // Enter WiFi config portal to connect to a new network
@@ -992,27 +1067,6 @@
     // Re-enable watchdog
     esp_task_wdt_add(NULL);
     Serial.println(F("🐕 Watchdog re-enabled"));
-  }
-
-  // A twinkle: a plus that grows and shrinks; glints on the diagonals at full size
-  static void drawTwinkle(SSD1306Wire &d, int x, int y, int size) {
-    if (size <= 0) return;
-    if (size == 1) { d.setPixel(x, y); return; }
-    d.drawHorizontalLine(x - size + 1, y, 2 * size - 1);
-    d.drawVerticalLine(x, y - size + 1, 2 * size - 1);
-    if (size >= 3) {
-      d.setPixel(x - 1, y - 1); d.setPixel(x + 1, y - 1);
-      d.setPixel(x - 1, y + 1); d.setPixel(x + 1, y + 1);
-    }
-  }
-
-  // Twinkles around the logo and the words, each on its own beat
-  static void drawBootTwinkles(SSD1306Wire &d, unsigned long t, const int8_t (*pts)[2], int n) {
-    static const uint8_t SIZES[8] = {0, 1, 2, 3, 3, 2, 1, 0};
-    for (int k = 0; k < n; k++) {
-      int s = SIZES[((t / 90) + k * 3) % 8];
-      drawTwinkle(d, pts[k][0], pts[k][1], s);
-    }
   }
 
   // Boot: the Ganamos logo with twinkles, then "Fix your community", then a
@@ -1126,10 +1180,11 @@
       // otherwise, or if it fails, the setup portal waits for one.
       bool wifiConfigured = false;
       if (hasSavedWifi()) {
-        drawPortalStatus("Joining saved Wi-Fi...", nullptr);
+        drawPortalStatus("Joining Wi-Fi...", nullptr);
         wifiStartConnect();
         while (wifiConnecting) {
           wifiService();
+          portalScreenTick();
           delay(50);
         }
         wifiConfigured = wifiReady();
@@ -2184,11 +2239,7 @@
             // still (re)connecting after wake, wait for it here (user-initiated)
             // instead of failing the fetch.
             if (!wifiReady()) {
-              display.clear();
-              display.setFont(ArialMT_Plain_10);
-              display.setTextAlignment(TEXT_ALIGN_CENTER);
-              display.drawString(64, 25, "Connecting WiFi...");
-              display.display();
+              drawPortalStatus("Joining Wi-Fi...", nullptr);
               wifiEnsureConnected(WIFI_CONNECT_TIMEOUT_MS + WIFI_FAST_CONNECT_TIMEOUT_MS);
             }
             handleJobsMenu(display);
