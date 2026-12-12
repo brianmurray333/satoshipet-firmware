@@ -19,6 +19,7 @@ extern bool lastSyncSucceeded;
 #include "food_bitmaps.h"
 #include "celebration_coin.h"
 #include "treasure_chest.h"
+#include "celebration_icons.h"
 #include "sound.h"
 #include "hold_press.h"
 #include "button_handler.h"
@@ -1801,35 +1802,20 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood) {
   display.display();
 }
 
-static void flashRgbLed(int times, int onMs, int offMs) {
-  for (int i = 0; i < times; i++) {
-    digitalWrite(RGB_LED, HIGH);
-    delay(onMs);
-    digitalWrite(RGB_LED, LOW);
-    delay(offMs);
-  }
-  digitalWrite(RGB_LED, LOW);
-}
 
 // Same notes and gaps as the old tone()+delay() loops (freq 0 = rest).
 static const ToneNote HIGH_SCORE_MELODY[] = {
-  {988, 120}, {0, 40}, {1175, 120}, {0, 40}, {1319, 150}, {0, 40}, {1568, 220}, {0, 40}
+  {988, 120}, {0, 40}, {1175, 120}, {0, 40}, {1319, 150}, {0, 40}, {1568, 220}, {0, 60},
+  {1319, 110}, {0, 30}, {1568, 110}, {0, 30}, {2093, 360}
 };
 static const ToneNote GAME_OVER_WOMP[] = {
   {392, 200}, {0, 60}, {330, 220}, {0, 60}, {262, 300}, {0, 60}
 };
 
-// The game-over sequence is a blocking UI flow (delay()-based LED flashes and
-// result screens), so the loop-driven sequencer would not advance during it;
-// play these to completion like before. Game sounds play during quiet hours:
-// someone is playing, so they aren't an unprompted alert.
-static void playHighScoreCelebrationTone() {
-  soundPlayBlocking(HIGH_SCORE_MELODY, (uint8_t)(sizeof(HIGH_SCORE_MELODY) / sizeof(HIGH_SCORE_MELODY[0])), false);
-}
+// Played by the game-over screens, which service the sequencer themselves.
+// Game sounds play during quiet hours: someone is playing, so they aren't an
+// unprompted alert.
 
-static void playGameOverWomp() {
-  soundPlayBlocking(GAME_OVER_WOMP, (uint8_t)(sizeof(GAME_OVER_WOMP) / sizeof(GAME_OVER_WOMP[0])), false);
-}
 
 static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &response) {
   display.clear();
@@ -1975,138 +1961,258 @@ struct FlapDebouncedButton {
 };
 
 void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available) {
+  // Everything inside the 64 px: two big lines, then need / have on one line
   display.clear();
-  display.setFont(ArialMT_Plain_16);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  display.drawString(64, 8, "Not Enough");
-  display.drawString(64, 26, "Coins!");
-  
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(64, 2, "Not enough");
+  display.drawString(64, 20, "coins!");
   display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 46, "Need: " + String(required) + " coins");
-  display.drawString(64, 56, "Have: " + String(available) + " coins");
-  
+  display.drawString(64, 44, "Need " + String(required) + ", have " + String(available));
   display.display();
 }
 
+// ---- Game over and celebrations ----
+// Every wait here ends early on a button press, so nobody feels stuck. The
+// only part that can't be cut short is sending the score (one web request);
+// the screen says so meanwhile.
+extern bool anyButtonDown();
+
+// Waits up to `ms` (sound and watchdog serviced), returning true if the button
+// was pressed after `minMs`. A press already held when it starts must be let go
+// first, so a press from the game doesn't skip the screen.
+static bool waitOrPress(unsigned long ms, unsigned long minMs = 400) {
+  unsigned long start = millis();
+  bool armed = !anyButtonDown();
+  while (millis() - start < ms) {
+    bool down = anyButtonDown();
+    if (!down) armed = true;
+    else if (armed && millis() - start >= minMs) {
+      while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+      return true;
+    }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(10);
+  }
+  return false;
+}
+
+// Draws `text` centred at y with each letter dropping in from above, one after
+// another (letter i starts at i*gapMs, falls in fallMs with a small bounce).
+static void drawDroppingText(SSD1306Wire &display, const String &text, int y, unsigned long t,
+                             unsigned long gapMs, unsigned long fallMs) {
+  int w = display.getStringWidth(text);
+  int x = 64 - w / 2;
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  for (unsigned int i = 0; i < text.length(); i++) {
+    String ch = text.substring(i, i + 1);
+    int cw = display.getStringWidth(ch);
+    long lt = (long)t - (long)(i * gapMs);
+    if (lt > 0) {
+      int dy;
+      if (lt >= (long)fallMs) dy = 0;
+      else {
+        float u = lt / (float)fallMs;                    // 0..1
+        float fall = 1.0f - u;                           // from above
+        dy = (int)(-(y + 16) * fall * fall);             // ease in
+        if (u > 0.75f) dy = (int)(-3.0f * sinf((u - 0.75f) / 0.25f * 3.14159f));  // little bounce
+      }
+      display.drawString(x, y + dy, ch);
+    }
+    x += cw;
+  }
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+}
+
+// "GAME OVER" drops in letter by letter, the score counts up big in the
+// middle, then the happiness line. statusLine replaces the bottom line
+// (e.g. "Saving score...").
+static void drawGameOverFrame(SSD1306Wire &display, unsigned long t, int score, const String &bottom) {
+  display.clear();
+  display.setFont(ArialMT_Plain_16);
+  drawDroppingText(display, "GAME OVER", 2, t, 60, 280);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (t >= 650) {
+    long shown = t >= 1150 ? score : (long)score * (long)(t - 650) / 500;
+    display.setFont(ArialMT_Plain_24);
+    display.drawString(64, 19, String(shown));
+  }
+  if (t >= 1250) {
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 51, bottom);
+  }
+  display.display();
+}
+
+static void playGameOverIntro(SSD1306Wire &display, int score, const String &bottom) {
+  soundPlay(GAME_OVER_WOMP, (uint8_t)(sizeof(GAME_OVER_WOMP) / sizeof(GAME_OVER_WOMP[0])), false);
+  unsigned long start = millis();
+  long lastStep = -1;
+  while (true) {
+    unsigned long t = millis() - start;
+    if (t > 1500) break;
+    digitalWrite(RGB_LED, (t / 150) % 2 ? HIGH : LOW);
+    long step = (long)(t / 40);
+    if (step != lastStep) { lastStep = step; drawGameOverFrame(display, t, score, bottom); }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  digitalWrite(RGB_LED, LOW);
+  drawGameOverFrame(display, 99999, score, bottom);
+}
+
+// Confetti for the celebrations: bits of paper falling and swaying
+static void drawConfetti(SSD1306Wire &display, unsigned long t) {
+  for (int i = 0; i < 26; i++) {
+    unsigned long period = 1400 + (i * 137) % 900;
+    unsigned long lt = (t + (unsigned long)i * 211) % period;
+    int x = (i * 53 + 7) % 128 + (int)(4 * sinf((lt / 180.0f) + i));
+    int y = -4 + (int)(68L * (long)lt / (long)period);
+    if ((i % 3) == 0) display.fillRect(x, y, 2, 2);
+    else if ((i % 3) == 1) display.drawHorizontalLine(x, y, 3);
+    else display.drawVerticalLine(x, y, 3);
+  }
+}
+
+static void twinkle(SSD1306Wire &display, int x, int y, bool big) {
+  display.drawHorizontalLine(x - (big ? 3 : 1), y, big ? 7 : 3);
+  display.drawVerticalLine(x, y - (big ? 3 : 1), big ? 7 : 3);
+}
+
+// kind: 0 = new high score (#1, a trophy), 1 = top 5 (a medal with the rank),
+// 2 = personal best (a star). The icon bounces up on the left with twinkles
+// round it, confetti falls, the words sit on the right. Ends early on a press.
+static void playCelebration(SSD1306Wire &display, int kind, int score, int rank) {
+  soundPlay(HIGH_SCORE_MELODY, (uint8_t)(sizeof(HIGH_SCORE_MELODY) / sizeof(HIGH_SCORE_MELODY[0])), false);
+  // Big words that fit beside the icon (about 80 px), the score under them
+  const char *l1 = kind == 0 ? "HIGH" : kind == 1 ? "TOP 5!" : "NEW";
+  const char *l2 = kind == 0 ? "SCORE!" : kind == 1 ? "" : "BEST!";
+  String l3 = kind == 1 ? ("Rank #" + String(rank) + " (" + String(score) + ")") : String(score);
+  unsigned long start = millis();
+  bool armed = !anyButtonDown();
+  long lastStep = -1;
+  while (true) {
+    unsigned long t = millis() - start;
+    if (t > 4200) break;
+    bool down = anyButtonDown();
+    if (!down) armed = true;
+    else if (armed && t > 700) { while (anyButtonDown()) { esp_task_wdt_reset(); delay(10); } break; }
+    digitalWrite(RGB_LED, (t / 120) % 2 ? HIGH : LOW);
+    long step = (long)(t / 40);
+    if (step != lastStep) {
+      lastStep = step;
+      display.clear();
+      drawConfetti(display, t);
+      // The icon rises from below with a bounce, then bobs
+      int iw = kind == 0 ? TROPHY_W : kind == 1 ? MEDAL_W : STAR_W;
+      int ih = kind == 0 ? TROPHY_H : kind == 1 ? MEDAL_H : STAR_H;
+      int restY = (64 - ih) / 2;
+      int y;
+      if (t < 420) {
+        float u = t / 420.0f;
+        y = restY + (int)((64 - restY) * (1 - u) * (1 - u)) - (int)(8 * sinf(u * 3.14159f));
+      } else {
+        y = restY + (int)(2 * sinf((t - 420) / 260.0f));
+      }
+      int ix = 24 - iw / 2;
+      display.setColor(BLACK);
+      display.fillRect(ix - 2, y - 2, iw + 4, ih + 4);
+      display.setColor(WHITE);
+      const unsigned char *bmp = kind == 0 ? trophy_xbm : kind == 1 ? medal_xbm : star_xbm;
+      display.drawXbm(ix, y, iw, ih, bmp);
+      if (kind == 1) {  // the rank on the medal
+        display.setColor(BLACK);
+        display.setFont(ArialMT_Plain_10);
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.drawString(ix + iw / 2, y + 17, String(rank));
+        display.setColor(WHITE);
+      }
+      if (t > 300) {
+        twinkle(display, ix - 2, y + 4, (t / 200) % 2);
+        twinkle(display, ix + iw + 2, y + 2, (t / 200 + 1) % 2);
+        twinkle(display, ix + iw, y + ih - 2, (t / 260) % 2);
+      }
+      // Words on the right, each popping in
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      int cx = 88;
+      int wordsW = 76;
+      display.setColor(BLACK);
+      display.fillRect(cx - wordsW / 2, 0, wordsW, 64);
+      display.setColor(WHITE);
+      display.setFont(ArialMT_Plain_16);
+      if (t > 250) display.drawString(cx, l2[0] ? 4 : 10, l1);
+      if (t > 450 && l2[0]) display.drawString(cx, 22, l2);
+      if (t > 700) {
+        display.setFont(l3.length() > 8 ? ArialMT_Plain_10 : ArialMT_Plain_16);
+        display.drawString(cx, l3.length() > 8 ? 36 : 42, l3);
+      }
+      display.display();
+    }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  digitalWrite(RGB_LED, LOW);
+}
+
 // Shared end of every scored game (Flappy, Pickleball solo, Sat Catcher):
-// +10 happiness for playing, "Game Over" with the score, then the score goes
-// to that game's leaderboard (queued if offline). A top-5 or personal-best
-// score earns +20 more (a top-5 one also shows the board); a score of 0 never
-// does. Saves the pet stats; returns the
-// base happiness added.
+// +10 happiness for playing, an animated "GAME OVER" with the score, then the
+// score goes to that game's leaderboard (queued if offline). A top-5 or
+// personal-best score earns +20 more and a celebration (a top-5 one also shows
+// the board); a score of 0 never does. Every screen after the score is sent
+// can be left with a press. Saves the pet stats; returns the base happiness.
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
-  // Base happiness reward for playing the game (always get +10 for playing)
   int happinessIncrease = 10;
   Serial.printf("Game %s played! Score: %d Base happiness: +10\n", petGameApiName(game), score);
-  
-  // Apply base happiness increase
   int oldHappiness = petStats.happiness;
   petStats.happiness = min(100, petStats.happiness + happinessIncrease);
   Serial.println("Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness));
-  // Stats are saved once below, after any leaderboard bonus is applied.
-  
-  display.clear();
-  display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 15, "Game Over!");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 35, "Score: " + String(score));
-  if (happinessIncrease > 0) {
-    display.drawString(64, 48, "Happiness +" + String(happinessIncrease));
-  } else {
-    display.drawString(64, 48, "Try again!");
-  }
-  display.display();
 
-  playGameOverWomp();
-  flashRgbLed(4, 90, 55);
+  String happyLine = "Happiness +" + String(happinessIncrease);
+  bool canSend = false;
+  #ifndef WOKWI_SIMULATOR
+  canSend = ganamosConfig.deviceId.length() > 0;
+  #endif
+  // While the score is sent the bottom line says so (the request blocks)
+  playGameOverIntro(display, score, canSend ? String("Saving score...") : happyLine);
 
   GameScoreResponse leaderboardResponse;
   bool leaderboardSuccess = false;
-
-  #ifdef WOKWI_SIMULATOR
-  // Simulator runs must be deterministic and never write test scores to the
-  // production service.
-  leaderboardSuccess = false;
-  #else
-  if (ganamosConfig.deviceId.length() > 0) {
+  if (canSend) {
     leaderboardSuccess = submitGameScore(score, leaderboardResponse, game);
+    drawGameOverFrame(display, 99999, score, happyLine);
   } else {
-    Serial.println("Skipping leaderboard submission - missing deviceId");
+    Serial.println("Skipping leaderboard submission - missing deviceId (or simulator)");
   }
-  #endif
 
   // What the server's flags mean: isNewHighScore = this score entered the
   // game's top 5 (not necessarily #1); isPersonalBest = beat this pet's best.
-  // A score of 0 is never celebrated, whatever the server says.
   bool scored = score > 0;
   bool topFive = scored && leaderboardSuccess && leaderboardResponse.isNewHighScore;
   bool personalBest = scored && leaderboardSuccess && !topFive && leaderboardResponse.isPersonalBest;
 
-  if (topFive) {
+  if (topFive || personalBest) {
+    oldHappiness = petStats.happiness;
+    petStats.happiness = min(100, petStats.happiness + 20);
+    Serial.println("🎉 Bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20)");
+    // A short look at the score first, then the party
+    waitOrPress(900, 200);
     int rank = leaderboardResponse.currentScoreRank;
-    Serial.println("🎯 Made it into top 5! Rank #" + String(rank));
-    
-    // Bonus happiness for making top 5 (+20, total +30 with base)
-    oldHappiness = petStats.happiness;
-    petStats.happiness = min(100, petStats.happiness + 20);
-    Serial.println("🎉 Top 5 bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20 bonus)");
-    
-    playHighScoreCelebrationTone();
-    flashRgbLed(6, 120, 60);
-
-    display.clear();
-    display.setFont(ArialMT_Plain_16);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    // Only #1 is a high score; the rest of the top 5 says where it landed
-    display.drawString(64, 10, rank == 1 ? "New High Score!" : "Top 5!");
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 32, "Score: " + String(score));
-    if (rank > 1) {
-      display.drawString(64, 46, "Rank #" + String(rank));
+    playCelebration(display, topFive ? (rank == 1 ? 0 : 1) : 2, score, rank);
+    if (topFive) {
+      renderLeaderboard(display, leaderboardResponse);
+      waitOrPress(5000);
     }
-    display.display();
-    delay(2000);
-
-    renderLeaderboard(display, leaderboardResponse);
-    delay(4000);
-  } 
-  // A new personal best (but not in top 5)
-  else if (personalBest) {
-    Serial.println("🎯 New personal best!");
-    
-    // Bonus happiness for personal best (+20, total +30 with base)
-    oldHappiness = petStats.happiness;
-    petStats.happiness = min(100, petStats.happiness + 20);
-    Serial.println("🎉 Personal best bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20 bonus)");
-    
-    playHighScoreCelebrationTone();
-    flashRgbLed(3, 120, 60);
-
-    display.clear();
-    display.setFont(ArialMT_Plain_16);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 10, "Personal Best!");
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 32, "Score: " + String(score));
-    display.display();
-    delay(2000);
-  } 
-  else if (!leaderboardSuccess) {
-    Serial.println("Leaderboard submission failed after game over.");
-    delay(1200);
   } else {
-    delay(1500);
+    waitOrPress(leaderboardSuccess ? 2500 : 2000);
   }
 
-  // Single NVS write for the base reward plus any leaderboard bonus.
   savePetStats();
-
   int batteryPct = getBatteryPercentage();
   renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
   digitalWrite(RGB_LED, LOW);
-
   return happinessIncrease;
 }
 

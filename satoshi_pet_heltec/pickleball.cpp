@@ -118,6 +118,7 @@ static void renderBallLanded(SSD1306Wire &display);
 static void renderPointResult(SSD1306Wire &display);
 static void pbPlayerLabel(int i, char out[4]);
 static void pbNoteLanding();
+static void drawPaddle(SSD1306Wire &display, int px, int py, float deg);
 static void pbForgetLanding();
 static void renderGameOver(SSD1306Wire &display);
 static void renderScore(SSD1306Wire &display);
@@ -478,6 +479,107 @@ static bool pbWaitWatch(PbInput &input, unsigned long ms) {
 static const int PB_SOLO_REACTION_MIN = 320;
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);  // pet_blob.cpp  // solo keeps speeding up past the multiplayer floor
 
+// The how-to before a solo rally, about 8 s (a press after the first second
+// skips it). It acts each rule out on the court: the CPU hits the ball high
+// and "you" press once and swing it back; then low, press twice; then a
+// reminder not to press early, and GO!
+static void pbPracticeTutorial(SSD1306Wire &display) {
+  const unsigned long PAGE_A = 0, PAGE_B = 2800, PAGE_C = 5600, END = 7800;
+  auto court = [&]() {
+    display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
+    display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
+    display.drawLine(PB_COURT_X, PB_COURT_MID_Y, PB_COURT_X + PB_COURT_W, PB_COURT_MID_Y);
+  };
+  // One acted-out rule: the ball comes in to zone y, the presses show, the
+  // paddle swings it back. Times are within the page.
+  auto act = [&](unsigned long t, int zoneY, int presses, const char *title) {
+    display.clear();
+    display.setFont(ArialMT_Plain_10);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(64, 0, title);
+    court();
+    const unsigned long IN_END = 800, PRESS1 = 1050, PRESS2 = 1350;
+    unsigned long swingAt = presses == 1 ? PRESS1 + 150 : PRESS2 + 150;
+    int bx, by;
+    if (t < IN_END) {  // CPU's ball flies in, with an arc
+      float u = t / (float)IN_END;
+      bx = 99 + (int)((29 - 99) * u);
+      by = PB_COURT_MID_Y + (int)((zoneY - PB_COURT_MID_Y) * u) - (int)(10 * u * (1 - u));
+      if (t < 160) drawPaddle(display, 99 + 11, PB_COURT_MID_Y + 9, 60.0f - t * 0.4f);
+    } else if (t < swingAt) {  // waiting for the presses
+      bx = 29; by = zoneY;
+      int shown = t >= PRESS2 && presses == 2 ? 2 : t >= PRESS1 ? 1 : 0;
+      if (shown) {
+        // the press count pops up big beside the ball, the zone flashes
+        display.setFont(ArialMT_Plain_16);
+        display.drawString(46, zoneY - 9, String(shown));
+        display.setFont(ArialMT_Plain_10);
+        unsigned long since = t - (shown == 2 ? PRESS2 : PRESS1);
+        if (since < 90) {
+          int zy = zoneY < PB_COURT_MID_Y ? PB_COURT_Y : PB_COURT_MID_Y;
+          display.drawRect(PB_COURT_X + 2, zy + 2, PB_NET_X - PB_COURT_X - 4, PB_COURT_MID_Y - PB_COURT_Y - 4);
+        }
+      }
+    } else {  // swing and send it back
+      unsigned long st = t - swingAt;
+      float ang = st < 90 ? -60.0f + st * 0.66f : st < 300 ? min(45.0f, (st - 90) * 0.4f) : 999;
+      if (ang < 900) drawPaddle(display, 29 - 11, zoneY + 9, ang);
+      float u = min(1.0f, st / 700.0f);
+      bx = 29 + (int)((99 - 29) * u);
+      by = zoneY + (int)((PB_COURT_MID_Y - zoneY) * u) - (int)(10 * u * (1 - u));
+      if (st > 80 && st < 600) {
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(80, PB_COURT_MID_Y - 6, "Nice!");
+      }
+    }
+    display.fillCircle(bx, by, 2);
+    display.display();
+  };
+
+  unsigned long start = millis();
+  bool armed = !pbRawButtonDown();
+  long lastStep = -1;
+  int lastPressSound = -1;
+  while (true) {
+    unsigned long t = millis() - start;
+    if (t >= END) break;
+    bool down = pbRawButtonDown();
+    if (!down) armed = true;
+    else if (armed && t > 1000) break;  // skip
+    long step = (long)(t / 40);
+    if (step != lastStep) {
+      lastStep = step;
+      if (t < PAGE_B) {
+        act(t - PAGE_A, 23, 1, "High ball? Press once");
+        int snd = (t - PAGE_A) >= 1050 ? 1 : 0;
+        if (snd != lastPressSound && snd) playPickleballHit();
+        lastPressSound = snd;
+      } else if (t < PAGE_C) {
+        unsigned long pt = t - PAGE_B;
+        act(pt, 48, 2, "Low ball? Press twice");
+        int snd = pt >= 1350 ? 12 : pt >= 1050 ? 11 : 10;
+        if (snd != lastPressSound && snd > 10) playPickleballHit();
+        lastPressSound = snd;
+      } else {
+        unsigned long pt = t - PAGE_C;
+        display.clear();
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 2, "Wait for the ball");
+        display.drawString(64, 14, "to reach your side.");
+        display.setFont(pt > 1300 ? ArialMT_Plain_24 : ArialMT_Plain_16);
+        if (pt > 1300) display.drawString(64, 34, "GO!");
+        else if (pt > 500) display.drawString(64, 38, "Ready?");
+        display.display();
+        if (pt > 1300 && lastPressSound != 99) { playCountdownGo(); lastPressSound = 99; }
+      }
+    }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+}
+
 // One rally, through the shared game-over/leaderboard screens. Returns the
 // happiness added; the streak goes to streakOut.
 static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
@@ -489,18 +591,23 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
   int streak = 0;           // returns in a row: the score
   bool ballAtPlayer = true;
 
+  // swingSide: 0 = your paddle (left), 1 = the CPU's (right), -1 = none;
+  // swingDeg is its angle this frame, at the zone it hits from (swingY)
   auto drawPracticeCourt = [&](bool ballVisible, uint8_t requiredPresses,
-                               const char *status, int ballX, int ballY) {
+                               const char *status, int ballX, int ballY,
+                               int swingSide = -1, float swingDeg = 0, int swingY = 0) {
     char buf[20];
     display.clear();
     display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
     snprintf(buf, sizeof(buf), "Rally %d", streak);
-    display.drawString(2, 0, buf);
+    display.drawString(64, 0, buf);
     display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
     display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
     display.drawLine(PB_COURT_X, PB_COURT_MID_Y,
                      PB_COURT_X + PB_COURT_W, PB_COURT_MID_Y);
+    if (swingSide == 0) drawPaddle(display, 29 - 11, swingY + 9, swingDeg);
+    if (swingSide == 1) drawPaddle(display, 99 + 11, swingY + 9, swingDeg);
     if (ballVisible) {
       display.fillCircle(ballX, ballY, 2);
       if (ballAtPlayer && ballX == 29) {
@@ -515,16 +622,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
     display.display();
   };
 
-  display.clear();
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.setFont(ArialMT_Plain_16);
-  display.drawString(64, 8, "Rally!");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 31, "Top zone: press once");
-  display.drawString(64, 44, "Bottom: press twice");
-  display.drawString(64, 56, "Don't miss!");
-  display.display();
-  pbWait(1800);
+  pbPracticeTutorial(display);
 
   while (pbRawButtonDown()) {
     esp_task_wdt_reset();
@@ -534,6 +632,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
 
   bool missed = false;
   const char *missLabel = "MISSED";
+  int lastHitY = PB_COURT_MID_Y;  // where the ball was last struck from (the serve: mid court)
   while (!missed) {
     uint8_t zone = random(0, 2);
     uint8_t requiredPresses = zone == 0 ? 1 : 2;
@@ -543,7 +642,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
     // transfers per volley.
     const int startX = ballAtPlayer ? 99 : 29;
     const int endX = ballAtPlayer ? 29 : 99;
-    const int startY = PB_COURT_MID_Y;
+    const int startY = lastHitY;  // leaves from where it was hit
     const int endY = zone == 0 ? 23 : 48;
     // While our return flies to the CPU and until it hits back, a press is
     // an extra press and ends the rally. While the CPU's ball flies at us,
@@ -554,10 +653,16 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
       int ballY = startY + ((endY - startY) * frame) / 8;
       int arc = (8 * frame * (8 - frame)) / 16;
       ballY -= arc;
-      drawPracticeCourt(true, requiredPresses, "", ballX, ballY);
+      // The hitter's paddle swings through the ball over the first frames
+      float swing = frame <= 1 ? -60.0f : frame == 2 ? 0.0f : frame == 3 ? 45.0f : 999.0f;
+      int side = swing > 900 ? -1 : (ballAtPlayer ? 1 : 0);
+      if (side == 1) swing = -swing;
+      drawPracticeCourt(true, requiredPresses, "", ballX, ballY, side, swing, startY);
       bool pressed = pbWaitWatch(input, PB_BALL_TRAVEL_MS / 8);
       if (pressed && !ballAtPlayer) extraPress = true;
     }
+
+    lastHitY = endY;
 
     if (!ballAtPlayer) {
       // The CPU always returns, a little sooner as the rally grows.
