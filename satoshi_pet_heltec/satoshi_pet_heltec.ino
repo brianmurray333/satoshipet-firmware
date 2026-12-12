@@ -994,6 +994,74 @@
     Serial.println(F("🐕 Watchdog re-enabled"));
   }
 
+  // A twinkle: a plus that grows and shrinks; glints on the diagonals at full size
+  static void drawTwinkle(SSD1306Wire &d, int x, int y, int size) {
+    if (size <= 0) return;
+    if (size == 1) { d.setPixel(x, y); return; }
+    d.drawHorizontalLine(x - size + 1, y, 2 * size - 1);
+    d.drawVerticalLine(x, y - size + 1, 2 * size - 1);
+    if (size >= 3) {
+      d.setPixel(x - 1, y - 1); d.setPixel(x + 1, y - 1);
+      d.setPixel(x - 1, y + 1); d.setPixel(x + 1, y + 1);
+    }
+  }
+
+  // Twinkles around the logo and the words, each on its own beat
+  static void drawBootTwinkles(SSD1306Wire &d, unsigned long t, const int8_t (*pts)[2], int n) {
+    static const uint8_t SIZES[8] = {0, 1, 2, 3, 3, 2, 1, 0};
+    for (int k = 0; k < n; k++) {
+      int s = SIZES[((t / 90) + k * 3) % 8];
+      drawTwinkle(d, pts[k][0], pts[k][1], s);
+    }
+  }
+
+  // Boot: the Ganamos logo with twinkles, then "Fix your community", then a
+  // spinning coin with "Earn bitcoin". About 6 s, the same as before.
+  void playBootSplash(SSD1306Wire &d) {
+    static const int8_t LOGO_SPARKS[][2] = {
+      {6, 8}, {28, 4}, {50, 12}, {74, 5}, {98, 11}, {121, 6},
+      {44, 52}, {70, 58}, {96, 51}, {121, 58}, {4, 36}, {126, 32}};
+    static const int8_t WORD_SPARKS[][2] = {{8, 10}, {120, 8}, {14, 54}, {116, 52}, {64, 60}};
+    const unsigned long LOGO_MS = 2300, FIX_MS = 1700, EARN_MS = 2200;
+    unsigned long start = millis();
+    for (;;) {
+      unsigned long t = millis() - start;
+      if (t >= LOGO_MS + FIX_MS + EARN_MS) break;
+      d.clear();
+      if (t < LOGO_MS) {
+        d.drawXbm(0, 0, 128, 64, epd_bitmap_g_logo);
+        drawBootTwinkles(d, t, LOGO_SPARKS, sizeof(LOGO_SPARKS) / sizeof(LOGO_SPARKS[0]));
+      } else if (t < LOGO_MS + FIX_MS) {
+        // "Fix your" drops in, then "community"
+        unsigned long u = t - LOGO_MS;
+        d.setFont(ArialMT_Plain_16);
+        d.setTextAlignment(TEXT_ALIGN_CENTER);
+        int y1 = u < 250 ? 13 - (int)(250 - u) / 12 : 13;
+        d.drawString(64, y1, "Fix your");
+        if (u >= 250) {
+          int y2 = u < 500 ? 31 + (int)(500 - u) / 12 : 31;
+          d.drawString(64, y2, "community");
+        }
+        drawBootTwinkles(d, t, WORD_SPARKS, sizeof(WORD_SPARKS) / sizeof(WORD_SPARKS[0]));
+      } else {
+        // The spinning coin, then "Earn" / "bitcoin" beside it
+        unsigned long u = t - LOGO_MS - FIX_MS;
+        drawFactArt(d, ART_COIN, 4, 12, u);
+        d.setTextAlignment(TEXT_ALIGN_CENTER);
+        d.setFont(ArialMT_Plain_24);
+        d.drawString(87, 6, "Earn");
+        if (u >= 300) {
+          d.setFont(ArialMT_Plain_16);
+          d.drawString(87, 36, "bitcoin");
+        }
+        static const int8_t COIN_SPARKS[][2] = {{50, 6}, {124, 4}, {52, 56}, {124, 58}};
+        drawBootTwinkles(d, t, COIN_SPARKS, 4);
+      }
+      d.display();
+      delay(40);
+    }
+  }
+
   void setup() {
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
@@ -1016,25 +1084,8 @@
     Serial.println(F("Display initialized"));
   #endif
     
-    // Show splash screen logo (128x64 full screen)
-    display.clear();
-    display.drawXbm(0, 0, 128, 64, epd_bitmap_g_logo);
-    display.display();
-    delay(2500); // Show splash for 2.5 seconds
-    
-    // Show tagline screen: "Fix your community / Earn [Bitcoin]"
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    // Line 1: "Fix your community" - centered horizontally (x=64), moved down (y=16)
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 16, "Fix your community");
-    // Line 2: "Earn" + Bitcoin logo (72x15px) - centered horizontally
-    // "Earn" ~24px + logo 72px = ~96px total, centered: (128-96)/2 = 16px left margin
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.drawString(16, 38, "Earn");
-    display.drawXbm(42, 36, 72, 17, epd_bitmap_bitcoin_72);
-    display.display();
-    delay(2500); // Show tagline for 2.5 seconds
+    // Splash: the logo with twinkles, "Fix your community", a spinning coin
+    playBootSplash(display);
     
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
