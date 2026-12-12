@@ -90,6 +90,9 @@ void releaseHeldNewJob();
 // happily in the middle with sparkles on both sides, the light blinking and a
 // happy tune. Blocks for about 4.5 s.
 void showPetConnected(SSD1306Wire &display, const String &petName);
+// Onboarding after pairing: Earn, Eat, Play (animated; call every frame)
+#define ONBOARDING_STEP_COUNT 3
+void renderOnboardingStep(SSD1306Wire &display, int step, const String &petName);
 void triggerRejection(String message);
 void renderRejection(SSD1306Wire &display);
 

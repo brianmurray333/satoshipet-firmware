@@ -29,7 +29,6 @@
   bool isQuietHours();
   void playLowBatterySound();
   void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent);
-  void renderOnboardingStep(SSD1306Wire &display, int step, String petName);
   void renderDeathWarning(SSD1306Wire &display, String petName);
   void renderHungerWarning(SSD1306Wire &display, String petName, int fullness);
   void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness);
@@ -1753,7 +1752,7 @@
           }
         } else if (onboardingStep > 0) {
           // Onboarding active - button handler advances it; just keep it on screen
-          if (renderDue(renderKey(SCREEN_ONBOARDING, onboardingStep), now, STATIC_SCREEN_REFRESH_MS)) {
+          if (renderDue(renderKey(SCREEN_ONBOARDING, onboardingStep), now, ANIMATED_FRAME_MS)) {
             renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
           }
         } else {
@@ -1970,7 +1969,7 @@
 // Handle onboarding navigation
       if (onboardingStep > 0) {
         if (isShortPress) {
-          if (onboardingStep < 4) {
+          if (onboardingStep < ONBOARDING_STEP_COUNT) {
             // Advance to next step
             onboardingStep++;
             playButtonChirp();
@@ -2344,67 +2343,6 @@
     
     display.display();
   }
-
-    void renderOnboardingStep(SSD1306Wire &display, int step, String petName) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.setFont(ArialMT_Plain_10);
-    
-    int textY = 4;
-    int lineHeight = 10;
-    
-    switch(step) {
-      case 1:
-        display.drawString(0, textY, petName + " is your");
-        textY += lineHeight;
-        display.drawString(0, textY, "new pet. It likes");
-        textY += lineHeight;
-        display.drawString(0, textY, "to play and eat.");
-        break;
-        
-      case 2:
-        display.drawString(0, textY, "Earn bitcoin by");
-        textY += lineHeight;
-        display.drawString(0, textY, "doing jobs. The sats");
-        textY += lineHeight;
-        display.drawString(0, textY, "you earn give coins");
-        textY += lineHeight;
-        display.drawString(0, textY, "to keep " + petName + " fed");
-        textY += lineHeight;
-        display.drawString(0, textY, "and happy.");
-        break;
-        
-      case 3:
-        display.drawString(0, textY, "Play games to keep");
-        textY += lineHeight;
-        display.drawString(0, textY, petName + " happy. If you");
-        textY += lineHeight;
-        display.drawString(0, textY, "don't play, happiness");
-        textY += lineHeight;
-        display.drawString(0, textY, "goes to zero after");
-        textY += lineHeight;
-        display.drawString(0, textY, "4 days.");
-        break;
-        
-      case 4:
-        display.drawString(0, textY, "Let " + petName + " eat treats.");
-        textY += lineHeight;
-        display.drawString(0, textY, "If " + petName + " doesn't eat,");
-        textY += lineHeight;
-        display.drawString(0, textY, "fullness goes");
-        textY += lineHeight;
-        display.drawString(0, textY, "to zero after");
-        textY += lineHeight;
-        display.drawString(0, textY, "3 days.");
-        break;
-    }
-    
-    // Draw step indicator at bottom right
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(128, 54, String(step) + "/4");
-    
-    display.display();
-}
 
   void renderFactoryResetPrompt(int selectedOption) {
     display.clear();

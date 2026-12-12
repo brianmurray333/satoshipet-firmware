@@ -2783,3 +2783,176 @@ void savePetStats() {
 void applyTimeBasedDecay() {
   updatePetStats(0, 0);
 }
+
+static const unsigned char *onbFoodBitmap() { return getFoodOption(0).bitmap; }
+
+// ===== Onboarding: three animated "how it works" screens =====
+// Left: a looping picture (~60 px). Right: three short lines in the 16 px
+// font, centred in the text column. Three dots under the text show the step.
+// Drawn every frame (ANIMATED_FRAME_MS) from the loop; never blocks.
+static const int ONB_TEXT_CX = 95;  // centre of the text column (x 62..128)
+
+// A small coin: ring with a "B" stroke, or squashed edge-on as it flips
+static void onbCoin(SSD1306Wire &display, int cx, int cy, int phase) {
+  static const int8_t HALF_W[4] = {4, 3, 1, 3};
+  int hw = HALF_W[phase & 3];
+  if (hw <= 1) {
+    display.drawVerticalLine(cx, cy - 4, 9);
+    return;
+  }
+  for (int dy = -4; dy <= 4; dy++) {
+    int w = (hw * (int)(sqrtf(16.0f - dy * dy) + 0.5f)) / 4;
+    display.setPixel(cx - w, cy + dy);
+    display.setPixel(cx + w, cy + dy);
+  }
+  display.drawHorizontalLine(cx - hw / 2, cy - 4, hw + 1);
+  display.drawHorizontalLine(cx - hw / 2, cy + 4, hw + 1);
+  if (hw >= 3) display.drawVerticalLine(cx, cy - 2, 5);
+}
+
+static void onbHeart(SSD1306Wire &display, int x, int y) {
+  // 7x6 heart
+  static const uint8_t ROWS[6] = {0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0x08};
+  for (int r = 0; r < 6; r++)
+    for (int c = 0; c < 7; c++)
+      if (ROWS[r] & (0x40 >> c)) display.setPixel(x + c, y + r);
+}
+
+// 1. Earn: the job chest rattles, bursts open and coins fly out
+static void onbDrawEarn(SSD1306Wire &display, unsigned long t) {
+  const unsigned long LOOP = 2600;
+  unsigned long u = t % LOOP;
+  int cx = 8, cy = 26;
+  const unsigned char *chest = chest_closed;
+  if (u < 700) {
+    if ((u / 90) % 2 && u > 250) cx += ((u / 180) % 2) ? 1 : -1;  // rattle
+  } else if (u < 780) chest = chest_ajar1;
+  else if (u < 860) chest = chest_ajar2;
+  else chest = chest_open;
+  display.drawXbm(cx, cy, CHEST_W, CHEST_H, chest);
+
+  if (u >= 820) {
+    // Three coins arc out of the chest, then hang spinning above it
+    static const int8_t TX[3] = {-14, 0, 14}, TY[3] = {10, 4, 10};
+    for (int k = 0; k < 3; k++) {
+      long s = (long)u - 820 - k * 90;
+      if (s < 0) continue;
+      float p = s > 420 ? 1.0f : s / 420.0f;
+      int x = 30 + (int)(TX[k] * p);
+      int y = 36 - (int)((36 - TY[k]) * (1.0f - (1.0f - p) * (1.0f - p)));
+      if (s > 420) y += ((s / 200) + k) % 2;  // bob
+      onbCoin(display, x, y, (int)((s / 110) + k));
+    }
+    // Sparkles at the lid
+    if (u < 1400) {
+      int r = 2 + (int)((u - 820) / 150);
+      display.setPixel(30 - r - 6, 22 - r);
+      display.setPixel(30 + r + 6, 22 - r);
+    }
+  }
+}
+
+// 2. Eat: a treat drops in and gets eaten, chomp by chomp
+static void onbDrawEat(SSD1306Wire &display, unsigned long t) {
+  const unsigned long LOOP = 3200;
+  unsigned long u = t % LOOP;
+  const int fx = 6, fy = 10;
+  // Drop in with one small bounce
+  int y = fy;
+  if (u < 300) y = fy - 40 + (int)(u * 40 / 300);
+  else if (u < 450) y = fy - (int)(4.0f * sinf((u - 300) / 150.0f * 3.14159f));
+  display.drawXbm(fx, y, 48, 48, onbFoodBitmap());
+  // Three bites out of the right side, then crumbs, then gone
+  static const unsigned long BITE_AT[3] = {1000, 1450, 1900};
+  static const int8_t BX[3] = {50, 38, 26}, BY[3] = {18, 30, 22};
+  display.setColor(BLACK);
+  for (int k = 0; k < 3; k++)
+    if (u >= BITE_AT[k]) display.fillCircle(fx + BX[k], fy + BY[k], 12);
+  if (u >= 2350) display.fillRect(fx, fy - 2, 50, 52);  // last bite: all gone
+  display.setColor(WHITE);
+  for (int k = 0; k < 3; k++) {
+    if (u < BITE_AT[k] || u >= BITE_AT[k] + 400) continue;
+    unsigned long c = u - BITE_AT[k];
+    int cx = fx + BX[k] - 12, cy = fy + BY[k] + 6 + (int)(c / 25);
+    display.setPixel(cx, cy);
+    display.setPixel(cx + 4, cy + 3);
+    display.setPixel(cx - 3, cy + 5);
+    if (c < 200) {  // "chomp" lines
+      display.drawLine(cx + 6, cy - 10, cx + 9, cy - 13);
+      display.drawLine(cx + 8, cy - 6, cx + 12, cy - 7);
+    }
+  }
+  if (u >= 2350 && u < 3100) {  // all gone: "Yum!" with a twinkle
+    display.setFont(ArialMT_Plain_16);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(29, 22 - (u < 2500 ? (int)(2500 - u) / 50 : 0), "Yum!");
+    int r = 1 + (int)((u / 120) % 3);
+    display.drawHorizontalLine(8 - r, 18, 2 * r + 1);
+    display.drawVerticalLine(8, 18 - r, 2 * r + 1);
+    display.drawHorizontalLine(50 - r, 44, 2 * r + 1);
+    display.drawVerticalLine(50, 44 - r, 2 * r + 1);
+  }
+}
+
+// 3. Play: the pet bounces a ball on its head; hearts float up
+static void onbDrawPlay(SSD1306Wire &display, unsigned long t) {
+  PetKind kind = currentPetKind();
+  const PetSpriteAnim &anim = getPetSpriteAnim(kind, ANIM_DEFAULT);
+  int frames = getPetAnimFrameCount(kind, ANIM_DEFAULT);
+  const unsigned long HOP = 700;
+  unsigned long h = t % HOP;
+  float p = h / (float)HOP;
+  int lift = (int)(16.0f * p * (1.0f - p) + 0.5f);  // 4 px hop
+  int frame = frames > 1 ? 1 + (int)((t / 350) % (unsigned long)(frames - 1)) : 0;
+  int cx = 30;
+  int top = 64 - anim.height + 4 - lift;
+  display.drawXbm(cx - anim.width / 2, top, anim.width, anim.height,
+                  getPetSprite(kind, ANIM_DEFAULT, frame));
+  // The ball: bounces off its head, landing as it lands
+  float q = 1.0f - fabsf(2.0f * p - 1.0f);         // 0 at contact, 1 at peak
+  int by = 9 - (int)(6.0f * (1.0f - (1.0f - q) * (1.0f - q)));
+  display.setColor(BLACK);
+  display.fillCircle(cx, by, 5);
+  display.setColor(WHITE);
+  display.fillCircle(cx, by, 3);
+  // Hearts pop in the top corners, one after the other
+  for (int k = 0; k < 2; k++) {
+    unsigned long s = (t + k * 600) % 1200;
+    if (s > 800) continue;
+    onbHeart(display, k ? 50 : 3, 6 - (int)(s / 200));
+  }
+}
+
+void renderOnboardingStep(SSD1306Wire &display, int step, const String &petName) {
+  (void)petName;
+  unsigned long t = millis();
+  display.clear();
+  switch (step) {
+    case 1: onbDrawEarn(display, t); break;
+    case 2: onbDrawEat(display, t); break;
+    default: onbDrawPlay(display, t); break;
+  }
+
+  // Clear the text column so the picture never runs under the words
+  display.setColor(BLACK);
+  display.fillRect(61, 0, 67, 64);
+  display.setColor(WHITE);
+
+  static const char *const LINES[3][3] = {
+    {"Do jobs", "to earn", "bitcoin"},
+    {"Spend", "coins on", "food"},
+    {"Play", "games to", "be happy"},
+  };
+  int s = constrain(step, 1, ONBOARDING_STEP_COUNT) - 1;
+  display.setFont(ArialMT_Plain_16);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  for (int i = 0; i < 3; i++) display.drawString(ONB_TEXT_CX, 1 + i * 17, LINES[s][i]);
+
+  // Step dots: filled for this step
+  for (int i = 0; i < ONBOARDING_STEP_COUNT; i++) {
+    int x = ONB_TEXT_CX - 8 + i * 8;
+    if (i == s) display.fillCircle(x, 59, 2);
+    else display.drawCircle(x, 59, 2);
+  }
+  display.display();
+}
