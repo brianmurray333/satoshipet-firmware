@@ -1762,6 +1762,7 @@
           Serial.println("Successfully paired and saved to flash memory!");
           resetBalanceBaseline();  // this account's balance isn't "earned" sats
           consecutiveConfig404s = 0;
+          lastUpdate = millis();  // that was a full config fetch: no second one straight away
           
           // "<name> Connected!", the pet hopping for joy, lights and a tune
           showPetConnected(display, ganamosConfig.petName);
@@ -1848,7 +1849,9 @@
         // The sync blocks the buttons for a moment, so hold it while someone
         // is using the pet (a few seconds after the last press) - but never
         // for more than a minute.
-        bool userActive = buttonPressed || consumeButtonUntilRelease ||
+        // Onboarding counts as in use too: a sync blocks for a second or
+        // more, which froze its animation (it's over in about 20 s)
+        bool userActive = buttonPressed || consumeButtonUntilRelease || onboardingStep > 0 ||
                           now - lastButtonPress < SYNC_QUIET_AFTER_PRESS_MS;
         bool heldTooLong = now - lastUpdate >= SYNC_MAX_DEFER_MS;
         if (wifiReady() && (!userActive || heldTooLong)) {
