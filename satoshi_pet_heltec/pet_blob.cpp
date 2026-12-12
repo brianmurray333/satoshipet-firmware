@@ -1047,12 +1047,22 @@ static void persistLastKnownBalances(int sats, int coins) {
   persistedLastCoins = coins;
 }
 
+// Set when the pet is paired to an account (or unpaired): the next balance
+// it sees is that account's, not money earned, so it's taken in silently
+static bool balanceBaselineReset = false;
+void resetBalanceBaseline() { balanceBaselineReset = true; }
+
 // Balance bookkeeping driven by renderPet(): detects earned sats (celebration),
 // persists the last known balance, and advances pet decay.
 static void trackBalanceChange(int satoshis) {
   static int oldBalance = -1; // Initialize to -1 to detect first balance
   static bool firstRun = true;
   static bool firstSyncAfterBoot = true; // Skip celebration on first sync after boot
+  if (balanceBaselineReset) {
+    // A new account's balance: no "sats earned" for what was already there
+    balanceBaselineReset = false;
+    firstSyncAfterBoot = true;
+  }
 
   // On first run, load the last known balance from flash to prevent false celebrations
   if (firstRun) {

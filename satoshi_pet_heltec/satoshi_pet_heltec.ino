@@ -1398,6 +1398,7 @@
         if (consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
           Serial.println("⚠️ Device not found after repeated attempts - clearing saved config");
           clearDeviceConfig();
+          resetBalanceBaseline();
           isPaired = false;
           hadSavedConfigOnBoot = false;
           ganamosConfig.deviceId = "";  // Pair with the new code only
@@ -1759,6 +1760,7 @@
           isScreensaverActive = isBitcoinFactsActive = false;
           setOLEDContrast(NORMAL_BRIGHTNESS);
           Serial.println("Successfully paired and saved to flash memory!");
+          resetBalanceBaseline();  // this account's balance isn't "earned" sats
           consecutiveConfig404s = 0;
           
           // "<name> Connected!", the pet hopping for joy, lights and a tune
