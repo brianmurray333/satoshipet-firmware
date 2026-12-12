@@ -29,7 +29,7 @@ h2{margin:0;font-size:16px;line-height:1.4;font-weight:700}
 .bars i:nth-child(1){height:5px}.bars i:nth-child(2){height:9px}.bars i:nth-child(3){height:14px}
 .s1 i:nth-child(1),.s2 i:nth-child(-n+2),.s3 i{background:var(--mu)}
 .muted{color:var(--mu);font-size:14px}
-.note{margin:13px 0 0;text-align:center}
+.again{display:flex;align-items:center;justify-content:center;gap:8px;height:44px;margin:13px 0 0;border:1px solid var(--bd);border-radius:999px;color:var(--fg);font-size:15px;font-weight:600;text-decoration:none}.again:active{background:var(--soft)}.again svg{width:16px;height:16px}.note{margin:13px 0 0;text-align:center}
 .err{margin:0 0 13px;padding:13px 16px;border:1px solid var(--bd);border-left:4px solid var(--red);border-radius:13px;background:var(--soft);font-size:14px}
 details{margin:13px 0 0;border-top:1px solid var(--bd);padding-top:13px}
 summary{cursor:pointer;color:var(--mu);font-weight:600;list-style:none}

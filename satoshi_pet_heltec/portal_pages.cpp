@@ -84,15 +84,13 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
   p += PET_ICON_SVG;
   p += "<h1>Set up your pet</h1>"
        "<p class='muted'>Connect your pet to your home Wi&#8209;Fi.</p></div>";
-  p += "<div class='head'><h2>Choose your Wi&#8209;Fi</h2>";
-  if (!scanning) p += std::string("<a class='icon' href='/scan' aria-label='Refresh'>") + REFRESH_SVG + "</a>";
-  p += "</div>";
+  p += "<div class='head'><h2>Choose your Wi&#8209;Fi</h2></div>";
   if (!error.empty()) p += "<div class='err' role='alert'>" + portalHtmlEscape(error) + "</div>";
 
   if (scanning) {
     p += "<div class='spin'></div><p class='muted center'>Looking for networks...</p>";
   } else if (nets.empty()) {
-    p += "<p class='muted center'>No networks found. Tap refresh to look again.</p>";
+    p += "<p class='muted center'>No networks found yet.</p>";
   } else {
     for (const PortalNet &n : nets) {
       p += "<a class='net' href='/join?s=" + portalUrlEncode(n.ssid) + (n.secure ? "" : "&amp;open=1") + "'>";
@@ -102,11 +100,14 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
     }
   }
 
-  // Escape hatch for a network that isn't listed (hidden, out of range, or
-  // 5 GHz only). The pet's radio only hears 2.4 GHz, so everything listed
-  // above already works; the band only needs explaining here.
-  p += "<details><summary>Don't see your network?</summary>"
-       "<p class='muted'>Your pet can only join 2.4&nbsp;GHz Wi&#8209;Fi, so 5&nbsp;GHz&#8209;only networks won't show up. "
+  // Escape hatch for a network that isn't listed (just switched on, hidden,
+  // out of range, or 5 GHz only): look again first, then type it in. The
+  // pet's radio only hears 2.4 GHz, so everything listed above already
+  // works; the band only needs explaining here. Open when nothing was found.
+  p += nets.empty() && !scanning ? "<details open>" : "<details>";
+  p += "<summary>Don't see your network?</summary>";
+  if (!scanning) p += std::string("<a class='again' href='/scan'>") + REFRESH_SVG + "Search again</a>";
+  p += "<p class='muted'>Your pet can only join 2.4&nbsp;GHz Wi&#8209;Fi, so 5&nbsp;GHz&#8209;only networks won't show up. "
        "Many routers have a 2.4&nbsp;GHz network too, sometimes with its own name. You can also type the name here.</p>"
        "<form method='POST' action='/connect' autocomplete='off'>"
        "<label for='os'>Network name</label>"

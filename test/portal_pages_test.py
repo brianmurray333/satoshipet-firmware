@@ -22,6 +22,10 @@ int main() {
   assert(has(p, "/join?s=Cafe&amp;open=1"));
   assert(has(p, "class='bars s3'") && has(p, "class='bars s2'") && has(p, "class='bars s1'"));
   assert(has(p, "Don't see your network?") && has(p, "href='/scan'"));
+  // "Search again" lives under "Don't see your network?", no refresh icon up top
+  assert(!has(p, "aria-label='Refresh'") && has(p, "class='again'") && has(p, "<details>"));
+  // Nothing found: that section starts open, with the search again link
+  assert(has(portalPageNetworks({}, false, ""), "<details open>"));
   assert(!has(p, "No AP set"));
   assert(has(p, "Set up your pet") && has(p, "class='pet'") && has(p, "2.4&nbsp;GHz"));
   // Error text is escaped too (it can contain the SSID)
