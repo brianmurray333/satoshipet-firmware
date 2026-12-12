@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Retouched food art: the original milk bottle, celery and snail with their
-missing pixels filled in (and a cow on the milk), plus two mice. Drawn with
+missing pixels filled in (and a cow on the milk), plus a new side-view mouse. Drawn with
 1-pixel lines at 48x48 and printed as XBM arrays (1 bit, LSB first,
 6 bytes a row) for satoshi_pet_heltec/food_bitmaps.h.
 
@@ -130,57 +130,50 @@ def snail():
     return im
 
 
-def mouse_original():
-    """The original mouse, redrawn whole: lying facing right, with a round ear,
-    pointy nose and a curly tail."""
-    from PIL import ImageChops, ImageFilter
-    def outline(m):
-        return ImageChops.subtract(m, m.filter(ImageFilter.MinFilter(3)))
-    body = Image.new('L', (W, H), 0)
-    b = ImageDraw.Draw(body)
-    b.ellipse([7, 20, 37, 39], fill=255)                  # body
-    b.ellipse([24, 19, 40, 35], fill=255)                 # head
-    b.polygon([(36, 23), (45, 32), (36, 35)], fill=255)   # snout
-    ear = Image.new('L', (W, H), 0)
-    e = ImageDraw.Draw(ear)
-    e.ellipse([21, 11, 33, 23], fill=255)
-    out = ImageChops.add(ImageChops.subtract(outline(body), ear), outline(ear))
-    im = out.point(lambda v: 1 if v > 127 else 0, mode='1')
-    d = ImageDraw.Draw(im)
-    d.ellipse([24, 14, 30, 20], outline=1)                # inner ear
-    d.rectangle([35, 25, 36, 26], fill=1)                 # eye
-    d.rectangle([44, 31, 45, 32], fill=1)                 # nose
-    d.line([(39, 29), (46, 26)], fill=1)                  # whiskers
-    d.line([(40, 31), (47, 30)], fill=1)
-    d.line([(16, 38), (15, 41)], fill=1)                  # feet
-    d.line([(29, 37), (30, 41)], fill=1)
-    # tail: out from the rump and curling up
-    d.line([(8, 33), (4, 37)], fill=1)
-    d.arc([0, 32, 10, 44], 90, 300, fill=1)
-    d.arc([3, 36, 9, 42], 300, 450, fill=1)
-    return im
+# ---- the mouse: side view, walking right ----
+from PIL import ImageChops, ImageFilter
 
+def mask():
+    m = Image.new('L', (W, H), 0); return m, ImageDraw.Draw(m)
+def outline(m):
+    return ImageChops.subtract(m, m.filter(ImageFilter.MinFilter(3)))
+def stack(masks):
+    out = Image.new('L', (W, H), 0)
+    for m in masks:
+        out = ImageChops.subtract(out, m)
+        out = ImageChops.add(out, outline(m))
+    return out
+def to1(out):
+    im = out.point(lambda v: 255 if v > 127 else 0).convert('1')
+    return im, ImageDraw.Draw(im)
+def curve(d, pts, steps=60):
+    # quadratic/cubic bezier through control points
+    n = len(pts) - 1
+    line = []
+    for i in range(steps + 1):
+        t = i / steps
+        x = y = 0
+        for k, (px, py) in enumerate(pts):
+            c = math.comb(n, k) * (1 - t) ** (n - k) * t ** k
+            x += c * px; y += c * py
+        line.append((round(x), round(y)))
+    d.line(line, fill=1)
 
-def mouse_face():
-    """A new mouse: a round face from the front with big round ears."""
-    im, d = canvas()
-    for (x0, x1) in ((3, 21), (27, 45)):
-        d.ellipse([x0, 5, x1, 23], outline=1)                     # ears
-        d.ellipse([x0 + 5, 10, x1 - 5, 18], outline=1)            # inner ears
-    d.ellipse([10, 13, 38, 41], fill=0)
-    d.ellipse([10, 13, 38, 41], outline=1)                        # head
-    d.ellipse([17, 23, 20, 27], fill=1)                           # eyes
-    d.ellipse([28, 23, 31, 27], fill=1)
-    pts(d, [(18, 24), (29, 24)])
-    d.point([(18, 24)], fill=0)                                   # eye shine
-    d.point([(29, 24)], fill=0)
-    d.ellipse([22, 29, 26, 32], fill=1)                           # nose
-    d.arc([19, 30, 24, 36], 20, 160, fill=1)                      # mouth
-    d.arc([24, 30, 29, 36], 20, 160, fill=1)
-    for y, dy in ((30, -2), (32, 0), (34, 2)):                    # whiskers
-        d.line([(17, y), (5, y + dy)], fill=1)
-        d.line([(31, y), (43, y + dy)], fill=1)
-    pts(d, [(14, 33), (34, 33)])                                  # cheeks
+def mouse():
+    """1. Walking right: round body, round head with a pointy nose, big ear, long tail."""
+    b, d = mask()
+    d.ellipse([6, 21, 34, 39], fill=255)                    # body
+    d.ellipse([24, 18, 40, 34], fill=255)                   # head
+    d.polygon([(34, 20), (46, 30), (46, 31), (36, 34)], fill=255)   # snout
+    e, de = mask()
+    de.ellipse([21, 9, 33, 21], fill=255)                   # ear
+    im, o = to1(stack([b, e]))
+    o.arc([24, 12, 30, 18], 120, 300, fill=1)               # inner ear
+    o.rectangle([34, 24, 35, 25], fill=1)                   # eye
+    o.line([(46, 27), (48, 25)], fill=1); o.line([(46, 33), (48, 35)], fill=1)  # whiskers
+    o.line([(16, 38), (15, 41)], fill=1); o.line([(15, 41), (17, 41)], fill=1)  # feet
+    o.line([(29, 36), (30, 41)], fill=1); o.line([(30, 41), (32, 41)], fill=1)
+    curve(o, [(7, 30), (-3, 30), (1, 46), (12, 43)])        # tail
     return im
 
 
@@ -193,8 +186,7 @@ def from_rows(text, top):
     return im
 
 
-ART = [('milk', milk), ('celery', celery), ('snail', snail),
-       ('mouse', mouse_original), ('mouse_face', mouse_face)]
+ART = [('milk', milk), ('celery', celery), ('snail', snail), ('mouse', mouse)]
 
 
 def xbm(name, im):

@@ -1,6 +1,7 @@
 // Little animated pictures for the menu cards (runListMenu): one per kind of
 // choice, drawn in a 28 x 28 box from the time alone.
 #include "menu_icons.h"
+#include "flappy_icon.h"
 #include <string.h>
 #include <math.h>
 
@@ -36,23 +37,10 @@ static void face(SSD1306Wire &d, int cx, int cy, int r, bool blink) {
 void drawMenuIcon(SSD1306Wire &d, uint8_t icon, int x, int y, unsigned long t) {
   const int cx = x + 14, cy = y + 14;
   switch (icon) {
-    case MICON_FLAPPY: {
-      // A round bird bobbing and flapping
-      int bob = (t / 250) % 2;
-      int by = cy + bob;
-      d.drawCircle(cx, by, 8);
-      d.fillCircle(cx + 3, by - 3, 1);
-      d.drawLine(cx + 8, by, cx + 12, by + 1);
-      d.drawLine(cx + 8, by + 2, cx + 12, by + 1);
-      if ((t / 150) % 2) {
-        d.drawLine(cx - 9, by, cx - 3, by - 6);
-        d.drawLine(cx - 3, by - 6, cx, by);
-      } else {
-        d.drawLine(cx - 9, by + 1, cx - 3, by + 7);
-        d.drawLine(cx - 3, by + 7, cx, by + 1);
-      }
+    case MICON_FLAPPY:
+      // The round bird flapping: wing up, level, down, level (flappy_icon.h)
+      d.drawXbm(x, y + 2, FLAPPY_ICON_W, FLAPPY_ICON_H, FLAPPY_ICON[(t / 110) % 4]);
       break;
-    }
     case MICON_PICKLEBALL: {
       // A paddle and a ball bouncing off it
       d.fillCircle(cx - 3, cy + 1, 8);
