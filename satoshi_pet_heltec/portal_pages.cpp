@@ -83,7 +83,7 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
   p += "<div class='intro'>";
   p += PET_ICON_SVG;
   p += "<h1>Set up your pet</h1>"
-       "<p class='muted'>Connect your pet to your home Wi&#8209;Fi so it can earn sats.</p></div>";
+       "<p class='muted'>Connect your pet to your home Wi&#8209;Fi.</p></div>";
   p += "<div class='head'><h2>Choose your Wi&#8209;Fi</h2>";
   if (!scanning) p += std::string("<a class='icon' href='/scan' aria-label='Refresh'>") + REFRESH_SVG + "</a>";
   p += "</div>";
