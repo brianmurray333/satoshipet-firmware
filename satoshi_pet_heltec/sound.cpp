@@ -1,5 +1,8 @@
 #include "sound.h"
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 #ifndef BUZZER_PIN
 #define BUZZER_PIN 48  // Piezo buzzer pin (matches satoshi_pet_heltec.ino / pet_blob.h)
@@ -22,6 +25,17 @@
 
 static bool s_init = false;
 
+// The sequencer runs on its own esp_timer (every 5 ms while a sequence plays),
+// so a note never hangs on when the code that started it goes on to block (a
+// game loop, an HTTP request, a long screen). soundUpdate() is still safe to
+// call and does the same step. A mutex guards the state and the buzzer, as the
+// timer runs in its own task.
+static SemaphoreHandle_t s_lock = nullptr;
+static esp_timer_handle_t s_timer = nullptr;
+static const uint64_t TICK_US = 5000;
+
+static void tickCallback(void *);
+
 void soundInit() {
   if (s_init) return;
   pinMode(BUZZER_LOW_PIN, OUTPUT);
@@ -29,16 +43,19 @@ void soundInit() {
   ledcAttachChannel(BUZZER_PIN, 2000, BUZZER_LEDC_BITS, BUZZER_LEDC_CHANNEL);
   ledcAttachChannel(BUZZER_PIN_ALT, 2000, BUZZER_LEDC_BITS, BUZZER_LEDC_CHANNEL);
   ledcWrite(BUZZER_PIN, 0);  // silent: both outputs low
+  s_lock = xSemaphoreCreateMutex();
+  esp_timer_create_args_t args = {};
+  args.callback = &tickCallback;
+  args.name = "sound";
+  esp_timer_create(&args, &s_timer);
   s_init = true;
 }
 
 static void buzzerTone(uint16_t freq) {
-  if (!s_init) soundInit();
   ledcWriteTone(BUZZER_PIN, freq);  // the channel drives both outputs
 }
 
 static void buzzerOff() {
-  if (!s_init) return;
   ledcWrite(BUZZER_PIN, 0);
 }
 
@@ -48,8 +65,9 @@ static const ToneNote* s_notes = nullptr;
 static uint8_t s_count = 0;
 static uint8_t s_index = 0;
 static unsigned long s_noteStart = 0;
-static bool s_active = false;
+static volatile bool s_active = false;
 
+// All below run with s_lock held
 static void startNote(uint8_t index) {
   s_index = index;
   s_noteStart = millis();
@@ -61,34 +79,58 @@ static void startNote(uint8_t index) {
   }
 }
 
-void soundStop() {
-  if (s_active) buzzerOff();
+static void stopLocked() {
+  buzzerOff();
   s_active = false;
   s_notes = nullptr;
   s_count = 0;
   s_index = 0;
+  if (s_timer && esp_timer_is_active(s_timer)) esp_timer_stop(s_timer);
+}
+
+static void stepLocked() {
+  if (!s_active) return;
+  if (millis() - s_noteStart < s_notes[s_index].ms) return;
+  uint8_t next = s_index + 1;
+  if (next >= s_count) {
+    stopLocked();
+    return;
+  }
+  startNote(next);
+}
+
+static void tickCallback(void *) {
+  // Skip this tick if the main task holds the lock; the next one is 5 ms away
+  if (xSemaphoreTake(s_lock, 0) != pdTRUE) return;
+  stepLocked();
+  xSemaphoreGive(s_lock);
+}
+
+void soundStop() {
+  if (!s_init) return;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  stopLocked();
+  xSemaphoreGive(s_lock);
 }
 
 void soundPlay(const ToneNote* notes, uint8_t count, bool respectQuietHours) {
   if (!notes || count == 0) return;
   if (respectQuietHours && isQuietHours()) return;
-  if (s_active) buzzerOff();
+  if (!s_init) soundInit();
+  xSemaphoreTake(s_lock, portMAX_DELAY);
   s_notes = notes;
   s_count = count;
   s_active = true;
   startNote(0);
+  if (!esp_timer_is_active(s_timer)) esp_timer_start_periodic(s_timer, TICK_US);
+  xSemaphoreGive(s_lock);
 }
 
 void soundUpdate() {
-  if (!s_active) return;
-  unsigned long now = millis();
-  if (now - s_noteStart < s_notes[s_index].ms) return;
-  uint8_t next = s_index + 1;
-  if (next >= s_count) {
-    soundStop();
-    return;
-  }
-  startNote(next);
+  if (!s_init || !s_active) return;
+  if (xSemaphoreTake(s_lock, 0) != pdTRUE) return;  // the timer is stepping it
+  stepLocked();
+  xSemaphoreGive(s_lock);
 }
 
 bool soundBusy() {
