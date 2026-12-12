@@ -262,6 +262,12 @@ const FoodOption BEAR_FOOD_OPTIONS[] PROGMEM = {
   {"Fish",  1000, 100, tuna_bitmap}
 };
 
+const FoodOption PANDA_FOOD_OPTIONS[] PROGMEM = {
+  {"Berries", 100, 10, berries_bitmap},
+  {"Fish",    250, 25, fish_bitmap},
+  {"Bamboo", 1000, 100, bamboo_bitmap}
+};
+
 const FoodOption TURTLE_FOOD_OPTIONS[] PROGMEM = {
   {"Lettuce", 100, 10, lettuce_bitmap},
   {"Celery",  250, 25, celery_bitmap},
@@ -286,7 +292,7 @@ static const FoodOption* getPetFoodOptions() {
     case PET_BUNNY: return RABBIT_FOOD_OPTIONS;
     case PET_SQUIRREL: return SQUIRREL_FOOD_OPTIONS;
     case PET_TURTLE: return TURTLE_FOOD_OPTIONS;
-    case PET_PANDA: return RABBIT_FOOD_OPTIONS;   // greens
+    case PET_PANDA: return PANDA_FOOD_OPTIONS;
     case PET_BEAR: return BEAR_FOOD_OPTIONS;
     case PET_FOX:                                  // the cat menu: mouse/milk/tuna
     case PET_OWL:
