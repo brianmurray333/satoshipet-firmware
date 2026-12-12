@@ -2005,49 +2005,66 @@ static bool waitOrPress(unsigned long ms, unsigned long minMs = 400) {
   return false;
 }
 
-// Draws `text` centred at y with each letter dropping in from above, one after
-// another (letter i starts at i*gapMs, falls in fallMs with a small bounce).
-static void drawDroppingText(SSD1306Wire &display, const String &text, int y, unsigned long t,
-                             unsigned long gapMs, unsigned long fallMs) {
-  int w = display.getStringWidth(text);
-  int x = 64 - w / 2;
-  display.setTextAlignment(TEXT_ALIGN_LEFT);
-  for (unsigned int i = 0; i < text.length(); i++) {
-    String ch = text.substring(i, i + 1);
-    int cw = display.getStringWidth(ch);
-    long lt = (long)t - (long)(i * gapMs);
-    if (lt > 0) {
-      int dy;
-      if (lt >= (long)fallMs) dy = 0;
-      else {
-        float u = lt / (float)fallMs;                    // 0..1
-        float fall = 1.0f - u;                           // from above
-        dy = (int)(-(y + 16) * fall * fall);             // ease in
-        if (u > 0.75f) dy = (int)(-3.0f * sinf((u - 0.75f) / 0.25f * 3.14159f));  // little bounce
-      }
-      display.drawString(x, y + dy, ch);
-    }
-    x += cw;
-  }
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-}
-
 // "GAME OVER" drops in letter by letter, the score counts up big in the
 // middle, then the happiness line. statusLine replaces the bottom line
 // (e.g. "Saving score...").
+// A small heart (7 x 6)
+static void goHeart(SSD1306Wire &display, int x, int y) {
+  static const uint8_t ROWS[6] = {0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0x08};
+  for (int r = 0; r < 6; r++)
+    for (int c = 0; c < 7; c++)
+      if (ROWS[r] & (0x40 >> c)) display.setPixel(x + c, y + r);
+}
+
+// A twinkle: a plus that grows and shrinks, glints on the diagonals when big
+static void goSparkle(SSD1306Wire &display, int x, int y, int size) {
+  if (size <= 0) return;
+  display.drawHorizontalLine(x - size, y, 2 * size + 1);
+  display.drawVerticalLine(x, y - size, 2 * size + 1);
+  if (size >= 2) {
+    display.setPixel(x - 1, y - 1); display.setPixel(x + 1, y - 1);
+    display.setPixel(x - 1, y + 1); display.setPixel(x + 1, y + 1);
+  }
+}
+
+// Game over: a scoreboard card pops in while hearts drift down behind it;
+// the score counts up between two twinkles, then the bottom line shows
 static void drawGameOverFrame(SSD1306Wire &display, unsigned long t, int score, const String &bottom) {
   display.clear();
-  display.setFont(ArialMT_Plain_16);
-  drawDroppingText(display, "GAME OVER", 2, t, 60, 280);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  if (t >= 650) {
-    long shown = t >= 1150 ? score : (long)score * (long)(t - 650) / 500;
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 19, String(shown));
+  // Hearts falling behind the card, each at its own pace and column
+  for (int i = 0; i < 9; i++) {
+    unsigned long period = 1300 + (i * 173) % 600;
+    unsigned long lt = (t + (unsigned long)i * 313) % period;
+    int x = (i * 29 + 3) % 121;
+    int y = (int)(lt * 76 / period) - 8;
+    goHeart(display, x, y);
   }
-  if (t >= 1250) {
+  // The card grows in from its centre
+  int g = t < 260 ? (int)(260 - t) / 26 : 0;
+  display.setColor(BLACK);
+  display.fillRect(14 + g, 6 + g, 100 - 2 * g, 52 - 2 * g);
+  display.setColor(WHITE);
+  display.drawRect(14 + g, 6 + g, 100 - 2 * g, 52 - 2 * g);
+  display.drawRect(15 + g, 7 + g, 98 - 2 * g, 50 - 2 * g);
+  if (t >= 260) {
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
     display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 51, bottom);
+    display.drawString(64, 8, "GAME OVER");
+    display.drawHorizontalLine(30, 20, 68);
+    long shown = t >= 1050 ? score : t < 350 ? 0 : (long)score * (long)(t - 350) / 700;
+    String num = String(shown);
+    display.setFont(ArialMT_Plain_24);
+    display.drawString(64, 20, num);
+    // Twinkles either side of the number, out of step with each other
+    int half = display.getStringWidth(String(score)) / 2;
+    static const uint8_t SIZES[6] = {0, 1, 2, 3, 2, 1};
+    goSparkle(display, 64 - half - 10, 33, SIZES[(t / 110) % 6]);
+    goSparkle(display, 64 + half + 10, 33, SIZES[(t / 110 + 3) % 6]);
+  }
+  if (t >= 1150) {
+    display.setFont(ArialMT_Plain_10);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(64, 44, bottom);
   }
   display.display();
 }

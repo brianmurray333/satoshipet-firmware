@@ -138,9 +138,12 @@ bool soundBusy() {
 }
 
 void soundFinish() {
+  // Feed the watchdog only if this task is on it (setup and the Wi-Fi
+  // portal run with it off, and resetting then just logs an error)
+  bool onWatchdog = esp_task_wdt_status(NULL) == ESP_OK;
   while (s_active) {
     soundUpdate();
-    esp_task_wdt_reset();
+    if (onWatchdog) esp_task_wdt_reset();
     delay(2);
   }
 }
