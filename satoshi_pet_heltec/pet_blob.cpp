@@ -2005,9 +2005,6 @@ static bool waitOrPress(unsigned long ms, unsigned long minMs = 400) {
   return false;
 }
 
-// "GAME OVER" drops in letter by letter, the score counts up big in the
-// middle, then the happiness line. statusLine replaces the bottom line
-// (e.g. "Saving score...").
 // A small heart (7 x 6)
 static void goHeart(SSD1306Wire &display, int x, int y) {
   static const uint8_t ROWS[6] = {0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0x08};
