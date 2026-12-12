@@ -2784,7 +2784,8 @@ void applyTimeBasedDecay() {
   updatePetStats(0, 0);
 }
 
-static const unsigned char *onbFoodBitmap() { return getFoodOption(0).bitmap; }
+// The steak reads as food at a glance, whatever the pet eats day to day
+static const unsigned char *onbFoodBitmap() { return steak_bitmap; }
 
 // ===== Onboarding: three animated "how it works" screens =====
 // Left: a looping picture (~60 px). Right: three short lines in the 16 px
@@ -2923,9 +2924,28 @@ static void onbDrawPlay(SSD1306Wire &display, unsigned long t) {
   }
 }
 
+// Each step's animation restarts when the step shows, and the step moves on
+// by itself after its animation has played twice (a press moves on sooner)
+static const unsigned long ONB_STEP_MS[ONBOARDING_STEP_COUNT] = {5200, 6400, 5600};
+static int onbShownStep = -1;
+static unsigned long onbStepStart = 0;
+
+void onboardingBegin() {
+  onbShownStep = -1;
+}
+
+bool onboardingStepFinished(int step) {
+  if (step < 1 || step > ONBOARDING_STEP_COUNT || step != onbShownStep) return false;
+  return millis() - onbStepStart >= ONB_STEP_MS[step - 1];
+}
+
 void renderOnboardingStep(SSD1306Wire &display, int step, const String &petName) {
   (void)petName;
-  unsigned long t = millis();
+  if (step != onbShownStep) {
+    onbShownStep = step;
+    onbStepStart = millis();
+  }
+  unsigned long t = millis() - onbStepStart;
   display.clear();
   switch (step) {
     case 1: onbDrawEarn(display, t); break;

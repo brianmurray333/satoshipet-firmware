@@ -1547,6 +1547,25 @@
     }
   }
 
+  // Next onboarding step, or after the last one the pet's home screen. A
+  // press chirps; a step moving on by itself is quiet.
+  void advanceOnboarding(bool byButton) {
+    if (onboardingStep < ONBOARDING_STEP_COUNT) {
+      onboardingStep++;
+      if (byButton) playButtonChirp();
+      renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
+    } else {
+      // Last step - complete onboarding
+      onboardingStep = 0;
+      playMenuSelectTone();
+      // Go to normal pet screen
+      int batteryPct = getBatteryPercentage();
+      renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+      // A job that came in during setup shows now
+      releaseHeldNewJob();
+    }
+  }
+
   void loop() {
     esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
     serialCommands();
@@ -1733,6 +1752,7 @@
           
           // Start onboarding flow
           onboardingStep = 1;
+          onboardingBegin();
           lastButtonPress = millis();
           invalidateRender();
           renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
@@ -1904,8 +1924,11 @@
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, cachedBatteryPct);
           }
         } else if (onboardingStep > 0) {
-          // Onboarding active - button handler advances it; just keep it on screen
-          if (renderDue(renderKey(SCREEN_ONBOARDING, onboardingStep), now, ANIMATED_FRAME_MS)) {
+          // Onboarding active: a press moves it on (button handler); otherwise
+          // each step moves on by itself once its animation has played
+          if (onboardingStepFinished(onboardingStep)) {
+            advanceOnboarding(false);
+          } else if (renderDue(renderKey(SCREEN_ONBOARDING, onboardingStep), now, ANIMATED_FRAME_MS)) {
             renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
           }
         } else {
@@ -2121,23 +2144,7 @@
 
 // Handle onboarding navigation
       if (onboardingStep > 0) {
-        if (isShortPress) {
-          if (onboardingStep < ONBOARDING_STEP_COUNT) {
-            // Advance to next step
-            onboardingStep++;
-            playButtonChirp();
-            renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
-          } else {
-            // Last step - complete onboarding
-            onboardingStep = 0;
-            playMenuSelectTone();
-            // Go to normal pet screen
-            int batteryPct = getBatteryPercentage();
-            renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
-            // A job that came in during setup shows now
-            releaseHeldNewJob();
-          }
-        }
+        if (isShortPress) advanceOnboarding(true);
         return; // Don't process other button actions during onboarding
       }
 

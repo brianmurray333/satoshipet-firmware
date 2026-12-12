@@ -93,6 +93,8 @@ void showPetConnected(SSD1306Wire &display, const String &petName);
 // Onboarding after pairing: Earn, Eat, Play (animated; call every frame)
 #define ONBOARDING_STEP_COUNT 3
 void renderOnboardingStep(SSD1306Wire &display, int step, const String &petName);
+void onboardingBegin();                  // call when step 1 first shows
+bool onboardingStepFinished(int step);   // true once a step has played through
 // Warnings with the pet's sad/died animation and icons (animated; call every frame)
 void renderHungerWarning(SSD1306Wire &display, String petName, int fullness);
 void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness);
