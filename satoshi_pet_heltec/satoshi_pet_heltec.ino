@@ -468,13 +468,26 @@
     Serial.println(maskForLog(pairingCode));
   #endif
     display.clear();
-    display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 5, "Pairing Code:");
     display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 25, pairingCode);
+    display.drawString(64, 0, "Pairing code");
+    // The code big (24 px) unless it's all wide letters, then 16 px
+    display.setFont(ArialMT_Plain_24);
+    if (display.getStringWidth(pairingCode) > 120) {
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, 24, pairingCode);
+    } else {
+      display.drawString(64, 19, pairingCode);
+    }
     display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 50, "Enter in Ganamos app");
+    display.drawString(64, 51, "Enter in Ganamos app");
+    // A sparkle in each top corner
+    for (int x : {8, 119}) {
+      display.drawHorizontalLine(x - 2, 7, 5);
+      display.drawVerticalLine(x, 5, 5);
+      display.setPixel(x - 1, 6); display.setPixel(x + 1, 6);
+      display.setPixel(x - 1, 8); display.setPixel(x + 1, 8);
+    }
     display.display();
   }
 
@@ -1203,10 +1216,12 @@
         // WiFi setup failed or timed out - show error and restart
         Serial.println(F("WiFi setup failed - restarting..."));
         display.clear();
-        display.setFont(ArialMT_Plain_10);
+        display.setFont(ArialMT_Plain_16);
         display.setTextAlignment(TEXT_ALIGN_CENTER);
-        display.drawString(64, 20, "WiFi Setup Failed");
-        display.drawString(64, 40, "Restarting...");
+        display.drawString(64, 12, "Wi-Fi didn't");
+        display.drawString(64, 30, "connect");
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 52, "Restarting...");
         display.display();
         delay(3000);
         ESP.restart();
