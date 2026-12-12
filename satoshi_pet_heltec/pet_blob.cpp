@@ -1292,7 +1292,7 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
   display.setFont(ArialMT_Plain_16);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
   
-  String options[] = {"Home", "Play", "Feed", "Jobs"};
+  String options[] = {"Home", "Play", "Eat", "Jobs"};
   
   // Grid positions: [index] = {x, y}
   // Row 0: y=12, Row 1: y=36 (vertically centered)
@@ -1734,7 +1734,7 @@ void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool ha
     String stats = "-" + String(option.coinCost) + "c · +" + String(option.fullnessPercent) + "f";
     display.drawString(64, 44, stats);
   } else {
-    display.drawString(64, 10, "Feed Failed");
+    display.drawString(64, 10, "Couldn't eat");
     display.setFont(ArialMT_Plain_10);
     if (!hadEnoughCoins) {
       int localCoins = getLocalCoins();

@@ -159,7 +159,7 @@ bool gameTimeGate(SSD1306Wire &d) {
       int mins = (23 - t.tm_hour) * 60 + (60 - t.tm_min);
       back = "Games back in " + String(mins / 60) + "h " + String(mins % 60) + "m";
     }
-    message(d, "Game time's up", "Feed me and do jobs!", back.c_str(), "Tap: home", 8000);
+    message(d, "Game time's up", "Time to eat and do jobs!", back.c_str(), "Tap: home", 8000);
     return false;
   }
   if (left <= 60) {

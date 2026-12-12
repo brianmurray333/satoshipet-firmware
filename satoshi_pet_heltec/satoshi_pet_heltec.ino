@@ -14,6 +14,7 @@
 #include "game_rooms.h"
 #include "setup_portal.h"
 #include "game_time.h"
+#include "fact_art.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -478,51 +479,45 @@
     display.display();
   }
 
+  // A Bitcoin fact: its own little animation on the left (fact_art.cpp), the
+  // fact wrapped to fit beside it and centred on the animation's middle.
+  // Redrawn about 8 times a second while it shows.
   void renderBitcoinFact(SSD1306Wire &display, int factIndex) {
-    
-    // Cycle through facts
     factIndex = factIndex % BITCOIN_FACTS_COUNT;
-    
     display.clear();
-    
-    // Draw Bitcoin logo on the left (32x32px at position 0, 16 to center vertically)
-    display.drawXbm(0, 16, 32, 32, epd_bitmap_bitcoin_32);
-    
-    // Draw fact text to the right of logo with padding (starts at x=36, wraps across 4 lines)
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    
-    // Get the fact from PROGMEM
+    drawFactArt(display, factArtFor(factIndex), 0, 12, millis());
+
     char factBuffer[128];
     strncpy_P(factBuffer, (char*)pgm_read_ptr(&(bitcoin_facts[factIndex])), sizeof(factBuffer) - 1);
     factBuffer[sizeof(factBuffer) - 1] = '\0';
 
-    // Word wrap in place (max ~18 chars per line for 92px width, 4 lines).
-    const int textX = 36;
-    const int lineHeight = 11;
-    const int startY = 6;
-    const int maxCharsPerLine = 18;
-    const int len = strlen(factBuffer);
-    char line[maxCharsPerLine + 1];
+    // Word wrap by measured width: up to 5 lines of 84 px
+    display.setFont(ArialMT_Plain_10);
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    const int textX = 44, maxW = 84, lineH = 11, maxLines = 5;
+    String lines[maxLines];
+    int n = 0;
+    String cur;
+    String text(factBuffer);
     int pos = 0;
-
-    for (int currentLine = 0; currentLine < 4 && pos < len; currentLine++) {
-      while (pos < len && factBuffer[pos] == ' ') pos++;  // Skip leading spaces
-      int end = min(pos + maxCharsPerLine, len);
-      // Break at the last space if the line would split a word
-      if (end < len && factBuffer[end] != ' ') {
-        for (int i = end - 1; i > pos; i--) {
-          if (factBuffer[i] == ' ') { end = i; break; }
-        }
+    while (pos < (int)text.length() && n < maxLines) {
+      int sp = text.indexOf(' ', pos);
+      if (sp < 0) sp = text.length();
+      String word = text.substring(pos, sp);
+      String trial = cur.length() ? cur + " " + word : word;
+      if (display.getStringWidth(trial) <= maxW || !cur.length()) {
+        cur = trial;
+        pos = sp + 1;
+      } else {
+        lines[n++] = cur;
+        cur = "";
       }
-      int lineLen = end - pos;
-      while (lineLen > 0 && factBuffer[pos + lineLen - 1] == ' ') lineLen--;
-      memcpy(line, factBuffer + pos, lineLen);
-      line[lineLen] = '\0';
-      display.drawString(textX, startY + (currentLine * lineHeight), line);
-      pos = end;
     }
-    
+    if (cur.length() && n < maxLines) lines[n++] = cur;
+    // Centre the block on the animation's middle (y 32)
+    int top = 32 - (n * lineH) / 2 - 2;
+    if (top < 0) top = 0;
+    for (int k = 0; k < n; k++) display.drawString(textX, top + k * lineH, lines[k]);
     display.display();
   }
 
@@ -1744,7 +1739,8 @@
           unsigned long timeInFacts = now - bitcoinFactsStartTime;
           int factSlot = (timeInFacts / 20000) % 3;
           int fact = bitcoinFactsForSession[factSlot];
-          if (renderDue(renderKey(SCREEN_FACT, ((uint32_t)factSlot << 16) | (fact & 0xFFFF)), now, STATIC_SCREEN_REFRESH_MS)) {
+          // Animated: about 8 frames a second
+          if (renderDue(renderKey(SCREEN_FACT, ((uint32_t)factSlot << 16) | (fact & 0xFFFF)), now, ANIMATED_FRAME_MS)) {
             renderBitcoinFact(display, fact);
           }
         } else if (isScreensaverActive) {
@@ -2312,7 +2308,7 @@
     display.drawString(64, 26, "Hunger and happiness");
     display.drawString(64, 38, "reached zero.");
     
-    display.drawString(64, 54, "Feed & play to revive!");
+    display.drawString(64, 54, "Eat & play to revive!");
     
     display.display();
   }
@@ -2328,7 +2324,7 @@
     display.drawString(64, 24, String(fullness) + "%");
     
     display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, "Feed " + petName + " soon!");
+    display.drawString(64, 54, petName + " needs to eat!");
     
     display.display();
   }
@@ -2391,11 +2387,11 @@
         break;
         
       case 4:
-        display.drawString(0, textY, "Feed " + petName + " treats.");
+        display.drawString(0, textY, "Let " + petName + " eat treats.");
         textY += lineHeight;
-        display.drawString(0, textY, "If you don't feed");
+        display.drawString(0, textY, "If " + petName + " doesn't eat,");
         textY += lineHeight;
-        display.drawString(0, textY, petName + ", fullness goes");
+        display.drawString(0, textY, "fullness goes");
         textY += lineHeight;
         display.drawString(0, textY, "to zero after");
         textY += lineHeight;
