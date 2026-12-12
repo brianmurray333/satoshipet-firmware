@@ -1025,7 +1025,10 @@
   }
 
   // Called from the portal's loops; redraws a few times a second
+  void serialCommands();  // below: "beep" etc. also work while Wi-Fi setup waits
+
   void portalScreenTick() {
+    serialCommands();
     if (portalShownAt && millis() - portalDrawnAt >= 150) drawPortalFrame();
   }
 
@@ -1536,7 +1539,8 @@
           Serial.println(F("BEEP: buzzer on GPIO 48 (other lead to GND), or case v2: GPIO 46 with GPIO 45 held low"));
           Serial.printf("BEEP: local time %s (TZ %s), quiet hours (8pm-8am) %s\n", when,
                         getenv("TZ") ? getenv("TZ") : "unset", isQuietHours() ? "ON" : "off");
-          soundPlay(BUZZER_TEST_TONE, NOTE_COUNT(BUZZER_TEST_TONE), false);
+          // Blocking (1.5 s): also plays from Wi-Fi setup, which runs no sound updates
+          soundPlayBlocking(BUZZER_TEST_TONE, NOTE_COUNT(BUZZER_TEST_TONE), false);
         } else if (len) {
           Serial.printf("Unknown command '%s' (try: beep)\n", buf);
         }
