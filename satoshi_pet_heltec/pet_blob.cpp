@@ -5,6 +5,7 @@
 #define BUTTON_PIN_EXTERNAL 2 // External button (active LOW with pull-up)
 #endif
 
+#include "game_rng.h"
 #include <Wire.h>
 #include <esp_task_wdt.h>
 #include "pet_blob.h"
@@ -16,6 +17,9 @@ extern bool lastSyncSucceeded;
 #include "pet_sprites_simple.h"
 #include "display_assets.h"
 #include "food_bitmaps.h"
+#include "celebration_coin.h"
+#include "treasure_chest.h"
+#include "celebration_icons.h"
 #include "sound.h"
 #include "hold_press.h"
 #include "button_handler.h"
@@ -33,6 +37,9 @@ PetKind petKindFromString(const String& petType) {
   if (petType.equalsIgnoreCase("turtle")) return PET_TURTLE;
   if (petType.equalsIgnoreCase("rabbit") || petType.equalsIgnoreCase("bunny")) return PET_BUNNY;
   if (petType.equalsIgnoreCase("owl")) return PET_OWL;
+  if (petType.equalsIgnoreCase("panda")) return PET_PANDA;
+  if (petType.equalsIgnoreCase("fox")) return PET_FOX;
+  if (petType.equalsIgnoreCase("bear")) return PET_BEAR;
   return PET_CAT;  // "cat" and unknown types
 }
 
@@ -59,6 +66,8 @@ static int petSpriteHomeX(PetKind kind) {
 bool showCelebration = false;
 unsigned long celebrationStart = 0;
 const unsigned long CELEBRATION_DURATION = 6000; // 6 seconds - longer celebration for earning sats!
+// This celebration's length: at least 6 s, longer when the reason has to scroll
+unsigned long celebrationDuration = CELEBRATION_DURATION;
 int celebrationFrame = 0;
 int satsEarned = 0;
 String celebrationMessage = "";
@@ -66,7 +75,9 @@ String celebrationMessage = "";
 // New job notification state
 bool showNewJobNotification = false;
 unsigned long newJobNotificationStart = 0;
-const unsigned long NEW_JOB_NOTIFICATION_DURATION = 5000; // 5 seconds
+const unsigned long NEW_JOB_NOTIFICATION_DURATION = 10000; // "New job!", the chest, then 5 s of the job itself
+// This one's length (fixed now: long titles wrap instead of scrolling)
+unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
 int newJobReward = 0;
 
@@ -244,6 +255,13 @@ const FoodOption SQUIRREL_FOOD_OPTIONS[] PROGMEM = {
 };
 
 // Turtle food options
+// Bear: nuts and fish (the fish uses the tuna art)
+const FoodOption BEAR_FOOD_OPTIONS[] PROGMEM = {
+  {"Acorn",  100, 10, acorn_bitmap},
+  {"Peanut", 250, 25, peanut_bitmap},
+  {"Fish",  1000, 100, tuna_bitmap}
+};
+
 const FoodOption TURTLE_FOOD_OPTIONS[] PROGMEM = {
   {"Lettuce", 100, 10, lettuce_bitmap},
   {"Celery",  250, 25, celery_bitmap},
@@ -268,6 +286,9 @@ static const FoodOption* getPetFoodOptions() {
     case PET_BUNNY: return RABBIT_FOOD_OPTIONS;
     case PET_SQUIRREL: return SQUIRREL_FOOD_OPTIONS;
     case PET_TURTLE: return TURTLE_FOOD_OPTIONS;
+    case PET_PANDA: return RABBIT_FOOD_OPTIONS;   // greens
+    case PET_BEAR: return BEAR_FOOD_OPTIONS;
+    case PET_FOX:                                  // the cat menu: mouse/milk/tuna
     case PET_OWL:
     case PET_CAT:
     default: return CAT_FOOD_OPTIONS;
@@ -324,6 +345,7 @@ void triggerCelebration(int earnedSats, String message = "") {
   celebrationStart = millis();
   celebrationFrame = 0;
   lastCelebrationStepDrawn = -1;
+  celebrationDuration = CELEBRATION_DURATION;
   satsEarned = earnedSats;
   celebrationMessage = message;
   Serial.println("🎉 CELEBRATION! Earned " + String(earnedSats) + " sats!");
@@ -337,10 +359,26 @@ void triggerCelebration(int earnedSats, String message = "") {
   playSatsEarnedSound();
 }
 
+// A job that came in while the pet was pairing or showing its first-time
+// intro: shown once the intro is done (see releaseHeldNewJob).
+static bool newJobHeld = false;
+static String heldJobTitle;
+static int heldJobReward = 0;
+
 void triggerNewJobNotification(String title, int reward) {
+  extern bool isPaired;
+  extern int onboardingStep;
+  if (!isPaired || onboardingStep > 0) {
+    newJobHeld = true;
+    heldJobTitle = title;
+    heldJobReward = reward;
+    Serial.println("📋 New job held until setup is done: " + title);
+    return;
+  }
   showNewJobNotification = true;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
+  newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
   newJobTitle = title;
   newJobReward = reward;
   
@@ -353,45 +391,181 @@ void triggerNewJobNotification(String title, int reward) {
   playNewJobChirp();
 }
 
-void renderNewJobNotification(SSD1306Wire &display) {
-  unsigned long now = millis();
-  
-  // Blink LED
-  if ((now - newJobNotificationStart) % 600 < 300) {
-    digitalWrite(RGB_LED, HIGH);
-  } else {
-    digitalWrite(RGB_LED, LOW);
-  }
+void releaseHeldNewJob() {
+  if (!newJobHeld) return;
+  newJobHeld = false;
+  triggerNewJobNotification(heldJobTitle, heldJobReward);
+}
 
-  // Only the coin animation changes (every 150 ms); skip identical frames.
-  long step = (long)((now - newJobNotificationStart) / 150);
+static String celebrationAmountText(SSD1306Wire &display, long sats);
+// Shared with the "sats earned" screen: when its reason line starts, and how
+// a long bottom line scrolls
+static const unsigned long CELEB_REASON_AT = 2400;   // ms: the reason line starts
+static const int CELEB_SCROLL_PX_PER_S = 40;
+static const unsigned long CELEB_SCROLL_HOLD = 1200;  // ms on the end of the text
+
+// "New job!" in three parts:
+//  1. "New job!" in big letters beside the big spinning ₿ coin (with its
+//     shine and twinkles) from "sats earned", so it's clear straight away
+//     what this is (0-1.6 s).
+//  2. A treasure chest drops in low on the screen, rattles and bursts open;
+//     the reward counts up above it while ₿ coins spill out over both sides
+//     (1.6-5 s).
+//  3. The job itself, which matters most: its title in big letters (smaller
+//     when long, on up to four lines), the reward under it (5 s on).
+// The chirp starts in triggerNewJobNotification.
+static const unsigned long JOB_CHEST_AT = 1600;       // part 2
+static const unsigned long JOB_OPEN_AT = JOB_CHEST_AT + 800;   // lid starts to lift
+static const unsigned long JOB_OPENED_AT = JOB_OPEN_AT + 200;  // open: reward and coins
+static const unsigned long JOB_INFO_AT = 5000;        // part 3
+static const int JOB_CX = (128 - CHEST_W) / 2, JOB_CY = 22;     // chest's resting spot: low, under the reward
+static const int JOB_COINS = 14;
+
+// Word-wraps `text` to `maxW` px in the current font, at most `maxLines`
+// lines (the last one ends in ".." if the text doesn't fit, and *cut says so).
+// Returns the count.
+static int wrapLines(SSD1306Wire &display, const String &text, int maxW, int maxLines, String *out, bool *cut) {
+  int n = 0;
+  String line;
+  int i = 0, len = text.length();
+  while (i < len && n < maxLines) {
+    int sp = text.indexOf(' ', i);
+    if (sp < 0) sp = len;
+    String word = text.substring(i, sp);
+    String trial = line.length() ? line + " " + word : word;
+    if (display.getStringWidth(trial) <= maxW) {
+      line = trial;
+      i = sp + 1;
+      continue;
+    }
+    if (!line.length()) {  // one word wider than the screen: cut it
+      while (word.length() > 1 && display.getStringWidth(word) > maxW) word.remove(word.length() - 1);
+      out[n++] = word;
+      i += word.length();
+      continue;
+    }
+    out[n++] = line;
+    line = "";
+  }
+  bool more = i < len || (line.length() && n >= maxLines);
+  if (!more && line.length()) out[n++] = line;
+  *cut = more && n > 0;
+  if (*cut) {  // more text than lines: end the last one with ".."
+    String last = out[n - 1];
+    while (last.length() && display.getStringWidth(last + "..") > maxW) last.remove(last.length() - 1);
+    out[n - 1] = last + "..";
+  }
+  return n;
+}
+
+void renderNewJobNotification(SSD1306Wire &display) {
+  esp_task_wdt_reset();
+  unsigned long now = millis();
+  unsigned long t = now - newJobNotificationStart;
+
+  // Blink LED
+  digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
+
+  // About 25 frames a second, only when the frame changes
+  long step = (long)(t / 40);
   if (step == lastNewJobStepDrawn) return;
   lastNewJobStepDrawn = step;
-  
+
   display.clear();
-  display.setFont(ArialMT_Plain_16);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  // "NEW JOB!" header
-  display.drawString(64, 2, "NEW JOB!");
-  
-  // Reward
-  display.setFont(ArialMT_Plain_10);
-  extern String formatSatsShort(int sats);
-  display.drawString(64, 22, formatSatsShort(newJobReward) + " sats");
-  
-  // Job title (may already be truncated from server)
-  String title = newJobTitle;
-  if (title.length() > 20) {
-    title = title.substring(0, 18) + "..";
+  int spin = (int)(t / 90);
+
+  if (t < JOB_CHEST_AT) {
+    // 1. The big ₿ coin from "sats earned" on the left (spins in, then a
+    // shine sweeps across it), twinkles around, "New job!" beside it
+    const unsigned char *coin = t < 800 ? CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 800) % CELEB_COIN_SPIN_FRAMES]
+                                        : CELEB_COIN_SHINE[((t - 800) % 700) * CELEB_COIN_SHINE_FRAMES / 700];
+    display.drawXbm(3, 12, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
+    if (t >= 500) {
+      static const int8_t sparks[8][2] = {{50, 8}, {122, 6}, {47, 50}, {124, 46}, {60, 58}, {104, 57}, {8, 6}, {40, 4}};
+      for (int k = 0; k < 8; k++) {
+        if (((t / 140) + k) % 3 == 0) continue;
+        int x = sparks[k][0], y = sparks[k][1];
+        bool big = ((t / 280) + k) % 2;
+        display.drawHorizontalLine(x - (big ? 2 : 1), y, big ? 5 : 3);
+        display.drawVerticalLine(x, y - (big ? 2 : 1), big ? 5 : 3);
+      }
+    }
+    display.setFont(ArialMT_Plain_16);
+    int y = t < 200 ? 23 - (int)(200 - t) / 40 : 23;  // pops in a touch high
+    display.drawString(86, y, "New job!");
+  } else if (t < JOB_INFO_AT) {
+    // 2. The chest: drops in, one small bounce, rattles twice, then opens
+    unsigned long c = t - JOB_CHEST_AT;
+    int cx = JOB_CX, cy = JOB_CY;
+    if (c < 300) {
+      long left = 300 - (long)c;
+      cy = JOB_CY - (int)(left * left * (JOB_CY + CHEST_H) / (300L * 300L));
+    } else if (c < 450) {
+      long u = (long)c - 300;  // 0..150: up 3 px and back
+      cy = JOB_CY - (int)(3 - (u - 75) * (u - 75) * 3 / 5625);
+    } else if ((c >= 480 && c < 620) || (c >= 650 && c < 790)) {
+      cx += ((c / 50) % 2) ? 1 : -1;
+    }
+    const unsigned char *chest = t < JOB_OPEN_AT ? chest_closed : t < JOB_OPEN_AT + 100 ? chest_ajar1 : t < JOB_OPENED_AT ? chest_ajar2 : chest_open;
+    display.drawXbm(cx, cy, CHEST_W, CHEST_H, chest);
+
+    // Rays of light to each side of the open lid
+    if (t >= JOB_OPENED_AT) {
+      int len = 4 + (int)((t - JOB_OPENED_AT) / 80) % 4;
+      int y = JOB_CY + 12;
+      display.drawLine(JOB_CX - 3, y, JOB_CX - 3 - len, y - len / 2);
+      display.drawLine(JOB_CX - 3, y + 5, JOB_CX - 3 - len, y + 5);
+      display.drawLine(JOB_CX + CHEST_W + 2, y, JOB_CX + CHEST_W + 2 + len, y - len / 2);
+      display.drawLine(JOB_CX + CHEST_W + 2, y + 5, JOB_CX + CHEST_W + 2 + len, y + 5);
+
+      // Coins pop out of the chest's mouth, arc over the sides and tumble down
+      for (int i = 0; i < JOB_COINS; i++) {
+        unsigned long t0 = JOB_OPENED_AT + (unsigned long)i * 80;
+        if (t < t0) break;
+        float dt = (t - t0) / 1000.0f;
+        float side = (i % 2) ? 1.0f : -1.0f;
+        float vx = side * (float)(28 + (i * 29) % 45);
+        float vy = -(float)(55 + (i * 41) % 45);
+        int x = 64 - 4 + (int)(side * (6 + (i % 3) * 4)) + (int)(vx * dt);
+        int y2 = JOB_CY + 14 + (int)(vy * dt + 0.5f * 300.0f * dt * dt);
+        if (y2 > 64 || x < -8 || x > 128) continue;
+        display.drawXbm(x, y2, 8, 8, bitcoin_spin_frames[(spin + i) % 4]);
+      }
+
+      // The reward pops up above the chest, counting up
+      long shown = newJobReward;
+      if (t < JOB_OPENED_AT + 600) shown = (long)newJobReward * (long)(t - JOB_OPENED_AT) / 600;
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, t < JOB_OPENED_AT + 150 ? 0 : 2, celebrationAmountText(display, shown).substring(1) + " sats");
+    }
+  } else {
+    // 3. The job: title big (smaller and on more lines if it's long), then
+    // the reward between two small spinning coins
+    String title = newJobTitle.length() > 0 && newJobTitle != "null" ? newJobTitle : String("Open Ganamos to see it");
+    String lines[4];
+    display.setFont(ArialMT_Plain_16);
+    bool cut = false;
+    int n = wrapLines(display, title, 124, 2, lines, &cut);
+    bool big = true;
+    if (cut) {  // doesn't fit in two big lines: go smaller, on up to four
+      display.setFont(ArialMT_Plain_10);
+      n = wrapLines(display, title, 124, 4, lines, &cut);
+      big = false;
+    }
+    int lineH = big ? 18 : 12;
+    int top = max(0, (48 - n * lineH) / 2);  // centred above the reward line
+    int slide = t < JOB_INFO_AT + 300 ? (int)(JOB_INFO_AT + 300 - t) / 15 : 0;  // eases up into place
+    for (int k = 0; k < n; k++) display.drawString(64, top + k * lineH + slide, lines[k]);
+
+    display.setFont(ArialMT_Plain_10);
+    String reward = celebrationAmountText(display, newJobReward).substring(1) + " sats reward";
+    int w = display.getStringWidth(reward);
+    display.drawString(64, 52, reward);
+    display.drawXbm(64 - w / 2 - 12, 54, 8, 8, bitcoin_spin_frames[spin % 4]);
+    display.drawXbm(64 + w / 2 + 4, 54, 8, 8, bitcoin_spin_frames[(spin + 2) % 4]);
   }
-  display.drawString(64, 38, title);
-  
-  // Spinning coins animation
-  int frame = ((now - newJobNotificationStart) / 150) % 4;
-  display.drawXbm(20, 52, 8, 8, bitcoin_spin_frames[frame]);
-  display.drawXbm(100, 52, 8, 8, bitcoin_spin_frames[(frame + 2) % 4]);
-  
+
   display.display();
 }
 
@@ -516,81 +690,220 @@ void renderScreensaver(SSD1306Wire &display, int satoshis) {
   display.display();
 }
 
+// "+3,000" (commas; a "k"/"M" short form if it would be too wide)
+static String celebrationAmountText(SSD1306Wire &display, long sats) {
+  String digits = String(sats);
+  String withCommas;
+  int n = digits.length();
+  for (int k = 0; k < n; k++) {
+    withCommas += digits[k];
+    if ((n - k - 1) % 3 == 0 && k < n - 1) withCommas += ',';
+  }
+  String full = "+" + withCommas;
+  if (display.getStringWidth(full) <= 84) return full;
+  if (sats >= 1000000) return "+" + String(sats / 1000000.0, 1) + "M";
+  return "+" + String(sats / 1000) + "k";
+}
+
+// "You got sats": a big ₿ coin spins in and a shine sweeps across it while the
+// amount counts up beside it, with twinkles all over the screen; then the
+// reason comes in on the bottom line (the twinkles go), scrolling sideways when
+// it is too long to fit so it can be read in full. Light and tune unchanged
+// (the tune starts in triggerCelebration).
+
 void renderCelebration(SSD1306Wire &display) {
   esp_task_wdt_reset(); // Feed watchdog during celebration animation
   unsigned long now = millis();
-  
+  unsigned long t = now - celebrationStart;
+
   // Blink LED with nice rhythm - on/off every 250ms
-  if ((now - celebrationStart) % 500 < 250) {
+  if (t % 500 < 250) {
     digitalWrite(RGB_LED, HIGH);
   } else {
     digitalWrite(RGB_LED, LOW);
   }
-  
-  // Animation frame advances every 150ms; the coins change every 2 frames.
-  celebrationFrame = (int)((now - celebrationStart) / 150);
-  long step = celebrationFrame / 2;
-  if (step == lastCelebrationStepDrawn) return;  // identical frame already shown
+
+  // Redraw about 25 times a second (smooth spin and scroll), only when the frame changes
+  celebrationFrame = (int)(t / 40);
+  long step = celebrationFrame;
+  if (step == lastCelebrationStepDrawn) return;
   lastCelebrationStepDrawn = step;
-  
-  display.clear();
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  // Determine if this is a fix reward or internal transfer
+
   bool isFixReward = (ganamosConfig.lastMessageType == "fix");
   bool isTransfer = (ganamosConfig.lastMessageType == "transfer");
-  
-  // Format sats amount with k suffix
-  String satsText;
-  if (satsEarned >= 1000) {
-    satsText = String(satsEarned / 1000) + "k";
-  } else {
-    satsText = String(satsEarned);
-  }
-  
-  // Line 1: Amount and type header
-  display.setFont(ArialMT_Plain_16);
-  if (isTransfer) {
-    display.drawString(64, 2, satsText + " Sats Received");
-  } else {
-    display.drawString(64, 2, satsText + " Sats Earned");
-  }
-  
-  // Line 2: Context message
-  display.setFont(ArialMT_Plain_10);
-  String contextMsg;
-  
+
+  // The reason line, and how long the celebration lasts so it can be read
+  String reason;
   if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
-    // Fix reward: show "fix: [post title]"
-    contextMsg = "fix: " + ganamosConfig.lastPostTitle;
+    reason = "fix: " + ganamosConfig.lastPostTitle;
   } else if (isTransfer && ganamosConfig.lastSenderName.length() > 0) {
-    // Internal transfer: show "sent from [sender name]"
-    contextMsg = "sent from " + ganamosConfig.lastSenderName;
+    reason = "sent from " + ganamosConfig.lastSenderName;
   } else if (celebrationMessage.length() > 0 && celebrationMessage != "null") {
-    // Fallback to celebration message
-    contextMsg = celebrationMessage;
+    reason = celebrationMessage;
   } else {
-    // Default fallback
-    contextMsg = ganamosConfig.petName + " is happy!";
+    reason = ganamosConfig.petName + " is happy!";
   }
-  
-  // Truncate long messages to fit on screen
-  if (contextMsg.length() > 21) {
-    contextMsg = contextMsg.substring(0, 18) + "...";
+  display.setFont(ArialMT_Plain_10);
+  int reasonW = display.getStringWidth(reason);
+  bool scrolls = reasonW > 124;
+  if (scrolls) {
+    unsigned long travel = (unsigned long)(128 - (124 - reasonW)) * 1000UL / CELEB_SCROLL_PX_PER_S;
+    celebrationDuration = max(CELEBRATION_DURATION, min(20000UL, CELEB_REASON_AT + travel + CELEB_SCROLL_HOLD));
   }
-  display.drawString(64, 22, contextMsg);
-  
-  // Spinning Bitcoin logos
-  int frame = (celebrationFrame / 2) % 4;
-  display.drawXbm(20, 36, 8, 8, bitcoin_spin_frames[frame]);
-  display.drawXbm(50, 36, 8, 8, bitcoin_spin_frames[(frame + 1) % 4]);
-  display.drawXbm(80, 36, 8, 8, bitcoin_spin_frames[(frame + 2) % 4]);
-  display.drawXbm(110, 36, 8, 8, bitcoin_spin_frames[(frame + 3) % 4]);
-  
-  // Additional happy message at bottom
-  display.drawString(64, 48, ganamosConfig.petName + " is happy!");
-  
+
+  display.clear();
+
+  // Coin: 0-1 s spins in (two turns); 1-2.4 s a shine sweeps across twice; then still
+  const int CX = 3, CY = 1;
+  const unsigned char *coin;
+  if (t < 1000) {
+    coin = CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 1000) % CELEB_COIN_SPIN_FRAMES];
+  } else if (t < CELEB_REASON_AT) {
+    coin = CELEB_COIN_SHINE[((t - 1000) % 700) * CELEB_COIN_SHINE_FRAMES / 700];
+  } else {
+    coin = CELEB_COIN_SPIN[0];
+  }
+  display.drawXbm(CX, CY, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
+
+  // Twinkles all over the screen (the bottom line too) until the reason comes in
+  if (t >= 900 && t < CELEB_REASON_AT) {
+    static const int8_t sparks[10][2] = {{47, 5}, {124, 4}, {50, 30}, {122, 34}, {8, 50},
+                                         {34, 57}, {62, 52}, {90, 58}, {116, 50}, {46, 44}};
+    for (int k = 0; k < 10; k++) {
+      if (((t / 140) + k) % 3 == 0) continue;
+      int x = sparks[k][0], y = sparks[k][1];
+      bool big = ((t / 280) + k) % 2;
+      display.drawHorizontalLine(x - (big ? 2 : 1), y, big ? 5 : 3);
+      display.drawVerticalLine(x, y - (big ? 2 : 1), big ? 5 : 3);
+    }
+  }
+
+  // Amount: counts up from 0.6 s to 1.8 s, to the right of the coin
+  long shown = satsEarned;
+  if (t < 600) shown = 0;
+  else if (t < 1800) shown = (long)satsEarned * (long)(t - 600) / 1200;
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(87, 5, celebrationAmountText(display, shown));
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(87, 24, isTransfer ? "sats received" : "sats earned");
+
+  // The reason, on the bottom line: slides in, or scrolls through when it's long
+  if (t >= CELEB_REASON_AT) {
+    unsigned long rt = t - CELEB_REASON_AT;
+    if (!scrolls) {
+      int slide = rt < 400 ? (int)(40 * (400 - rt) / 400) : 0;
+      display.drawString(64 + slide, 51, reason);
+    } else {
+      long x = 128 - (long)(rt * CELEB_SCROLL_PX_PER_S / 1000);
+      long endX = 124 - reasonW;  // where the end of the text is on screen
+      if (x < endX) x = endX;
+      display.setTextAlignment(TEXT_ALIGN_LEFT);
+      display.drawString((int)x, 51, reason);
+    }
+  }
+
   display.display();
+}
+
+// Paired: "<name> Connected!" over the pet, who hops for joy (three hops,
+// then a little wiggle through its idle gestures) with sparkles twinkling on
+// both sides. The light blinks along and a bright rising tune plays (always:
+// someone is right there setting the pet up, so not held for quiet hours).
+static const ToneNote PET_CONNECTED_TUNE[] = {
+  {784, 90}, {0, 20}, {988, 90}, {0, 20}, {1175, 90}, {0, 20}, {1568, 160}, {0, 50},
+  {1319, 90}, {0, 20}, {1568, 320}
+};
+static const unsigned long PET_CONNECTED_MS = 4500;
+
+void showPetConnected(SSD1306Wire &display, const String &petName) {
+  PetKind kind = currentPetKind();
+  const PetSpriteAnim &anim = getPetSpriteAnim(kind, ANIM_DEFAULT);
+  int frames = getPetAnimFrameCount(kind, ANIM_DEFAULT);
+
+  // The title: big if it fits, else small, else the name cut short
+  String name = petName.length() ? petName : String("Pet");
+  const char *tail = " Connected!";
+  const uint8_t *font = ArialMT_Plain_16;
+  display.setFont(font);
+  if (display.getStringWidth(name + tail) > 126) {
+    font = ArialMT_Plain_10;
+    display.setFont(font);
+    if (display.getStringWidth(name + tail) > 126) {
+      while (name.length() > 1 && display.getStringWidth(name + ".." + tail) > 126) name.remove(name.length() - 1);
+      name += "..";
+    }
+  }
+  String title = name + tail;
+  bool big = font == ArialMT_Plain_16;
+
+  // Pet: centred, just under the title (its feet may touch the bottom edge)
+  const int px = (128 - anim.width) / 2;
+  const int restY = big ? 16 : 13;
+
+  // Sparkles in the side margins, left and right of the pet
+  static const int8_t sparks[10][2] = {{8, 24}, {22, 36}, {6, 48}, {26, 56}, {18, 18},
+                                       {120, 24}, {106, 36}, {122, 48}, {102, 56}, {110, 18}};
+
+  soundPlay(PET_CONNECTED_TUNE, (uint8_t)(sizeof(PET_CONNECTED_TUNE) / sizeof(PET_CONNECTED_TUNE[0])), false);
+  unsigned long start = millis();
+  long lastStep = -1;
+  for (;;) {
+    unsigned long t = millis() - start;
+    if (t >= PET_CONNECTED_MS) break;
+    esp_task_wdt_reset();
+    soundUpdate();
+    digitalWrite(RGB_LED, (t % 400) < 200 ? HIGH : LOW);
+
+    long step = (long)(t / 40);  // ~25 frames a second
+    if (step != lastStep) {
+      lastStep = step;
+      display.clear();
+
+      // Three hops of 450 ms each in the first 1.6 s (a little squash-free
+      // arc, 6 px high), then the idle gestures play while it bobs
+      int y = restY, frame = 0;
+      if (t >= 200 && t < 1550) {
+        unsigned long h = (t - 200) % 450;
+        float u = h / 450.0f;               // 0..1 through one hop
+        y = restY - (int)(20.0f * u * (1.0f - u) + 0.5f);  // peak 5 px
+      } else if (t >= 1550) {
+        unsigned long g = t - 1550;
+        frame = frames > 1 ? 1 + (int)((g / 220) % (unsigned long)(frames - 1)) : 0;
+        y = restY - ((g % 900) < 450 ? 1 : 0);
+      }
+      display.drawXbm(px, y, anim.width, anim.height, getPetSprite(kind, ANIM_DEFAULT, frame));
+
+      // Sparkles: pop in after the first hop, twinkling big and small
+      if (t >= 300) {
+        for (int k = 0; k < 10; k++) {
+          if (((t / 160) + k) % 3 == 0) continue;
+          int x = sparks[k][0], sy = sparks[k][1];
+          bool large = ((t / 320) + k) % 2;
+          display.drawHorizontalLine(x - (large ? 2 : 1), sy, large ? 5 : 3);
+          display.drawVerticalLine(x, sy - (large ? 2 : 1), large ? 5 : 3);
+          if (large) {  // a little glint on the diagonals
+            display.setPixel(x - 2, sy - 2);
+            display.setPixel(x + 2, sy - 2);
+            display.setPixel(x - 2, sy + 2);
+            display.setPixel(x + 2, sy + 2);
+          }
+        }
+      }
+
+      // Title on top, over a cleared band so the hop never runs into it
+      display.setColor(BLACK);
+      display.fillRect(0, 0, 128, big ? 16 : 12);
+      display.setColor(WHITE);
+      display.setFont(font);
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawString(64, 0, title);
+      display.display();
+    }
+    delay(10);
+  }
+  digitalWrite(RGB_LED, LOW);
+  soundFinish();
 }
 
 void initPet(String petType) {
@@ -776,6 +1089,13 @@ static void trackBalanceChange(int satoshis) {
   oldBalance = satoshis;
 }
 
+// Offline: the last try to join the saved Wi-Fi failed (e.g. away from home).
+// A hold on the pet screen then opens Wi-Fi setup, so the screens say so.
+static bool offlineNeedsWifi() {
+  extern bool wifiLastConnectFailed;
+  return wifiLastConnectFailed && WiFi.status() != WL_CONNECTED;
+}
+
 void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPercent) {
   unsigned long funcStart = millis();
 
@@ -783,7 +1103,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   
   // Check if we should show celebration
   if (showCelebration) {
-    if (millis() - celebrationStart < CELEBRATION_DURATION) {
+    if (millis() - celebrationStart < celebrationDuration) {
       renderCelebration(display);
       return; // Skip normal display
     } else {
@@ -840,6 +1160,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   static const uint8_t ICON_UPLOAD[] = {    // up arrow: feedings/scores waiting to upload
     0x10, 0x00, 0x38, 0x00, 0x54, 0x00, 0x92, 0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00, 0xFE, 0x00 };
   extern bool wifiConnecting;
+  extern bool wifiLastConnectFailed;
   extern bool syncPending;
   extern bool syncAttempted;
   const uint8_t* statusIcon = nullptr;
@@ -847,8 +1168,8 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
     // Syncing (e.g. just woke up): animated ". .. ..." rather than a warning
     int dots = (millis() / 400) % 3 + 1;
     for (int i = 0; i < dots; i++) display.fillRect(128 - 18 - 11 + i * 3, 5, 2, 2);
-  } else if (WiFi.status() != WL_CONNECTED) {
-    statusIcon = ICON_WIFI_OFF;                 // couldn't connect
+  } else if (wifiLastConnectFailed && WiFi.status() != WL_CONNECTED) {
+    statusIcon = ICON_WIFI_OFF;                 // the last connect attempt failed
   } else if (getPendingSpendCount() || getPendingGameScoreCount()) {
     statusIcon = ICON_UPLOAD;
   } else if (syncAttempted && !lastSyncSucceeded) {
@@ -925,7 +1246,10 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
     satsText += " \xB7 $" + String(roundedUsd);  // \xB7 is the interpunct (·)
   }
 
-  display.drawString(0, 54, satsText);
+  // Offline: every other 3 s the bottom line says how to get back on Wi-Fi
+  // (a hold on this screen opens Wi-Fi setup)
+  bool wifiHint = offlineNeedsWifi() && (millis() / 3000) % 2 == 1;
+  display.drawString(0, 54, wifiHint ? String("Hold for Wi-Fi") : satsText);
 
   // Right side: Draw pet sprite - position and size vary by pet type/animation
   PetKind kind = currentPetKind();
@@ -968,7 +1292,7 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
   display.setFont(ArialMT_Plain_16);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
   
-  String options[] = {"Home", "Play", "Feed", "Jobs"};
+  String options[] = {"Home", "Play", "Eat", "Jobs"};
   
   // Grid positions: [index] = {x, y}
   // Row 0: y=12, Row 1: y=36 (vertically centered)
@@ -988,7 +1312,8 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
   
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  if (holdHintsVisible()) display.drawString(64, 50, "Tap: next  Hold: pick");
+  if (offlineNeedsWifi()) display.drawString(64, 50, "No Wi-Fi? Hold on pet");
+  else if (holdHintsVisible()) display.drawString(64, 50, "Tap: next  Hold: pick");
   display.display();
 }
 
@@ -1409,7 +1734,7 @@ void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool ha
     String stats = "-" + String(option.coinCost) + "c · +" + String(option.fullnessPercent) + "f";
     display.drawString(64, 44, stats);
   } else {
-    display.drawString(64, 10, "Feed Failed");
+    display.drawString(64, 10, "Couldn't eat");
     display.setFont(ArialMT_Plain_10);
     if (!hadEnoughCoins) {
       int localCoins = getLocalCoins();
@@ -1477,35 +1802,20 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood) {
   display.display();
 }
 
-static void flashRgbLed(int times, int onMs, int offMs) {
-  for (int i = 0; i < times; i++) {
-    digitalWrite(RGB_LED, HIGH);
-    delay(onMs);
-    digitalWrite(RGB_LED, LOW);
-    delay(offMs);
-  }
-  digitalWrite(RGB_LED, LOW);
-}
 
 // Same notes and gaps as the old tone()+delay() loops (freq 0 = rest).
 static const ToneNote HIGH_SCORE_MELODY[] = {
-  {988, 120}, {0, 40}, {1175, 120}, {0, 40}, {1319, 150}, {0, 40}, {1568, 220}, {0, 40}
+  {988, 120}, {0, 40}, {1175, 120}, {0, 40}, {1319, 150}, {0, 40}, {1568, 220}, {0, 60},
+  {1319, 110}, {0, 30}, {1568, 110}, {0, 30}, {2093, 360}
 };
 static const ToneNote GAME_OVER_WOMP[] = {
   {392, 200}, {0, 60}, {330, 220}, {0, 60}, {262, 300}, {0, 60}
 };
 
-// The game-over sequence is a blocking UI flow (delay()-based LED flashes and
-// result screens), so the loop-driven sequencer would not advance during it;
-// play these to completion like before. Game sounds play during quiet hours:
-// someone is playing, so they aren't an unprompted alert.
-static void playHighScoreCelebrationTone() {
-  soundPlayBlocking(HIGH_SCORE_MELODY, (uint8_t)(sizeof(HIGH_SCORE_MELODY) / sizeof(HIGH_SCORE_MELODY[0])), false);
-}
+// Played by the game-over screens, which service the sequencer themselves.
+// Game sounds play during quiet hours: someone is playing, so they aren't an
+// unprompted alert.
 
-static void playGameOverWomp() {
-  soundPlayBlocking(GAME_OVER_WOMP, (uint8_t)(sizeof(GAME_OVER_WOMP) / sizeof(GAME_OVER_WOMP[0])), false);
-}
 
 static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &response) {
   display.clear();
@@ -1521,10 +1831,12 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
   for (int i = 0; i < response.leaderboardCount && i < 5; i++) {
     const LeaderboardEntry &entry = response.leaderboard[i];
     String line = String(entry.rank) + ". ";
-    if (entry.isYou) {
-      line += "You";
+    // Every row shows the pet's name, this pet's own too (the server sends
+    // it; the pet's own name stands in if it didn't)
+    if (entry.petName.length() > 0 && !(entry.isYou && (entry.petName == "Pet" || entry.petName == "You"))) {
+      line += entry.petName;
     } else {
-      line += entry.petName.length() > 0 ? entry.petName : "Pet";
+      line += entry.isYou && ganamosConfig.petName.length() > 0 ? ganamosConfig.petName : "Pet";
     }
     if (line.length() > 18) {
       line = line.substring(0, 18);
@@ -1547,7 +1859,11 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
     display.drawLine(0, y, 127, y);
     y += 4;
     const LeaderboardEntry &me = response.personalEntry;
-    String line = "#" + String(me.rank) + " You";
+    String name = me.petName.length() > 0 && me.petName != "Pet" && me.petName != "You"
+                      ? me.petName
+                      : (ganamosConfig.petName.length() > 0 ? ganamosConfig.petName : String("Pet"));
+    String line = "#" + String(me.rank) + " " + name;
+    if (line.length() > 18) line = line.substring(0, 18);
     display.drawString(4, y, line);
     display.setTextAlignment(TEXT_ALIGN_RIGHT);
     display.drawString(124, y, String(me.score));
@@ -1645,157 +1961,266 @@ struct FlapDebouncedButton {
 };
 
 void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available) {
+  // Everything inside the 64 px: two big lines, then need / have on one line
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(64, 2, "Not enough");
+  display.drawString(64, 20, "coins!");
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(64, 44, "Need " + String(required) + ", have " + String(available));
+  display.display();
+}
+
+// ---- Game over and celebrations ----
+// Every wait here ends early on a button press, so nobody feels stuck. The
+// only part that can't be cut short is sending the score (one web request);
+// the screen says so meanwhile.
+extern bool anyButtonDown();
+
+// Waits up to `ms` (sound and watchdog serviced), returning true if the button
+// was pressed after `minMs`. A press already held when it starts must be let go
+// first, so a press from the game doesn't skip the screen.
+static bool waitOrPress(unsigned long ms, unsigned long minMs = 400) {
+  unsigned long start = millis();
+  bool armed = !anyButtonDown();
+  while (millis() - start < ms) {
+    bool down = anyButtonDown();
+    if (!down) armed = true;
+    else if (armed && millis() - start >= minMs) {
+      while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+      return true;
+    }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(10);
+  }
+  return false;
+}
+
+// Draws `text` centred at y with each letter dropping in from above, one after
+// another (letter i starts at i*gapMs, falls in fallMs with a small bounce).
+static void drawDroppingText(SSD1306Wire &display, const String &text, int y, unsigned long t,
+                             unsigned long gapMs, unsigned long fallMs) {
+  int w = display.getStringWidth(text);
+  int x = 64 - w / 2;
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  for (unsigned int i = 0; i < text.length(); i++) {
+    String ch = text.substring(i, i + 1);
+    int cw = display.getStringWidth(ch);
+    long lt = (long)t - (long)(i * gapMs);
+    if (lt > 0) {
+      int dy;
+      if (lt >= (long)fallMs) dy = 0;
+      else {
+        float u = lt / (float)fallMs;                    // 0..1
+        float fall = 1.0f - u;                           // from above
+        dy = (int)(-(y + 16) * fall * fall);             // ease in
+        if (u > 0.75f) dy = (int)(-3.0f * sinf((u - 0.75f) / 0.25f * 3.14159f));  // little bounce
+      }
+      display.drawString(x, y + dy, ch);
+    }
+    x += cw;
+  }
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+}
+
+// "GAME OVER" drops in letter by letter, the score counts up big in the
+// middle, then the happiness line. statusLine replaces the bottom line
+// (e.g. "Saving score...").
+static void drawGameOverFrame(SSD1306Wire &display, unsigned long t, int score, const String &bottom) {
   display.clear();
   display.setFont(ArialMT_Plain_16);
+  drawDroppingText(display, "GAME OVER", 2, t, 60, 280);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  display.drawString(64, 8, "Not Enough");
-  display.drawString(64, 26, "Coins!");
-  
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 46, "Need: " + String(required) + " coins");
-  display.drawString(64, 56, "Have: " + String(available) + " coins");
-  
+  if (t >= 650) {
+    long shown = t >= 1150 ? score : (long)score * (long)(t - 650) / 500;
+    display.setFont(ArialMT_Plain_24);
+    display.drawString(64, 19, String(shown));
+  }
+  if (t >= 1250) {
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 51, bottom);
+  }
   display.display();
+}
+
+static void playGameOverIntro(SSD1306Wire &display, int score, const String &bottom) {
+  soundPlay(GAME_OVER_WOMP, (uint8_t)(sizeof(GAME_OVER_WOMP) / sizeof(GAME_OVER_WOMP[0])), false);
+  unsigned long start = millis();
+  long lastStep = -1;
+  while (true) {
+    unsigned long t = millis() - start;
+    if (t > 1500) break;
+    digitalWrite(RGB_LED, (t / 150) % 2 ? HIGH : LOW);
+    long step = (long)(t / 40);
+    if (step != lastStep) { lastStep = step; drawGameOverFrame(display, t, score, bottom); }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  digitalWrite(RGB_LED, LOW);
+  drawGameOverFrame(display, 99999, score, bottom);
+}
+
+// Confetti for the celebrations: bits of paper falling and swaying
+static void drawConfetti(SSD1306Wire &display, unsigned long t) {
+  for (int i = 0; i < 26; i++) {
+    unsigned long period = 1400 + (i * 137) % 900;
+    unsigned long lt = (t + (unsigned long)i * 211) % period;
+    int x = (i * 53 + 7) % 128 + (int)(4 * sinf((lt / 180.0f) + i));
+    int y = -4 + (int)(68L * (long)lt / (long)period);
+    if ((i % 3) == 0) display.fillRect(x, y, 2, 2);
+    else if ((i % 3) == 1) display.drawHorizontalLine(x, y, 3);
+    else display.drawVerticalLine(x, y, 3);
+  }
+}
+
+static void twinkle(SSD1306Wire &display, int x, int y, bool big) {
+  display.drawHorizontalLine(x - (big ? 3 : 1), y, big ? 7 : 3);
+  display.drawVerticalLine(x, y - (big ? 3 : 1), big ? 7 : 3);
+}
+
+// kind: 0 = new high score (#1, a trophy), 1 = top 5 (a medal with the rank),
+// 2 = personal best (a star). The icon bounces up on the left with twinkles
+// round it, confetti falls, the words sit on the right. Ends early on a press.
+static void playCelebration(SSD1306Wire &display, int kind, int score, int rank) {
+  soundPlay(HIGH_SCORE_MELODY, (uint8_t)(sizeof(HIGH_SCORE_MELODY) / sizeof(HIGH_SCORE_MELODY[0])), false);
+  // Big words that fit beside the icon (about 80 px), the score under them
+  const char *l1 = kind == 0 ? "HIGH" : kind == 1 ? "TOP 5!" : "NEW";
+  const char *l2 = kind == 0 ? "SCORE!" : kind == 1 ? "" : "BEST!";
+  String l3 = kind == 1 ? ("Rank #" + String(rank) + " (" + String(score) + ")") : String(score);
+  unsigned long start = millis();
+  bool armed = !anyButtonDown();
+  long lastStep = -1;
+  while (true) {
+    unsigned long t = millis() - start;
+    if (t > 4200) break;
+    bool down = anyButtonDown();
+    if (!down) armed = true;
+    else if (armed && t > 700) { while (anyButtonDown()) { esp_task_wdt_reset(); delay(10); } break; }
+    digitalWrite(RGB_LED, (t / 120) % 2 ? HIGH : LOW);
+    long step = (long)(t / 40);
+    if (step != lastStep) {
+      lastStep = step;
+      display.clear();
+      drawConfetti(display, t);
+      // The icon rises from below with a bounce, then bobs
+      int iw = kind == 0 ? TROPHY_W : kind == 1 ? MEDAL_W : STAR_W;
+      int ih = kind == 0 ? TROPHY_H : kind == 1 ? MEDAL_H : STAR_H;
+      int restY = (64 - ih) / 2;
+      int y;
+      if (t < 420) {
+        float u = t / 420.0f;
+        y = restY + (int)((64 - restY) * (1 - u) * (1 - u)) - (int)(8 * sinf(u * 3.14159f));
+      } else {
+        y = restY + (int)(2 * sinf((t - 420) / 260.0f));
+      }
+      int ix = 24 - iw / 2;
+      display.setColor(BLACK);
+      display.fillRect(ix - 2, y - 2, iw + 4, ih + 4);
+      display.setColor(WHITE);
+      const unsigned char *bmp = kind == 0 ? trophy_xbm : kind == 1 ? medal_xbm : star_xbm;
+      display.drawXbm(ix, y, iw, ih, bmp);
+      if (kind == 1) {  // the rank on the medal
+        display.setColor(BLACK);
+        display.setFont(ArialMT_Plain_10);
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.drawString(ix + iw / 2, y + 17, String(rank));
+        display.setColor(WHITE);
+      }
+      if (t > 300) {
+        twinkle(display, ix - 2, y + 4, (t / 200) % 2);
+        twinkle(display, ix + iw + 2, y + 2, (t / 200 + 1) % 2);
+        twinkle(display, ix + iw, y + ih - 2, (t / 260) % 2);
+      }
+      // Words on the right, each popping in
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      int cx = 88;
+      int wordsW = 76;
+      display.setColor(BLACK);
+      display.fillRect(cx - wordsW / 2, 0, wordsW, 64);
+      display.setColor(WHITE);
+      display.setFont(ArialMT_Plain_16);
+      if (t > 250) display.drawString(cx, l2[0] ? 4 : 10, l1);
+      if (t > 450 && l2[0]) display.drawString(cx, 22, l2);
+      if (t > 700) {
+        display.setFont(l3.length() > 8 ? ArialMT_Plain_10 : ArialMT_Plain_16);
+        display.drawString(cx, l3.length() > 8 ? 36 : 42, l3);
+      }
+      display.display();
+    }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  digitalWrite(RGB_LED, LOW);
 }
 
 // Shared end of every scored game (Flappy, Pickleball solo, Sat Catcher):
-// +10 happiness for playing, "Game Over" with the score, then the score goes
-// to that game's leaderboard (queued if offline). A top-5 or personal-best
-// score earns +20 more and shows the board. Saves the pet stats; returns the
-// base happiness added.
+// +10 happiness for playing, an animated "GAME OVER" with the score, then the
+// score goes to that game's leaderboard (queued if offline). A top-5 or
+// personal-best score earns +20 more and a celebration (a top-5 one also shows
+// the board); a score of 0 never does. Every screen after the score is sent
+// can be left with a press. Saves the pet stats; returns the base happiness.
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
-  // Base happiness reward for playing the game (always get +10 for playing)
   int happinessIncrease = 10;
   Serial.printf("Game %s played! Score: %d Base happiness: +10\n", petGameApiName(game), score);
-  
-  // Apply base happiness increase
   int oldHappiness = petStats.happiness;
   petStats.happiness = min(100, petStats.happiness + happinessIncrease);
   Serial.println("Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness));
-  // Stats are saved once below, after any leaderboard bonus is applied.
-  
-  display.clear();
-  display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 15, "Game Over!");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 35, "Score: " + String(score));
-  if (happinessIncrease > 0) {
-    display.drawString(64, 48, "Happiness +" + String(happinessIncrease));
-  } else {
-    display.drawString(64, 48, "Try again!");
-  }
-  display.display();
 
-  playGameOverWomp();
-  flashRgbLed(4, 90, 55);
+  String happyLine = "Happiness +" + String(happinessIncrease);
+  bool canSend = false;
+  #ifndef WOKWI_SIMULATOR
+  canSend = ganamosConfig.deviceId.length() > 0;
+  #endif
+  // While the score is sent the bottom line says so (the request blocks)
+  playGameOverIntro(display, score, canSend ? String("Saving score...") : happyLine);
 
   GameScoreResponse leaderboardResponse;
   bool leaderboardSuccess = false;
-
-  #ifdef WOKWI_SIMULATOR
-  // Simulator runs must be deterministic and never write test scores to the
-  // production service.
-  leaderboardSuccess = false;
-  #else
-  if (ganamosConfig.deviceId.length() > 0) {
+  if (canSend) {
     leaderboardSuccess = submitGameScore(score, leaderboardResponse, game);
+    drawGameOverFrame(display, 99999, score, happyLine);
   } else {
-    Serial.println("Skipping leaderboard submission - missing deviceId");
+    Serial.println("Skipping leaderboard submission - missing deviceId (or simulator)");
   }
-  #endif
 
-  // Check if score made it into top 5 global leaderboard
-  if (leaderboardSuccess && leaderboardResponse.isNewHighScore) {
-    Serial.println("🎯 Made it into top 5! Rank #" + String(leaderboardResponse.currentScoreRank));
-    
-    // Bonus happiness for making top 5 (+20, total +30 with base)
+  // What the server's flags mean: isNewHighScore = this score entered the
+  // game's top 5 (not necessarily #1); isPersonalBest = beat this pet's best.
+  bool scored = score > 0;
+  bool topFive = scored && leaderboardSuccess && leaderboardResponse.isNewHighScore;
+  bool personalBest = scored && leaderboardSuccess && !topFive && leaderboardResponse.isPersonalBest;
+
+  if (topFive || personalBest) {
     oldHappiness = petStats.happiness;
     petStats.happiness = min(100, petStats.happiness + 20);
-    Serial.println("🎉 Top 5 bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20 bonus)");
-    
-    playHighScoreCelebrationTone();
-    flashRgbLed(6, 120, 60);
-
-    display.clear();
-    display.setFont(ArialMT_Plain_16);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 10, "New High Score!");
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 32, "Score: " + String(score));
-    if (leaderboardResponse.currentScoreRank > 0) {
-      display.drawString(64, 46, "Rank #" + String(leaderboardResponse.currentScoreRank));
+    Serial.println("🎉 Bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20)");
+    // A short look at the score first, then the party
+    waitOrPress(900, 200);
+    int rank = leaderboardResponse.currentScoreRank;
+    playCelebration(display, topFive ? (rank == 1 ? 0 : 1) : 2, score, rank);
+    if (topFive) {
+      renderLeaderboard(display, leaderboardResponse);
+      waitOrPress(5000);
     }
-    display.display();
-    delay(2000);
-
-    renderLeaderboard(display, leaderboardResponse);
-    delay(4000);
-  } 
-  // Check if it's a new personal best (but not in top 5)
-  else if (leaderboardSuccess && leaderboardResponse.isPersonalBest) {
-    Serial.println("🎯 New personal best!");
-    
-    // Bonus happiness for personal best (+20, total +30 with base)
-    oldHappiness = petStats.happiness;
-    petStats.happiness = min(100, petStats.happiness + 20);
-    Serial.println("🎉 Personal best bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20 bonus)");
-    
-    playHighScoreCelebrationTone();
-    flashRgbLed(3, 120, 60);
-
-    display.clear();
-    display.setFont(ArialMT_Plain_16);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 10, "Personal Best!");
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 32, "Score: " + String(score));
-    display.display();
-    delay(2000);
-  } 
-  else if (!leaderboardSuccess) {
-    Serial.println("Leaderboard submission failed after game over.");
-    delay(1200);
   } else {
-    delay(1500);
+    waitOrPress(leaderboardSuccess ? 2500 : 2000);
   }
 
-  // Single NVS write for the base reward plus any leaderboard bonus.
   savePetStats();
-
   int batteryPct = getBatteryPercentage();
   renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
   digitalWrite(RGB_LED, LOW);
-
   return happinessIncrease;
 }
 
-int handleLightningGame(SSD1306Wire &display) {
-  extern GanamosConfig ganamosConfig;
-  extern int getLocalCoins();
-  extern void setLocalCoins(int coins);
-  
-  // Check if we have enough coins for game (use local balance)
-  int localCoins = getLocalCoins();
-  if (localCoins < ganamosConfig.gameCost) {
-    Serial.println("Not enough coins to play game! Need " + String(ganamosConfig.gameCost) + ", have " + String(localCoins));
-    
-    // Show error screen to user
-    renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, localCoins);
-    delay(2500); // Show error for 2.5 seconds
-    
-    return 0;
-  }
-  
-  // Spend coins locally (offline-first)
-  extern bool spendCoinsLocal(int amount, const char* action);
-  Serial.println("Spending " + String(ganamosConfig.gameCost) + " coins to play game (current coins: " + String(localCoins) + ")");
-  if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) {
-    Serial.println("Failed to spend coins locally");
-    return 0;
-  }
-  
+void (*roomTurnScoreHook)(int score) = nullptr;
+
+// One Flappy Pet run on the current course (courseRngSeed first). Returns the
+// score; no coin cost, happiness or leaderboard (callers handle those).
+static int flappyRun(SSD1306Wire &display) {
   Serial.println("Starting Flappy Pet Game!");
   
   // ===== Game constants (tuned for easier start, better progression) =====
@@ -1863,13 +2288,13 @@ int handleLightningGame(SSD1306Wire &display) {
       walls[i].wallHeight = 12;  // First wall: very low (12px) - wall top at y=52, pet at y=48 clears easily
       walls[i].topWallHeight = 0;  // No top wall initially
     } else if (i == 1) {
-      walls[i].wallHeight = random(12, 18);  // Second wall: 12-17px (still easy)
+      walls[i].wallHeight = courseRandom(12, 18);  // Second wall: 12-17px (still easy)
       walls[i].topWallHeight = 0;  // No top wall initially
     } else if (i == 2) {
-      walls[i].wallHeight = random(15, 22);  // Third wall: 15-21px (medium)
+      walls[i].wallHeight = courseRandom(15, 22);  // Third wall: 15-21px (medium)
       walls[i].topWallHeight = 0;  // No top wall initially
     } else {
-      walls[i].wallHeight = random(18, 28);  // Later walls: 18-27px (harder but jumpable)
+      walls[i].wallHeight = courseRandom(18, 28);  // Later walls: 18-27px (harder but jumpable)
       walls[i].topWallHeight = 0;  // No top wall initially
     }
     walls[i].passed = false;
@@ -1919,17 +2344,17 @@ int handleLightningGame(SSD1306Wire &display) {
         
         if (score < SINGLE_WALL_START_SCORE) {
           // Early game: lower walls only
-          walls[i].wallHeight = random(minHeight, maxHeight + 1);
+          walls[i].wallHeight = courseRandom(minHeight, maxHeight + 1);
           walls[i].topWallHeight = 0;
         }
         else if (score < COMBINED_WALL_START_SCORE) {
           // Mid game (15-29): mix of upper-only and lower-only walls
-          bool upperOnly = random(0, 2) == 0; // 50% chance
+          bool upperOnly = courseRandom(0, 2) == 0; // 50% chance
           if (upperOnly) {
             walls[i].wallHeight = 0; // No lower wall
-            walls[i].topWallHeight = random(12, 24); // Upper wall only
+            walls[i].topWallHeight = courseRandom(12, 24); // Upper wall only
           } else {
-            walls[i].wallHeight = random(minHeight, maxHeight + 1); // Lower wall only
+            walls[i].wallHeight = courseRandom(minHeight, maxHeight + 1); // Lower wall only
             walls[i].topWallHeight = 0; // No upper wall
           }
         }
@@ -1940,7 +2365,7 @@ int handleLightningGame(SSD1306Wire &display) {
           const int MAX_WALL_HEIGHT = 18;  // Max height for each wall
           
           // First, decide the gap size (28-36 pixels)
-          int gapSize = random(MIN_GAP, MIN_GAP + 8);
+          int gapSize = courseRandom(MIN_GAP, MIN_GAP + 8);
           
           // Then allocate remaining space to walls
           int availableForWalls = 64 - gapSize;  // e.g., 64 - 30 = 34 pixels for both walls
@@ -1949,8 +2374,8 @@ int handleLightningGame(SSD1306Wire &display) {
           int bottomWallMax = min(MAX_WALL_HEIGHT, availableForWalls / 2);
           int topWallMax = min(MAX_WALL_HEIGHT, availableForWalls / 2);
           
-          walls[i].wallHeight = random(8, bottomWallMax + 1);  // Bottom wall
-          walls[i].topWallHeight = random(6, topWallMax + 1);  // Top wall
+          walls[i].wallHeight = courseRandom(8, bottomWallMax + 1);  // Bottom wall
+          walls[i].topWallHeight = courseRandom(6, topWallMax + 1);  // Top wall
         }
         
         walls[i].passed = false;
@@ -2017,11 +2442,48 @@ int handleLightningGame(SSD1306Wire &display) {
     display.drawString(0, 0, "Score: " + String(score));
     display.display();
 
+    soundUpdate();        // a note left playing must still end
+    if (roomTurnScoreHook) roomTurnScoreHook(score);
     esp_task_wdt_reset(); // Feed watchdog during game loop
     delay(16); // ~60 FPS
   }
   
+  return score;
+}
+
+int handleLightningGame(SSD1306Wire &display) {
+  extern GanamosConfig ganamosConfig;
+  extern int getLocalCoins();
+  extern void setLocalCoins(int coins);
+  
+  // Check if we have enough coins for game (use local balance)
+  int localCoins = getLocalCoins();
+  if (localCoins < ganamosConfig.gameCost) {
+    Serial.println("Not enough coins to play game! Need " + String(ganamosConfig.gameCost) + ", have " + String(localCoins));
+    
+    // Show error screen to user
+    renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, localCoins);
+    delay(2500); // Show error for 2.5 seconds
+    
+    return 0;
+  }
+  
+  // Spend coins locally (offline-first)
+  extern bool spendCoinsLocal(int amount, const char* action);
+  Serial.println("Spending " + String(ganamosConfig.gameCost) + " coins to play game (current coins: " + String(localCoins) + ")");
+  if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) {
+    Serial.println("Failed to spend coins locally");
+    return 0;
+  }
+  
+  courseRngSeed(0);  // solo: a fresh course
+  int score = flappyRun(display);
   return finishGameWithScore(display, GAME_FLAPPY, score);
+}
+
+int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed) {
+  courseRngSeed(seed);  // same course as everyone else in the room
+  return flappyRun(display);
 }
 
 static bool anyButtonDownForGame() {
@@ -2043,17 +2505,9 @@ static const unsigned char SC_HEART[] PROGMEM = {0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0
 // 7x7 rock
 static const unsigned char SC_ROCK[] PROGMEM = {0x1C, 0x3E, 0x7B, 0x7F, 0x6F, 0x3E, 0x1C};
 
-int handleSatCatcherGame(SSD1306Wire &display) {
-  extern GanamosConfig ganamosConfig;
-  extern int getLocalCoins();
-  int localCoins = getLocalCoins();
-  if (localCoins < ganamosConfig.gameCost) {
-    renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, localCoins);
-    delay(2500);
-    return 0;
-  }
-  extern bool spendCoinsLocal(int amount, const char* action);
-  if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) return 0;
+// One Sat Catcher run on the current course (courseRngSeed first). Returns
+// the score; no coin cost, happiness or leaderboard.
+static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   Serial.println(F("Starting Sat Catcher"));
 
   const int GROUND_Y = 62;             // ground line
@@ -2094,6 +2548,7 @@ int handleSatCatcherGame(SSD1306Wire &display) {
   unsigned long hurtUntil = 0;   // brief blink after a rock hit
   unsigned long nextSpawn = millis() + 600;
   unsigned long lastFrame = millis();
+  int spawned = 0;  // items dropped so far (shared-course difficulty)
 
   while (lives > 0) {
     unsigned long now = millis();
@@ -2105,16 +2560,20 @@ int handleSatCatcherGame(SSD1306Wire &display) {
     lastFrame = now;
     esp_task_wdt_reset();
     soundUpdate();
+    if (roomTurnScoreHook) roomTurnScoreHook(score);
 
     // Input: one turn per press (either button)
     bool pressed = (debounceUpdate(bExt, now) == 1) | (debounceUpdate(bPrg, now) == 1);
     if (pressed) dir = -dir;
 
-    // Difficulty ramps with the score
-    float petSpeed  = min(2.8f, 1.5f + score * 0.04f);
-    float fallSpeed = min(2.2f, 0.8f + score * 0.04f);
-    unsigned long spawnMs = (unsigned long)max(320, 950 - score * 18);
-    int rockChance = min(45, 22 + score);
+    // Difficulty ramps with the score. On a shared (room) course it ramps with
+    // the number of items dropped instead, so every player gets the same
+    // sequence of sats and rocks at the same pace whatever they catch.
+    float level = sharedCourse ? spawned * 0.6f : (float)score;
+    float petSpeed  = min(2.8f, 1.5f + level * 0.04f);
+    float fallSpeed = min(2.2f, 0.8f + level * 0.04f);
+    unsigned long spawnMs = (unsigned long)max(320, 950 - (int)(level * 18));
+    int rockChance = min(45, 22 + (int)level);
 
     petX += dir * petSpeed;
     if (petX <= 0) { petX = 0; dir = 1; }
@@ -2124,8 +2583,9 @@ int handleSatCatcherGame(SSD1306Wire &display) {
       for (int i = 0; i < MAX_ITEMS; i++) {
         if (!items[i].active) {
           items[i].active = true;
-          items[i].rock = random(0, 100) < rockChance;
-          items[i].x = random(0, 128 - ITEM);
+          items[i].rock = courseRandom(0, 100) < rockChance;
+          items[i].x = courseRandom(0, 128 - ITEM);
+          spawned++;
           items[i].y = 12 - ITEM;
           break;
         }
@@ -2196,7 +2656,28 @@ int handleSatCatcherGame(SSD1306Wire &display) {
     delay(10);
   }
   Serial.printf("Sat Catcher over: %d sats\n", score);
+  return score;
+}
+
+int handleSatCatcherGame(SSD1306Wire &display) {
+  extern GanamosConfig ganamosConfig;
+  extern int getLocalCoins();
+  int localCoins = getLocalCoins();
+  if (localCoins < ganamosConfig.gameCost) {
+    renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, localCoins);
+    delay(2500);
+    return 0;
+  }
+  extern bool spendCoinsLocal(int amount, const char* action);
+  if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) return 0;
+  courseRngSeed(0);  // solo: a fresh course
+  int score = satCatcherRun(display, false);
   return finishGameWithScore(display, GAME_SATCATCHER, score);
+}
+
+int playSatCatcherRoomTurn(SSD1306Wire &display, uint32_t seed) {
+  courseRngSeed(seed);
+  return satCatcherRun(display, true);
 }
 
 // Pet stats persistence (single checksummed NVS record)

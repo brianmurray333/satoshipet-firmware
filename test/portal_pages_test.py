@@ -1,0 +1,70 @@
+"""Host checks of the WiFi setup portal pages (satoshi_pet_heltec/portal_pages.cpp).
+Run: python3 test/portal_pages_test.py (requires clang++ or g++).
+Network names are broadcast by anyone nearby, so a hostile SSID must never
+reach a page unescaped.
+"""
+from pathlib import Path
+import shutil, subprocess, tempfile
+
+root = Path(__file__).resolve().parents[1] / 'satoshi_pet_heltec'
+main = r'''
+#include "portal_pages.h"
+#include <cassert>
+#include <cstdio>
+static bool has(const std::string &h, const char *s) { return h.find(s) != std::string::npos; }
+int main() {
+  const std::string evil = "<script>x</script>\"'&";
+  std::vector<PortalNet> nets = {{"funnycat", -50, true}, {evil, -70, true}, {"Cafe", -85, false}};
+  std::string p = portalPageNetworks(nets, false, "");
+  assert(!has(p, "<script>x"));
+  assert(has(p, "&lt;script&gt;x&lt;/script&gt;&quot;&#39;&amp;"));
+  assert(has(p, "/join?s=%3Cscript%3Ex%3C%2Fscript%3E%22%27%26"));
+  assert(has(p, "/join?s=Cafe&amp;open=1"));
+  assert(has(p, "class='bars s3'") && has(p, "class='bars s2'") && has(p, "class='bars s1'"));
+  assert(has(p, "Don't see your network?") && has(p, "href='/scan'"));
+  assert(!has(p, "No AP set"));
+  assert(has(p, "Set up your pet") && has(p, "class='pet'") && has(p, "2.4&nbsp;GHz"));
+  // Error text is escaped too (it can contain the SSID)
+  p = portalPageNetworks(nets, false, "Couldn't join " + evil);
+  assert(!has(p, "<script>x") && has(p, "role='alert'"));
+  // Scanning: spinner and auto-reload, no refresh link
+  p = portalPageNetworks({}, true, "");
+  assert(has(p, "http-equiv='refresh'") && !has(p, "href='/scan'"));
+  // Password page: SSID escaped in the heading and the hidden field
+  p = portalPagePassword(evil, true);
+  assert(!has(p, "<script>x") && has(p, "value='&lt;script&gt;"));
+  assert(has(p, "class='pw'") && !has(p, "type='password'") && has(p, "disabled>Join"));
+  p = portalPagePassword("Cafe", false);
+  assert(!has(p, "class='pw'") && has(p, "no password"));
+  p = portalPageConnecting(evil);
+  assert(!has(p, "<script>x"));
+  // Once joined, the page points the phone back to Ganamos
+  assert(has(p, "fetch('/status'") && has(p, "https://ganamos.earth/connect-pet?from=pet") && has(p, "Open Ganamos"));
+  // Each status check times out, so a stalled request can't stop the page
+  assert(has(p, "AbortController") && has(p, "id='k' hidden") && has(p, "var ok=0"));
+  // Already joined (the phone's sheet reloaded): success shows straight away
+  p = portalPageConnecting("funnycat", true);
+  assert(has(p, "id='w' hidden") && !has(p, "id='k' hidden") && has(p, "var ok=1") && has(p, "Your pet is online"));
+  // In the iPhone setup sheet no outside site loads: it says tap Done, and the
+  // link to Ganamos only shows in a normal browser
+  assert(has(p, "Tap Done") && has(p, "id='g' style='display:none'") && has(p, "Safari"));
+  assert(portalUrlEncode("a b/c") == "a%20b%2Fc");
+  assert(portalHtmlEscape(std::string("a\x01" "b")) == "a&#65533;b");
+  // Form/query decoding
+  assert(portalFormValue("s=fun+ny%26cat&p=a%3Db", "s") == "fun ny&cat");
+  assert(portalFormValue("s=fun+ny%26cat&p=a%3Db", "p") == "a=b");
+  assert(portalFormValue("s=x", "p").empty() && !portalFormHas("s=x", "p"));
+  assert(portalFormHas("s=x&open=1", "open") && portalFormHas("open", "open"));
+  assert(portalFormValue("s=%zz%4", "s") == "%zz%4");
+  // Tap feedback script is on every page
+  assert(has(portalPagePassword("x", true), "Joining..."));
+  puts("portal pages ok");
+}
+'''
+cxx = shutil.which('clang++') or shutil.which('g++')
+with tempfile.TemporaryDirectory() as d:
+    t = Path(d) / 't.cpp'
+    t.write_text(main)
+    exe = Path(d) / 't'
+    subprocess.run([cxx, '-std=c++17', '-I', str(root), str(t), str(root / 'portal_pages.cpp'), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

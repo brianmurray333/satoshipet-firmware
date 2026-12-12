@@ -35,6 +35,7 @@ struct GanamosConfig {
   String lastRejectionId;    // ID of last rejected fix (to detect new rejections)
   String rejectionMessage;   // Message to show on rejection
   String rejectionPostTitle; // Post title for rejected fix
+  int openRooms = 0;         // Open game rooms this pet could join (family/groups)
 };
 
 extern GanamosConfig ganamosConfig;
@@ -111,6 +112,10 @@ String formatSatsShort(int sats);
 bool ganamosHttpBegin(HTTPClient& http, const String& path);
 // Closes the shared TLS connection (call when WiFi goes down/off).
 void ganamosHttpReset();
+// Game time: report today's total to Ganamos. Returns 1 when it was saved
+// (limit/bonus/serverSeconds then hold the server's answer), -1 when it
+// never will be (a bad day or an unknown pet), 0 to try again later.
+int postGameTime(const String &day, long seconds, int &limitMin, int &bonusMin, long &serverSeconds);
 // The one long-lived HTTPClient for Ganamos requests. Use it (not a local
 // HTTPClient) so back-to-back requests share one TLS connection: a local
 // HTTPClient closes the shared connection when it goes out of scope, which
@@ -141,5 +146,12 @@ void clearWifiFastConnect();
 // calls WiFi.begin() while a connect is already pending. For user-initiated
 // network actions only.
 bool wifiEnsureConnected(unsigned long timeoutMs);
+
+// Per-device secret that authenticates game-room (bet) requests. The pet makes
+// it, keeps it in NVS and claims it with the server through the config request;
+// game requests send it as X-Device-Secret. Unpairing clears it.
+String gameSecret();
+bool hasGameSecret();   // claimed and accepted by the server
+void clearGameSecret();
 
 #endif

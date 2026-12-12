@@ -27,6 +27,9 @@ enum PetKind : uint8_t {
   PET_TURTLE,
   PET_BUNNY,
   PET_OWL,
+  PET_PANDA,
+  PET_FOX,
+  PET_BEAR,
   PET_KIND_COUNT
 };
 PetKind petKindFromString(const String& petType);
@@ -35,6 +38,7 @@ extern bool showCelebration;
 extern bool showNewJobNotification;
 extern unsigned long newJobNotificationStart;
 extern const unsigned long NEW_JOB_NOTIFICATION_DURATION;
+extern unsigned long newJobDuration;  // this one's length (longer when the title scrolls)
 extern bool showRejection;
 extern unsigned long rejectionStart;
 extern String rejectionMessage;
@@ -62,14 +66,30 @@ int handleLightningGame(SSD1306Wire &display); // Returns happiness increase (0 
 // Sat Catcher: tap to turn the pet around, catch falling sats, dodge rocks.
 // Applies its own happiness reward and leaderboard; returns the reward.
 int handleSatCatcherGame(SSD1306Wire &display);
+
+// Room turns: one run on the room's shared course (same seed for every player).
+// Return the score only: no coin cost, happiness or leaderboard.
+int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed);
+// While set, both room turns call this every frame with the running score
+// (game_rooms uses it to send live scores; it must return quickly).
+extern void (*roomTurnScoreHook)(int score);
+int playSatCatcherRoomTurn(SSD1306Wire &display, uint32_t seed);
 // Shared game-over: +10 happiness, score to the game's leaderboard (game is a
-// PetGame from economy.h), celebration on a top-5/personal best. Returns +10.
+// PetGame from economy.h), celebration on a top-5/personal best with a score
+// above 0 ("New High Score!" only for rank #1). Returns +10.
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);
 
 // Jobs feature
 void handleJobsMenu(SSD1306Wire &display);
 void triggerNewJobNotification(String title, int reward);
 void renderNewJobNotification(SSD1306Wire &display);
+// New jobs that arrive while pairing or during the first-time intro wait;
+// call this when the intro ends to show the one that came in.
+void releaseHeldNewJob();
+// Just paired with the app: "<name> Connected!" on top, the pet hopping
+// happily in the middle with sparkles on both sides, the light blinking and a
+// happy tune. Blocks for about 4.5 s.
+void showPetConnected(SSD1306Wire &display, const String &petName);
 void triggerRejection(String message);
 void renderRejection(SSD1306Wire &display);
 
@@ -80,3 +100,7 @@ extern bool isBatteryCharging();
 extern float getBatteryVoltage();
 
 #endif
+
+// How long the current sats celebration lasts (longer when its text scrolls)
+extern unsigned long celebrationDuration;
+extern unsigned long celebrationStart;

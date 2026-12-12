@@ -24,7 +24,7 @@ jobs:
           arduino-cli core install esp32:esp32@${{ matrix.core }}
       - name: Install libraries
         run: |
-          arduino-cli lib install "WiFiManager@2.0.17" "ArduinoJson@7.4.3"
+          arduino-cli lib install "ArduinoJson@7.4.3"
           LIBDIR="$HOME/Arduino/libraries"
           mkdir -p "$LIBDIR"
           git clone --depth 1 https://github.com/eiannone/Heltec_Esp32_Display "$LIBDIR/Heltec_Esp32_Display"
@@ -55,3 +55,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Power/UX regression checks
         run: python3 test/power_ux_regression.py
+      - name: Setup portal page checks
+        run: python3 test/portal_pages_test.py
