@@ -125,6 +125,7 @@
   bool hadSavedConfigOnBoot = false; // Track if we loaded saved config on boot
   int consecutiveConfig404s = 0;
   const int CONFIG_404_THRESHOLD = 3;
+  const unsigned long CONFIG_404_RECHECK_MS = 12000;  // next check after a 404
   // WiFi reconnection with exponential backoff
   unsigned long lastWifiReconnectAttempt = 0;
   int wifiReconnectAttempts = 0;
@@ -866,6 +867,9 @@
 
   // Poll interval: server value is seconds, clamped; idle polls at least every 5 minutes.
   unsigned long currentPollIntervalMs() {
+    // After a 404 (the pet may have been unpaired), check again soon rather
+    // than a whole interval later, so it resets in well under a minute
+    if (isPaired && consecutiveConfig404s > 0) return CONFIG_404_RECHECK_MS;
     long seconds = ganamosConfig.pollInterval > 0 ? ganamosConfig.pollInterval : DEFAULT_POLL_INTERVAL_S;
     seconds = constrain(seconds, MIN_POLL_INTERVAL_S, MAX_POLL_INTERVAL_S);
     unsigned long intervalMs = (unsigned long)seconds * 1000UL;
@@ -1384,10 +1388,13 @@
     }
 
     if (!fetchSuccess) {
-      // Only consecutive 404s count toward a reset; any success clears the counter.
-      if (getLastHttpCode() == 404) {
-        consecutiveConfig404s++;
-        Serial.println("⚠️ Device config 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
+      // Only consecutive 404s count toward a reset; any success clears the
+      // counter. A 410 is the server saying this pet was unpaired: reset now.
+      int code = getLastHttpCode();
+      if (code == 404 || code == 410) {
+        consecutiveConfig404s = code == 410 ? CONFIG_404_THRESHOLD : consecutiveConfig404s + 1;
+        if (code == 410) Serial.println(F("⚠️ Server says this pet was unpaired"));
+        else Serial.println("⚠️ Device config 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
         if (consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
           Serial.println("⚠️ Device not found after repeated attempts - clearing saved config");
           clearDeviceConfig();
@@ -1411,7 +1418,7 @@
           consecutiveConfig404s = 0;
           return;
         }
-        Serial.println("⚠️ Waiting for additional 404s before resetting.");
+        Serial.println("⚠️ Checking again shortly before resetting.");
       }
       if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
       return;  // Pet keeps showing cached data
@@ -1768,10 +1775,11 @@
           // Check if we got a 404 - only regenerate if we had saved config that's now invalid
           // If we're starting fresh (no saved config), 404 is expected - don't regenerate code
           static bool hasHandledSavedConfig404 = false;
-          bool got404 = (getLastHttpCode() == 404);
+          bool gotUnpaired = (getLastHttpCode() == 410);  // server: this pet was unpaired
+          bool got404 = gotUnpaired || (getLastHttpCode() == 404);
 
           if (got404) {
-            consecutiveConfig404s++;
+            consecutiveConfig404s = gotUnpaired ? CONFIG_404_THRESHOLD : consecutiveConfig404s + 1;
             Serial.println("⚠️ Pairing fetch returned 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
           }
           
