@@ -479,110 +479,179 @@ static bool pbWaitWatch(PbInput &input, unsigned long ms) {
 static const int PB_SOLO_REACTION_MIN = 320;
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);  // pet_blob.cpp  // solo keeps speeding up past the multiplayer floor
 
-// The how-to before a solo rally, about 8 s (a press after the first second
-// skips it). It acts each rule out on the court: the CPU hits the ball high
-// and "you" press once and swing it back; then low, press twice; then a
-// reminder not to press early, and GO!
-static void pbPracticeTutorial(SSD1306Wire &display) {
-  const unsigned long PAGE_A = 0, PAGE_B = 2800, PAGE_C = 5600, END = 7800;
-  auto court = [&]() {
-    display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
-    display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
-    display.drawLine(PB_COURT_X, PB_COURT_MID_Y, PB_COURT_X + PB_COURT_W, PB_COURT_MID_Y);
-  };
-  // One acted-out rule: the ball comes in to zone y, the presses show, the
-  // paddle swings it back. Times are within the page.
-  auto act = [&](unsigned long t, int zoneY, int presses, const char *title) {
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 0, title);
-    court();
-    const unsigned long IN_END = 800, PRESS1 = 1050, PRESS2 = 1350;
-    unsigned long swingAt = presses == 1 ? PRESS1 + 150 : PRESS2 + 150;
-    int bx, by;
-    if (t < IN_END) {  // CPU's ball flies in, with an arc
-      float u = t / (float)IN_END;
-      bx = 99 + (int)((29 - 99) * u);
-      by = PB_COURT_MID_Y + (int)((zoneY - PB_COURT_MID_Y) * u) - (int)(10 * u * (1 - u));
-      if (t < 160) drawPaddle(display, 99 + 11, PB_COURT_MID_Y + 9, 60.0f - t * 0.4f);
-    } else if (t < swingAt) {  // waiting for the presses
-      bx = 29; by = zoneY;
-      int shown = t >= PRESS2 && presses == 2 ? 2 : t >= PRESS1 ? 1 : 0;
-      if (shown) {
-        // the press count pops up big beside the ball, the zone flashes
-        display.setFont(ArialMT_Plain_16);
-        display.drawString(46, zoneY - 9, String(shown));
-        display.setFont(ArialMT_Plain_10);
-        unsigned long since = t - (shown == 2 ? PRESS2 : PRESS1);
-        if (since < 90) {
-          int zy = zoneY < PB_COURT_MID_Y ? PB_COURT_Y : PB_COURT_MID_Y;
-          display.drawRect(PB_COURT_X + 2, zy + 2, PB_NET_X - PB_COURT_X - 4, PB_COURT_MID_Y - PB_COURT_Y - 4);
-        }
-      }
-    } else {  // swing and send it back
-      unsigned long st = t - swingAt;
-      float ang = st < 90 ? -60.0f + st * 0.66f : st < 300 ? min(45.0f, (st - 90) * 0.4f) : 999;
-      if (ang < 900) drawPaddle(display, 29 - 11, zoneY + 9, ang);
-      float u = min(1.0f, st / 700.0f);
-      bx = 29 + (int)((99 - 29) * u);
-      by = zoneY + (int)((PB_COURT_MID_Y - zoneY) * u) - (int)(10 * u * (1 - u));
-      if (st > 80 && st < 600) {
-        display.setFont(ArialMT_Plain_10);
-        display.drawString(80, PB_COURT_MID_Y - 6, "Nice!");
-      }
-    }
-    display.fillCircle(bx, by, 2);
-    display.display();
-  };
+// Before the first solo rally: a "How to play" card, then the rules acted
+// out on the court as a DEMO (tagged on every frame, so it can't be mistaken
+// for the game), then "Ready to play? Press to start". A press during the
+// card or demo jumps to the Ready screen; the rally only starts on a fresh
+// press there. "Play again" goes straight to the Ready screen.
 
+// The "DEMO" tag (inverted, top left) and the rule beside it
+static void pbDemoHeader(SSD1306Wire &display, const char *rule) {
+  display.setFont(ArialMT_Plain_10);
+  display.drawRect(0, 0, 31, 12);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.drawString(15, 0, "DEMO");
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.drawString(35, 0, rule);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+}
+
+// Waits for the button to be let go, then a new press. False after timeoutMs.
+static bool pbWaitFreshPress(unsigned long timeoutMs, void (*frame)(SSD1306Wire &, unsigned long), SSD1306Wire &display) {
   unsigned long start = millis();
   bool armed = !pbRawButtonDown();
   long lastStep = -1;
-  int lastPressSound = -1;
-  while (true) {
+  while (millis() - start < timeoutMs) {
     unsigned long t = millis() - start;
-    if (t >= END) break;
     bool down = pbRawButtonDown();
     if (!down) armed = true;
-    else if (armed && t > 1000) break;  // skip
-    long step = (long)(t / 40);
-    if (step != lastStep) {
-      lastStep = step;
-      if (t < PAGE_B) {
-        act(t - PAGE_A, 23, 1, "High ball? Press once");
-        int snd = (t - PAGE_A) >= 1050 ? 1 : 0;
-        if (snd != lastPressSound && snd) playPickleballHit();
-        lastPressSound = snd;
-      } else if (t < PAGE_C) {
-        unsigned long pt = t - PAGE_B;
-        act(pt, 48, 2, "Low ball? Press twice");
-        int snd = pt >= 1350 ? 12 : pt >= 1050 ? 11 : 10;
-        if (snd != lastPressSound && snd > 10) playPickleballHit();
-        lastPressSound = snd;
-      } else {
-        unsigned long pt = t - PAGE_C;
-        display.clear();
-        display.setTextAlignment(TEXT_ALIGN_CENTER);
-        display.setFont(ArialMT_Plain_10);
-        display.drawString(64, 2, "Wait for the ball");
-        display.drawString(64, 14, "to reach your side.");
-        display.setFont(pt > 1300 ? ArialMT_Plain_24 : ArialMT_Plain_16);
-        if (pt > 1300) display.drawString(64, 34, "GO!");
-        else if (pt > 500) display.drawString(64, 38, "Ready?");
-        display.display();
-        if (pt > 1300 && lastPressSound != 99) { playCountdownGo(); lastPressSound = 99; }
-      }
-    }
+    else if (armed && t > 250) return true;
+    long step = (long)(t / 50);
+    if (step != lastStep) { lastStep = step; frame(display, t); }
     soundUpdate();
     esp_task_wdt_reset();
     delay(5);
   }
+  return false;
+}
+
+static void pbReadyFrame(SSD1306Wire &display, unsigned long t) {
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(64, 2, "Ready to play?");
+  // a little paddle and ball bobbing between the lines
+  int bob = (int)((t / 120) % 8);
+  bob = bob < 4 ? bob : 8 - bob;
+  drawPaddle(display, 54, 46, 20.0f);
+  display.fillCircle(72, 38 - bob, 2);
+  display.setFont(ArialMT_Plain_10);
+  if ((t / 500) % 2 == 0) display.drawString(64, 51, "Press to start");
+  display.display();
+}
+
+// Returns true to start the rally, false if nobody pressed for a minute
+static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
+  if (showDemo) {
+    auto drawDemoHeader = [&](const char *rule) { pbDemoHeader(display, rule); };
+    auto court = [&]() {
+      display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
+      display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
+      display.drawLine(PB_COURT_X, PB_COURT_MID_Y, PB_COURT_X + PB_COURT_W, PB_COURT_MID_Y);
+    };
+    // One acted-out rule: the ball comes in to zone y, the presses show, the
+    // paddle swings it back. Times are within the page.
+    auto act = [&](unsigned long t, int zoneY, int presses, const char *title) {
+      display.clear();
+      drawDemoHeader(title);
+      court();
+      const unsigned long IN_END = 800, PRESS1 = 1050, PRESS2 = 1350;
+      unsigned long swingAt = presses == 1 ? PRESS1 + 150 : PRESS2 + 150;
+      int bx, by;
+      if (t < IN_END) {  // CPU's ball flies in, with an arc
+        float u = t / (float)IN_END;
+        bx = 99 + (int)((29 - 99) * u);
+        by = PB_COURT_MID_Y + (int)((zoneY - PB_COURT_MID_Y) * u) - (int)(10 * u * (1 - u));
+        if (t < 160) drawPaddle(display, 99 + 11, PB_COURT_MID_Y + 9, 60.0f - t * 0.4f);
+      } else if (t < swingAt) {  // waiting for the presses
+        bx = 29; by = zoneY;
+        int shown = t >= PRESS2 && presses == 2 ? 2 : t >= PRESS1 ? 1 : 0;
+        if (shown) {
+          // the press count pops up big beside the ball, the zone flashes
+          display.setFont(ArialMT_Plain_16);
+          display.drawString(46, zoneY - 9, String(shown));
+          display.setFont(ArialMT_Plain_10);
+          unsigned long since = t - (shown == 2 ? PRESS2 : PRESS1);
+          if (since < 90) {
+            int zy = zoneY < PB_COURT_MID_Y ? PB_COURT_Y : PB_COURT_MID_Y;
+            display.drawRect(PB_COURT_X + 2, zy + 2, PB_NET_X - PB_COURT_X - 4, PB_COURT_MID_Y - PB_COURT_Y - 4);
+          }
+        }
+      } else {  // swing and send it back
+        unsigned long st = t - swingAt;
+        float ang = st < 90 ? -60.0f + st * 0.66f : st < 300 ? min(45.0f, (st - 90) * 0.4f) : 999;
+        if (ang < 900) drawPaddle(display, 29 - 11, zoneY + 9, ang);
+        float u = min(1.0f, st / 700.0f);
+        bx = 29 + (int)((99 - 29) * u);
+        by = zoneY + (int)((PB_COURT_MID_Y - zoneY) * u) - (int)(10 * u * (1 - u));
+        if (st > 80 && st < 600) {
+          display.setFont(ArialMT_Plain_10);
+          display.drawString(80, PB_COURT_MID_Y - 6, "Nice!");
+        }
+      }
+      display.fillCircle(bx, by, 2);
+      display.display();
+    };
+
+
+    // Times within the how-to: card, two acted rules, the timing rule
+    const unsigned long CARD = 1600, PAGE_A = CARD, PAGE_B = CARD + 2800, PAGE_C = CARD + 5600, END = CARD + 7600;
+    unsigned long start = millis();
+    bool armed = !pbRawButtonDown();
+    long lastStep = -1;
+    int lastPressSound = -1;
+    while (true) {
+      unsigned long t = millis() - start;
+      if (t >= END) break;
+      bool down = pbRawButtonDown();
+      if (!down) armed = true;
+      else if (armed && t > 400) break;  // skip to the Ready screen
+      long step = (long)(t / 40);
+      if (step == lastStep) { soundUpdate(); esp_task_wdt_reset(); delay(5); continue; }
+      lastStep = step;
+      if (t < PAGE_A) {
+        display.clear();
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 6, "PICKLEBALL");
+        display.setFont(ArialMT_Plain_16);
+        display.drawString(64, 22, "How to play");
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 50, "Press to skip");
+        display.display();
+      } else if (t < PAGE_B) {
+        unsigned long pt = t - PAGE_A;
+        act(pt, 23, 1, "High ball: press 1x");
+        int snd = pt >= 1050 ? 1 : 0;
+        if (snd != lastPressSound && snd) playPickleballHit();
+        lastPressSound = snd;
+      } else if (t < PAGE_C) {
+        unsigned long pt = t - PAGE_B;
+        act(pt, 48, 2, "Low ball: press 2x");
+        int snd = pt >= 1350 ? 12 : pt >= 1050 ? 11 : 10;
+        if (snd != lastPressSound && snd > 10) playPickleballHit();
+        lastPressSound = snd;
+      } else {
+        display.clear();
+        pbDemoHeader(display, "One more rule");
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.setFont(ArialMT_Plain_16);
+        display.drawString(64, 18, "Wait for the ball");
+        display.drawString(64, 36, "to reach you");
+        display.display();
+      }
+      soundUpdate();
+      esp_task_wdt_reset();
+      delay(5);
+    }
+  }
+
+  // Ready? Starts only on a new press, so the player knows the game is on
+  if (!pbWaitFreshPress(60000, pbReadyFrame, display)) return false;
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_24);
+  display.drawString(64, 18, "GO!");
+  display.display();
+  playCountdownGo();
+  unsigned long goAt = millis();
+  while (millis() - goAt < 600) { soundUpdate(); esp_task_wdt_reset(); delay(5); }
+  return true;
 }
 
 // One rally, through the shared game-over/leaderboard screens. Returns the
 // happiness added; the streak goes to streakOut.
-static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
+static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, bool &started) {
   Serial.println(F("Starting Pickleball solo (rally streak)"));
 
   PbInput input;
@@ -622,7 +691,11 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut) {
     display.display();
   };
 
-  pbPracticeTutorial(display);
+  started = pbPracticeIntro(display, showDemo);
+  if (!started) {
+    streakOut = 0;
+    return 0;
+  }
 
   while (pbRawButtonDown()) {
     esp_task_wdt_reset();
@@ -734,9 +807,16 @@ int handlePickleballPractice(SSD1306Wire &display, bool *backToMenu) {
   static const char *const OPTIONS[] = {"Play again", "Menu"};
   if (backToMenu) *backToMenu = false;
   int happiness = 0;
+  bool firstRally = true;
   while (true) {
     int streak = 0;
-    happiness += pbPracticeRally(display, streak);
+    bool started = false;
+    happiness += pbPracticeRally(display, streak, firstRally, started);
+    firstRally = false;
+    if (!started) {  // nobody pressed on the Ready screen: back to the games menu
+      if (backToMenu) *backToMenu = true;
+      return happiness;
+    }
     char title[24];
     snprintf(title, sizeof(title), "Rally over: %d", streak);
     holdPressSwallow();  // a press already down when the menu opens doesn't count
