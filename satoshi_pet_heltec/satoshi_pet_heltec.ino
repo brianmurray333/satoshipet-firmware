@@ -997,8 +997,12 @@
       if (a > lit) continue;
       d.drawCircleQuads(wx, wy, a * 4, 0x1 | 0x2);
     }
-    static const int8_t SPARKS[][2] = {{10, 6}, {30, 11}, {98, 11}, {118, 6}, {6, 56}, {122, 56}};
-    drawBootTwinkles(d, t, SPARKS, 6);
+    // Twinkles on the progress screens; the "join this network" screen stays
+    // plain so the network name is easy to read
+    if (!portalLine1.startsWith("On your phone")) {
+      static const int8_t SPARKS[][2] = {{10, 6}, {30, 11}, {98, 11}, {118, 6}, {6, 56}, {122, 56}};
+      drawBootTwinkles(d, t, SPARKS, 6);
+    }
 
     bool busy = portalLine1.endsWith("...") || portalLine1.startsWith("Connecting");
     if (portalHasLine2) {
