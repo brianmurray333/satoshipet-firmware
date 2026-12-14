@@ -346,7 +346,12 @@ int getFoodOptionCount() {
   return FOOD_OPTION_COUNT;
 }
 
+// The reason line comes from the payment itself (queueCreditCelebration)
+// rather than the server's legacy "last message" fields
+static bool celebrationFromCredit = false;
+
 void triggerCelebration(int earnedSats, String message = "") {
+  celebrationFromCredit = false;
   showCelebration = true;
   celebrationStart = millis();
   celebrationFrame = 0;
@@ -400,6 +405,50 @@ static void showMorning() {
   lastMorningStepDrawn = -1;
   wakeForNotification();
   soundPlay(MORNING_TUNE, sizeof(MORNING_TUNE) / sizeof(MORNING_TUNE[0]));
+}
+
+// Payments that arrived, celebrated one at a time like new jobs: never over a
+// menu, a game or another announcement, and during quiet hours only once
+// someone wakes the screen (silently, as sounds are muted then)
+static const int CREDIT_QUEUE_MAX = 4;
+static int creditQueueAmount[CREDIT_QUEUE_MAX];
+static String creditQueueReason[CREDIT_QUEUE_MAX];
+static int creditQueueCount = 0;
+
+void queueCreditCelebration(int amount, const String &reason) {
+  if (creditQueueCount >= CREDIT_QUEUE_MAX) {
+    // Fold the rest into the last one: the total is still right
+    creditQueueAmount[CREDIT_QUEUE_MAX - 1] += amount;
+    creditQueueReason[CREDIT_QUEUE_MAX - 1] = "";
+    return;
+  }
+  creditQueueAmount[creditQueueCount] = amount;
+  creditQueueReason[creditQueueCount] = reason;
+  creditQueueCount++;
+  Serial.println("💰 Payment queued: " + String(amount) + " sats " + reason);
+}
+
+void serviceCreditQueue() {
+  if (creditQueueCount == 0) return;
+  extern bool showNewJobNotification;
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  if (showCelebration || showNewJobNotification || showMorningSummary) return;
+  if (!isPaired || onboardingStep > 0 || inMenuMode) return;
+  if (isQuietHours() && (isDisplayOff || isScreensaverActive)) return;
+  int amount = creditQueueAmount[0];
+  String reason = creditQueueReason[0];
+  for (int i = 1; i < creditQueueCount; i++) {
+    creditQueueAmount[i - 1] = creditQueueAmount[i];
+    creditQueueReason[i - 1] = creditQueueReason[i];
+  }
+  creditQueueCount--;
+  triggerCelebration(amount, reason);
+  celebrationFromCredit = true;
 }
 
 static const int JOB_QUEUE_MAX = 6;
@@ -962,7 +1011,9 @@ void renderCelebration(SSD1306Wire &display) {
 
   // The reason line, and how long the celebration lasts so it can be read
   String reason;
-  if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
+  if (celebrationFromCredit) {
+    reason = celebrationMessage.length() ? celebrationMessage : ganamosConfig.petName + " is happy!";
+  } else if (isFixReward && ganamosConfig.lastPostTitle.length() > 0) {
     reason = "fix: " + ganamosConfig.lastPostTitle;
   } else if (isTransfer && ganamosConfig.lastSenderName.length() > 0) {
     reason = "sent from " + ganamosConfig.lastSenderName;
@@ -1297,9 +1348,10 @@ static void trackBalanceChange(int satoshis) {
   // On first sync after boot: silently update oldBalance to current balance without celebration
   // This handles the case where the device was off and balance changed - we don't want to celebrate that
   if (firstSyncAfterBoot) {
-    // Only update if we actually got a new balance from API (satoshis > 0)
-    // If satoshis is still 0, it means API hasn't fetched yet - don't update oldBalance
-    if (satoshis > 0) {
+    // Only once a balance has come from the server: the one saved before
+    // power-off (shown until then) mustn't count as the "first" balance
+    extern bool balanceFromServer;
+    if (balanceFromServer) {
       Serial.println("First sync after boot - balance " + String(satoshis) + " sats (was " + String(oldBalance) + ", no celebration)");
       int previousBalance = oldBalance;
       persistLastKnownBalances(satoshis, getLocalCoins());
@@ -1311,7 +1363,10 @@ static void trackBalanceChange(int satoshis) {
   }
 
   // After first sync is complete, check for actual sats earned
-  if (satoshis > oldBalance && oldBalance >= 0) {
+  // A server that lists each payment: those are celebrated instead
+  // (serviceCreditQueue); the balance just follows
+  extern bool creditsSupported;
+  if (!creditsSupported && satoshis > oldBalance && oldBalance >= 0) {
     int earned = satoshis - oldBalance;
     Serial.println("BALANCE INCREASED! Old: " + String(oldBalance) + " New: " + String(satoshis) + " Earned: " + String(earned));
     triggerCelebration(earned, ganamosConfig.lastMessage);

@@ -89,6 +89,10 @@ void renderNewJobNotification(SSD1306Wire &display);
 void releaseHeldNewJob();
 // Announce the next queued job when nothing else is showing (call every loop)
 void serviceNewJobQueue();
+// A payment the server says arrived (config "credits"): celebrated with its
+// own amount and reason, one at a time (pet_blob.cpp)
+void queueCreditCelebration(int amount, const String &reason);
+void serviceCreditQueue();
 // "Good morning": jobs posted overnight that are still open (count, sats)
 void triggerMorningSummary(int count, long sats);
 void renderMorningSummary(SSD1306Wire &display);

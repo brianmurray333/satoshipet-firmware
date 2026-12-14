@@ -1491,7 +1491,7 @@
     cachedBatteryPct = getBatteryPercentage(); // Update cached battery value
 
     // Preserve the idle state before the celebration renderer wakes us.
-    if (ganamosConfig.balance > lastBalance && isScreensaverActive) {
+    if (!creditsSupported && ganamosConfig.balance > lastBalance && isScreensaverActive) {
       wakeForNotification();
     }
     lastBalance = ganamosConfig.balance;
@@ -1594,6 +1594,7 @@
     serialCommands();
     soundUpdate();
     serviceNewJobQueue();  // announce queued jobs one at a time
+    serviceCreditQueue();  // then payments that arrived, one at a time
     wifiService();
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
     static bool wifiDisabled = false;

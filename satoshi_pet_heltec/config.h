@@ -93,6 +93,11 @@ struct Job {
 // The newest job the pet has put on screen (announcement or Jobs list), as
 // its posting time: the morning summary leaves out jobs up to it
 void noteJobSeen(const String &postedAt);
+// The server lists each payment that arrived (credits): then only those are
+// celebrated, never a guess from the balance changing
+extern bool creditsSupported;
+// A balance has come from the server since boot (not just the saved one)
+extern bool balanceFromServer;
 bool jobAlreadySeen(const String &postedAt);
 
 extern Job cachedJobs[MAX_JOBS];

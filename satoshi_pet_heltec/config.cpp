@@ -317,6 +317,33 @@ static bool overnightWindow(long &start, long &end) {
   return true;
 }
 
+bool creditsSupported = false;
+bool balanceFromServer = false;
+
+// Where the server's list of payments continues from (its creditsCursor)
+static String creditsAt;
+static bool creditsAtLoaded = false;
+static const String &creditsCursor() {
+  if (!creditsAtLoaded) {
+    creditsAtLoaded = true;
+    Preferences p;
+    if (p.begin("satoshi-pet", true)) {
+      creditsAt = p.getString("creditsAt", "");
+      p.end();
+    }
+  }
+  return creditsAt;
+}
+static void saveCreditsCursor(const String &cursor) {
+  if (cursor.length() < 19 || cursor.length() > 40 || cursor == creditsCursor()) return;
+  creditsAt = cursor;
+  Preferences p;
+  if (p.begin("satoshi-pet", false)) {
+    p.putString("creditsAt", creditsAt);
+    p.end();
+  }
+}
+
 // Posting times all come from the server in one format (UTC, same offset),
 // so comparing the strings orders them
 static String jobSeenAt;
@@ -460,6 +487,8 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
   {
     String gameDay = gameTimeDay();
     if (gameDay.length()) http.addHeader("X-Game-Day", gameDay);
+    // Payments that arrived after the newest one we've had
+    if (creditsCursor().length()) http.addHeader("X-Credits-Since", creditsCursor());
     // After quiet hours, ask once for last night's summary: the jobs posted
     // during it that are still open (see overnightWindow)
     long nightStart, nightEnd;
@@ -515,7 +544,7 @@ static bool parseConfigResponse(HTTPClient& http) {
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms",
     // Read below too: a field missing here is dropped before parsing
-    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs"
+    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -539,6 +568,7 @@ static bool parseConfigResponse(HTTPClient& http) {
   if (config["petName"].is<const char*>()) assignIfChanged(ganamosConfig.petName, config["petName"]);
   if (config["petType"].is<const char*>()) assignIfChanged(ganamosConfig.petType, config["petType"]);
   assignIfChanged(ganamosConfig.userName, config["userName"]);
+  if (config["balance"].is<int>()) balanceFromServer = true;
   ganamosConfig.balance = config["balance"] | ganamosConfig.balance;
   ganamosConfig.coins = config["coins"] | 0; // Default to 0 if not present (deprecated)
   ganamosConfig.btcPrice = config["btcPrice"] | ganamosConfig.btcPrice;
@@ -590,6 +620,23 @@ static bool parseConfigResponse(HTTPClient& http) {
     extern int getLocalCoins();
     extern void setLocalCoins(int coins);
     setLocalCoins(getLocalCoins() + coinsEarned);
+  }
+
+  // Each payment that arrived: job rewards, sats sent by family, other
+  // gifts. Game wins aren't (the game showed them) and nor are refunds.
+  if (config["creditsCursor"].is<const char*>()) {
+    extern void queueCreditCelebration(int amount, const String &reason);
+    creditsSupported = true;
+    for (JsonObjectConst c : config["credits"].as<JsonArrayConst>()) {
+      int amount = c["amount"] | 0;
+      String kind = c["kind"] | "";
+      String title = c["title"] | "";
+      if (amount <= 0) continue;
+      if (kind == "fix") queueCreditCelebration(amount, title.length() ? "fix: " + title : String());
+      else if (kind == "transfer") queueCreditCelebration(amount, title.length() ? "sent from " + title : String());
+      else if (kind == "other") queueCreditCelebration(amount, title);
+    }
+    saveCreditsCursor(String(config["creditsCursor"] | ""));
   }
 
   // Last night's summary (only when we asked): marks that night done, then
