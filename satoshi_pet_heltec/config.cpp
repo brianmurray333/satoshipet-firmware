@@ -234,7 +234,9 @@ static bool isPosixTz(const char* tz) {
   return false;
 }
 
+static void loadQuietHours();
 void startTimeSync() {
+  loadQuietHours();  // read NVS here, not from inside a sound call
   if (currentTz.length() == 0) {
     Preferences tzPrefs;
     String saved;
@@ -246,6 +248,52 @@ void startTimeSync() {
   }
   configTzTime(currentTz.c_str(), "pool.ntp.org", "time.nist.gov");
   Serial.println("NTP time sync initiated (TZ " + currentTz + ")");
+}
+
+// Quiet hours: the pet makes no sounds from quietStartHour up to quietEndHour
+// (local time; start == end means never quiet). The family sets them in the
+// Ganamos app; the default is 8pm to 8am. Kept in NVS so they hold offline.
+static int8_t quietStartHour = -1, quietEndHour = -1;  // -1: not loaded yet
+static const int8_t QUIET_START_DEFAULT = 20, QUIET_END_DEFAULT = 8;
+
+static void loadQuietHours() {
+  if (quietStartHour >= 0) return;
+  quietStartHour = QUIET_START_DEFAULT;
+  quietEndHour = QUIET_END_DEFAULT;
+  Preferences p;
+  if (p.begin("satoshi-pet", true)) {
+    int s = p.getChar("quietStart", QUIET_START_DEFAULT), e = p.getChar("quietEnd", QUIET_END_DEFAULT);
+    if (s >= 0 && s <= 23 && e >= 0 && e <= 23) { quietStartHour = s; quietEndHour = e; }
+    p.end();
+  }
+}
+
+bool isQuietHourNow(int hour) {
+  loadQuietHours();
+  if (quietStartHour == quietEndHour) return false;  // quiet hours off
+  if (quietStartHour < quietEndHour) return hour >= quietStartHour && hour < quietEndHour;
+  return hour >= quietStartHour || hour < quietEndHour;  // across midnight
+}
+
+void quietHoursRange(int &start, int &end) {
+  loadQuietHours();
+  start = quietStartHour;
+  end = quietEndHour;
+}
+
+static void applyServerQuietHours(int start, int end) {
+  if (start < 0 || start > 23 || end < 0 || end > 23) return;
+  loadQuietHours();
+  if (start == quietStartHour && end == quietEndHour) return;
+  quietStartHour = start;
+  quietEndHour = end;
+  Preferences p;
+  if (p.begin("satoshi-pet", false)) {
+    p.putChar("quietStart", start);
+    p.putChar("quietEnd", end);
+    p.end();
+  }
+  Serial.printf("Quiet hours updated from server: %d:00 to %d:00%s\n", start, end, start == end ? " (off)" : "");
 }
 
 static void applyServerTimezone(const char* tz) {
@@ -432,6 +480,10 @@ static bool parseConfigResponse(HTTPClient& http) {
   const char* tz = config["timezone"].is<const char*>() ? config["timezone"].as<const char*>()
                                                         : config["tz"].as<const char*>();
   if (tz) applyServerTimezone(tz);
+  // Quiet hours (absent on old servers: keep what we have)
+  if (config["quietStartHour"].is<int>() && config["quietEndHour"].is<int>()) {
+    applyServerQuietHours(config["quietStartHour"].as<int>(), config["quietEndHour"].as<int>());
+  }
 
   // Game rooms
   ganamosConfig.openRooms = config["openRooms"] | 0;

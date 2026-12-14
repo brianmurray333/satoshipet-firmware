@@ -28,6 +28,8 @@
   // Keep declarations explicit so this sketch builds consistently with both
   // Arduino IDE and non-IDE toolchains such as PlatformIO/Wokwi.
   bool isQuietHours();
+  bool isQuietHourNow(int hour);             // config.cpp
+  void quietHoursRange(int &start, int &end);  // config.cpp
   void playLowBatterySound();
   void handleFactoryReset();
   void playButtonChirp();
@@ -1552,8 +1554,10 @@
           }
           Serial.println(F("BEEP: playing C-E-G then a 2 kHz tone (quiet hours ignored)"));
           Serial.println(F("BEEP: buzzer on GPIO 48 (other lead to GND), or case v2: GPIO 46 with GPIO 45 held low"));
-          Serial.printf("BEEP: local time %s (TZ %s), quiet hours (8pm-8am) %s\n", when,
-                        getenv("TZ") ? getenv("TZ") : "unset", isQuietHours() ? "ON" : "off");
+          int qs, qe;
+          quietHoursRange(qs, qe);
+          Serial.printf("BEEP: local time %s (TZ %s), quiet hours (%d:00-%d:00) %s\n", when,
+                        getenv("TZ") ? getenv("TZ") : "unset", qs, qe, isQuietHours() ? "ON" : "off");
           // Blocking (1.5 s): also plays from Wi-Fi setup, which runs no sound updates
           soundPlayBlocking(BUZZER_TEST_TONE, NOTE_COUNT(BUZZER_TEST_TONE), false);
         } else if (len) {
@@ -2431,14 +2435,15 @@
     soundPlayBlocking(MENU_SELECT_TONE, NOTE_COUNT(MENU_SELECT_TONE), false);
   }
 
-  // Check if current time is during quiet hours (8pm-8am local time).
+  // Check if current time is during quiet hours (local time; the family sets
+  // them in the app, default 8pm-8am; see config.cpp).
   // Cheap and non-blocking: no SNTP wait. Returns false until time is valid.
   bool isQuietHours() {
     time_t nowEpoch = time(nullptr);
     if (nowEpoch < 1600000000) return false;  // Clock not yet synced
     struct tm timeinfo;
     localtime_r(&nowEpoch, &timeinfo);
-    return (timeinfo.tm_hour >= 20 || timeinfo.tm_hour < 8);
+    return isQuietHourNow(timeinfo.tm_hour);
   }
 
   void playSadSound() {
