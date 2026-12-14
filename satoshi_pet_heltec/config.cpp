@@ -382,6 +382,10 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
   {
     String gameDay = gameTimeDay();
     if (gameDay.length()) http.addHeader("X-Game-Day", gameDay);
+    // In quiet hours the server keeps new jobs for later instead of handing
+    // them over (and marking them announced) while the pet can't chirp
+    extern bool isQuietHours();
+    if (isQuietHours()) http.addHeader("X-Quiet-Hours", "1");
   }
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) {
@@ -427,7 +431,9 @@ static bool parseConfigResponse(HTTPClient& http) {
     "lastSenderName", "gameCost", "gameReward", "lastRejectionId",
     "rejectionMessage", "rejectionPostTitle", "hungerDecayPer24h",
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
-    "newJobTitle", "newJobReward", "timezone", "tz", "gameSecretAccepted", "openRooms"
+    "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms",
+    // Read below too: a field missing here is dropped before parsing
+    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -504,14 +510,21 @@ static bool parseConfigResponse(HTTPClient& http) {
     setLocalCoins(getLocalCoins() + coinsEarned);
   }
 
-  // Check for new job notification (triggerNewJobNotification plays the chirp)
-  if (config["hasNewJob"] | false) {
+  // New jobs: queued and announced one at a time (pet_blob.cpp). Newer servers
+  // send every unannounced job in newJobs (oldest first); older ones only the
+  // newest in hasNewJob / newJobTitle / newJobReward.
+  extern void triggerNewJobNotification(String title, int reward);
+  JsonArrayConst jobs = config["newJobs"].as<JsonArrayConst>();
+  if (!jobs.isNull()) {
+    for (JsonObjectConst job : jobs) {
+      const char* jobTitle = job["title"] | "";
+      int jobReward = job["reward"] | 0;
+      if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward);
+    }
+  } else if (config["hasNewJob"] | false) {
     const char* jobTitle = config["newJobTitle"] | "";
     int jobReward = config["newJobReward"] | 0;
-    if (jobTitle[0] && jobReward > 0) {
-      extern void triggerNewJobNotification(String title, int reward);
-      triggerNewJobNotification(String(jobTitle), jobReward);
-    }
+    if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward);
   }
   return true;
 }

@@ -1593,6 +1593,7 @@
     esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
     serialCommands();
     soundUpdate();
+    serviceNewJobQueue();  // announce queued jobs one at a time
     wifiService();
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
     static bool wifiDisabled = false;

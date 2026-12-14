@@ -365,31 +365,28 @@ void triggerCelebration(int earnedSats, String message = "") {
   playSatsEarnedSound();
 }
 
-// A job that came in while the pet was pairing or showing its first-time
-// intro: shown once the intro is done (see releaseHeldNewJob).
-static bool newJobHeld = false;
-static String heldJobTitle;
-static int heldJobReward = 0;
+// New jobs wait in a queue and are announced one at a time, each with its
+// chirp, a moment apart. The queue holds while the pet is pairing or showing
+// its first-time intro, while a menu or game is open, and during quiet hours,
+// so jobs posted at 6am are announced in turn once quiet hours end. (The
+// server also holds jobs back while the pet says it's in quiet hours.)
+static const int JOB_QUEUE_MAX = 6;
+static String jobQueueTitle[JOB_QUEUE_MAX];
+static int jobQueueReward[JOB_QUEUE_MAX];
+static int jobQueueCount = 0;
+static const unsigned long JOB_GAP_MS = 1500;  // between one announcement and the next
+static unsigned long jobQueueNextAt = 0;
 
-void triggerNewJobNotification(String title, int reward) {
-  extern bool isPaired;
-  extern int onboardingStep;
-  if (!isPaired || onboardingStep > 0) {
-    newJobHeld = true;
-    heldJobTitle = title;
-    heldJobReward = reward;
-    Serial.println("📋 New job held until setup is done: " + title);
-    return;
-  }
+static void showNewJob(const String &title, int reward) {
   showNewJobNotification = true;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
   newJobTitle = title;
   newJobReward = reward;
-  
+
   Serial.println("📋 NEW JOB! " + title + " (" + String(reward) + " sats)");
-  
+
   wakeForNotification();
 
   // Play the new job chirp
@@ -397,10 +394,47 @@ void triggerNewJobNotification(String title, int reward) {
   playNewJobChirp();
 }
 
+void triggerNewJobNotification(String title, int reward) {
+  if (jobQueueCount >= JOB_QUEUE_MAX) {
+    Serial.println("📋 Job queue full, dropping: " + title);
+    return;
+  }
+  jobQueueTitle[jobQueueCount] = title;
+  jobQueueReward[jobQueueCount] = reward;
+  jobQueueCount++;
+  Serial.println("📋 New job queued (" + String(jobQueueCount) + "): " + title);
+  serviceNewJobQueue();
+}
+
+void serviceNewJobQueue() {
+  static bool wasShowing = false;
+  unsigned long now = millis();
+  if (showNewJobNotification) {
+    wasShowing = true;
+    return;
+  }
+  if (wasShowing) {  // one just finished: a short pause before the next
+    wasShowing = false;
+    jobQueueNextAt = now + JOB_GAP_MS;
+  }
+  if (jobQueueCount == 0 || (long)(now - jobQueueNextAt) < 0) return;
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  if (!isPaired || onboardingStep > 0 || inMenuMode || isQuietHours()) return;
+  String title = jobQueueTitle[0];
+  int reward = jobQueueReward[0];
+  for (int i = 1; i < jobQueueCount; i++) {
+    jobQueueTitle[i - 1] = jobQueueTitle[i];
+    jobQueueReward[i - 1] = jobQueueReward[i];
+  }
+  jobQueueCount--;
+  showNewJob(title, reward);
+}
+
 void releaseHeldNewJob() {
-  if (!newJobHeld) return;
-  newJobHeld = false;
-  triggerNewJobNotification(heldJobTitle, heldJobReward);
+  serviceNewJobQueue();
 }
 
 static String celebrationAmountText(SSD1306Wire &display, long sats);
