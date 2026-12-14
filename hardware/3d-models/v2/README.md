@@ -15,7 +15,7 @@ what didn't work in v1.
 | Lip fit | 0 mm clearance (lip 29.0 × 66.3 into a 29.0 × 66.2 opening) | 0.2 mm per side (`clr`) |
 | Closing | friction only | snap ridges on both long sides (`snap`) |
 | USB-C opening | 10 × 4 mm (most cable plugs don't seat) | 9.8 × 4.2 mm around the socket, which reaches to 0.9 mm from the outside |
-| Battery | loose in the back cavity | 5.5 mm ribs hold an 802540 (8 × 25 × 40 mm) in a 42 mm pocket (room for its wire end); the wire end has open corners and a braced centre stop. The USB-C end stays 5 mm short of the wall: the board's battery connector sits under there |
+| Battery | loose in the back cavity | 5.5 mm ribs hold an 802540 (8 × 25 × 40 mm) in a 42 mm pocket (room for its wire end); the wire end has open corners and a braced centre stop, now full height with a 1.2 mm ledge over the battery, and near the USB-C end two click lips (0.6 mm) hold it down (`BAT_LEDGE`). The USB-C end stays 5 mm short of the wall: the board's battery connector sits under there |
 | Buzzer | glued | press-fit ring (crush ribs), fused to the board pocket, + 7-hole sound grille; a solder well under GPIO 46/45 |
 | Button | glued | socket for a 6 × 6 mm tactile switch |
 | Board | 0.7 mm pin holes in rails | rails fused to the side walls; USB-C end slides into its opening, the keyring end drops into a pocket: one continuous wall fused to the floor that wraps the board's end and the OLED glass under it (5 grip variants, see below) |
@@ -31,6 +31,7 @@ what didn't work in v1.
 | `stl/prg-test-A.stl`, `-B`, `-C` | The USB-C end of that front (~12 min each), with the key's nub 0.3 / 0.6 / 0.9 mm above the button. Pick the one that clicks when pressed and not at rest |
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |
 | `stl/screen-test.stl` | Front wall + rails + board pocket, variant A (~10 min). Drop the board in (USB-C end first) to check the pocket, screen depth and window position before printing a full case |
+| `stl/battery-test.stl` | The back wall under the battery pocket with everything that holds the battery (~25 min): tuck the battery's wire end under the ledge, press the USB-C end down past the click lips. It should stay put when shaken and lift out with a fingernail at the USB-C end |
 | `stl/snap-test.stl` | The middle 30 mm of both halves (~15 min): checks the snap click and hold before a full print |
 | `stl/fit-test.stl` | The USB-C end of both halves (~15 min). Checks the lip/snap fit and the USB-C opening |
 | `satoshipet_case.scad`, `artwork.scad` | OpenSCAD source; every dimension is a named parameter at the top |

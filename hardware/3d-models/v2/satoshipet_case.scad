@@ -7,7 +7,7 @@
 //
 // Render one part at a time:
 //   openscad -D 'PART="front"'  -D 'STYLE="classic"' -o front.stl satoshipet_case.scad
-//   PART: front | back | screen_test | fit_test | prg_test | assembly
+//   PART: front | back | screen_test | fit_test | prg_test | battery_test | assembly
 //   STYLE: classic | pebble
 //   PRG_KEY: false | true   (openscad -D 'PRG_KEY=true' ...)
 //   BTN_BACKSTOP: false | true  (back half: post that holds the wired button)
@@ -221,6 +221,18 @@ bat_stop_w = 10;    // wire end (keyring end): one centre stop, both corners ope
                     // so the leads can leave from either corner
 bat_stop_t = 2.0;   // stop thickness; a sloped brace behind it ties it to the back wall
 bat_brace  = 3.0;   // brace length at the back wall
+// Battery ledges (BAT_LEDGE): the battery lifted out of the 5.5 mm ribs. The
+// wire-end stop grows to the battery's full height with a ledge over its front
+// face (tuck the wire end under it), and near the USB-C end a short stretch of
+// each side rib reaches past the battery with a small click lip (press that
+// end down past them). The lips stay inside the pocket's length, clear of the
+// board's battery plug beyond the USB-C end.
+BAT_LEDGE  = true;
+hold_h     = bat[2] + 0.8;  // rib height under a ledge: the pocket depth + ledge thickness
+hook_over  = 1.2;           // wire-end ledge overhang over the battery
+click_over = 0.6;           // click lips: the pouch squeezes past them
+click_len  = 6;             // click lip length
+click_y    = 30;            // click lips start this far from the wire end (pocket is 42)
 engrave = 0.7;                                   // artwork depth
 
 /* ---------- PRG key (PRG_KEY = true) ---------- */
@@ -650,6 +662,16 @@ module usb_corner_posts() {
   }
 }
 
+// A ledge along +x (length len) reaching 'over' into +y. Its flat face toward
+// +z holds the battery; the other side slopes back at 45 degrees (the back half
+// prints face down, so the slope is what the ledge is built on)
+module ledge_lip(len, over) {
+  hull() {
+    cube([len, over, 0.8]);
+    translate([0, 0, -over]) cube([len, eps, eps]);
+  }
+}
+
 /* ---------- back half (battery side) ---------- */
 module back_half() {
   difference() {
@@ -726,11 +748,20 @@ module back_half() {
         // side ribs along the long edges, starting clear of the wire corners
         for (cx = [0, 1])
           translate([cx * bat[0] - (cx ? 0 : 1.2), 8, 0]) cube([1.2, 14, bat_rib_h + eps]);
-        // centre stop at the wire end
-        // centre stop at the wire end, braced toward the keyring
-        translate([bat[0]/2 - bat_stop_w/2, 0, 0]) hull() {
-          translate([0, -bat_stop_t, 0]) cube([bat_stop_w, bat_stop_t, bat_rib_h + eps]);
-          translate([0, -bat_stop_t - bat_brace, bat_rib_h - eps]) cube([bat_stop_w, bat_stop_t + bat_brace, 2*eps]);
+        // centre stop at the wire end, braced toward the keyring (full height
+        // with a ledge when BAT_LEDGE)
+        stop_h = BAT_LEDGE ? hold_h : bat_rib_h;
+        translate([bat[0]/2 - bat_stop_w/2, 0, bat_rib_h - stop_h]) hull() {
+          translate([0, -bat_stop_t, 0]) cube([bat_stop_w, bat_stop_t, stop_h + eps]);
+          translate([0, -bat_stop_t - bat_brace, stop_h - eps]) cube([bat_stop_w, bat_stop_t + bat_brace, 2*eps]);
+        }
+        if (BAT_LEDGE) {
+          translate([bat[0]/2 - bat_stop_w/2, -eps, bat_rib_h - hold_h]) ledge_lip(bat_stop_w, hook_over);
+          for (cx = [0, 1])
+            translate([cx * bat[0], click_y, 0]) mirror([cx, 0, 0]) {
+              translate([-1.2, 0, bat_rib_h - hold_h]) cube([1.2, click_len, hold_h + eps]);
+              translate([0, click_len, bat_rib_h - hold_h]) rotate([0, 0, -90]) ledge_lip(click_len, click_over);
+            }
         }
       }
     }
@@ -775,6 +806,19 @@ module snap_test() {
     intersection() { print_back(); translate([-1, L/2 - 15, -1]) cube([W + 2, 30, T + 2]); }
 }
 
+// quick check of the battery hold: the back wall under the battery pocket and
+// everything that holds the battery (~25 min). Tuck the battery's wire end
+// under the ledge, press the USB-C end down past the click lips: it should
+// stay put when shaken and lift out with a fingernail at the USB-C end.
+module battery_test() {
+  y0 = bat_cy - bat[1]/2 - bat_stop_t - bat_brace - 1;
+  y1 = bat_usb_end + 2.5;
+  translate([0, -(L - y1), 0]) intersection() {
+    print_back();
+    translate([-1, L - y1, -1]) cube([W + 2, y1 - y0, floor_b + hold_h + 2]);
+  }
+}
+
 module prg_test() {
   intersection() { front_half(); translate([-1, arm_y0 - 4, -1]) cube([W + 2, L, split + 2]); }
 }
@@ -784,6 +828,7 @@ else if (PART == "back") print_back();
 else if (PART == "screen_test") screen_test();
 else if (PART == "fit_test") fit_test();
 else if (PART == "prg_test") prg_test();
+else if (PART == "battery_test") battery_test();
 else if (PART == "snap_test") snap_test();
 else if (PART == "post_test") post_test();
 else { color("hotpink") front_half(); color("lightsteelblue") translate([0, 0, 6]) back_half(); }
