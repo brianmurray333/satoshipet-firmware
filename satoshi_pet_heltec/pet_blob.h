@@ -81,7 +81,8 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);
 
 // Jobs feature
 void handleJobsMenu(SSD1306Wire &display);
-void triggerNewJobNotification(String title, int reward);
+// at: the job's posting time from the server (empty from older servers)
+void triggerNewJobNotification(String title, int reward, const String &at = "");
 void renderNewJobNotification(SSD1306Wire &display);
 // New jobs that arrive while pairing or during the first-time intro wait;
 // call this when the intro ends to show the one that came in.

@@ -212,6 +212,8 @@ bool fetchJobs() {
     assignIfChanged(slot.groupName, job["groupName"]);
     cachedJobCount++;
   }
+  // Opening the list shows every open job: all of them count as seen
+  for (int i = 0; i < cachedJobCount; i++) noteJobSeen(cachedJobs[i].createdAt);
 
   Serial.println("fetchJobs: Loaded " + String(cachedJobCount) + " jobs");
   return true;
@@ -313,6 +315,39 @@ static bool overnightWindow(long &start, long &end) {
   start = (long)startT;
   end = (long)endT;
   return true;
+}
+
+// Posting times all come from the server in one format (UTC, same offset),
+// so comparing the strings orders them
+static String jobSeenAt;
+static bool jobSeenLoaded = false;
+
+static const String &lastJobSeen() {
+  if (!jobSeenLoaded) {
+    jobSeenLoaded = true;
+    Preferences p;
+    if (p.begin("satoshi-pet", true)) {
+      jobSeenAt = p.getString("jobSeen", "");
+      p.end();
+    }
+  }
+  return jobSeenAt;
+}
+
+void noteJobSeen(const String &postedAt) {
+  if (postedAt.length() < 19 || postedAt.length() > 40) return;
+  if (lastJobSeen().length() && postedAt.compareTo(jobSeenAt) <= 0) return;
+  jobSeenAt = postedAt;
+  Preferences p;
+  if (p.begin("satoshi-pet", false)) {
+    p.putString("jobSeen", jobSeenAt);
+    p.end();
+  }
+}
+
+// Already on screen before (e.g. in the Jobs list): no need to announce it
+bool jobAlreadySeen(const String &postedAt) {
+  return postedAt.length() && lastJobSeen().length() && postedAt.compareTo(lastJobSeen()) <= 0;
 }
 
 static void markNightSummarized(long end) {
@@ -430,6 +465,8 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
     long nightStart, nightEnd;
     if (overnightWindow(nightStart, nightEnd)) {
       http.addHeader("X-Overnight", String(nightStart) + "-" + String(nightEnd));
+      // Jobs already shown in the night aren't counted again
+      if (lastJobSeen().length()) http.addHeader("X-Night-Seen", lastJobSeen());
     }
   }
   // Claim our game-room secret until the server has accepted it
@@ -569,18 +606,18 @@ static bool parseConfigResponse(HTTPClient& http) {
   // New jobs: queued and announced one at a time (pet_blob.cpp). Newer servers
   // send every unannounced job in newJobs (oldest first); older ones only the
   // newest in hasNewJob / newJobTitle / newJobReward.
-  extern void triggerNewJobNotification(String title, int reward);
+  extern void triggerNewJobNotification(String title, int reward, const String &at);
   JsonArrayConst jobs = config["newJobs"].as<JsonArrayConst>();
   if (!jobs.isNull()) {
     for (JsonObjectConst job : jobs) {
       const char* jobTitle = job["title"] | "";
       int jobReward = job["reward"] | 0;
-      if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward);
+      if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward, String(job["at"] | ""));
     }
   } else if (config["hasNewJob"] | false) {
     const char* jobTitle = config["newJobTitle"] | "";
     int jobReward = config["newJobReward"] | 0;
-    if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward);
+    if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward, String());
   }
   return true;
 }

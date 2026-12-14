@@ -368,11 +368,13 @@ void triggerCelebration(int earnedSats, String message = "") {
 // New jobs wait in a queue and are announced one at a time, each with its
 // chirp, a moment apart. The queue holds while the pet is pairing or showing
 // its first-time intro and while a menu or game is open. During quiet hours a
-// job still shows if someone is looking at the pet (silently: sounds are muted
-// then), but doesn't wake a sleeping screen: the morning summary counts it.
+// job shows silently (sounds are muted then) and never wakes a sleeping
+// screen: it waits, and shows when someone wakes the pet. Jobs still waiting
+// when quiet hours end are left to the morning summary.
 // "Good morning": one announcement, with a chime, after quiet hours: how many
-// jobs were posted overnight that are still open and what they're worth. The
-// server counts them for the night the pet asks about (config.cpp).
+// jobs were posted overnight that are still open, not yet seen on the pet,
+// and what they're worth. The server counts them for the night the pet asks
+// about, after the newest job it has shown (config.cpp, noteJobSeen).
 bool showMorningSummary = false;
 unsigned long morningStart = 0;
 const unsigned long MORNING_DURATION = 9500;
@@ -403,6 +405,8 @@ static void showMorning() {
 static const int JOB_QUEUE_MAX = 6;
 static String jobQueueTitle[JOB_QUEUE_MAX];
 static int jobQueueReward[JOB_QUEUE_MAX];
+static String jobQueueAt[JOB_QUEUE_MAX];     // posting time, for noteJobSeen
+static bool jobQueueHeld[JOB_QUEUE_MAX];     // waited for the screen in quiet hours
 static int jobQueueCount = 0;
 static const unsigned long JOB_GAP_MS = 1500;  // between one announcement and the next
 static unsigned long jobQueueNextAt = 0;
@@ -424,13 +428,17 @@ static void showNewJob(const String &title, int reward) {
   playNewJobChirp();
 }
 
-void triggerNewJobNotification(String title, int reward) {
+void triggerNewJobNotification(String title, int reward, const String &at) {
   if (jobQueueCount >= JOB_QUEUE_MAX) {
+    // The newest wait for the morning summary: what was shown stays the
+    // oldest jobs, so "seen up to" stays true
     Serial.println("📋 Job queue full, dropping: " + title);
     return;
   }
   jobQueueTitle[jobQueueCount] = title;
   jobQueueReward[jobQueueCount] = reward;
+  jobQueueAt[jobQueueCount] = at;
+  jobQueueHeld[jobQueueCount] = false;
   jobQueueCount++;
   Serial.println("📋 New job queued (" + String(jobQueueCount) + "): " + title);
   serviceNewJobQueue();
@@ -454,28 +462,53 @@ void serviceNewJobQueue() {
   extern bool isDisplayOff;
   extern bool isScreensaverActive;
   if (!isPaired || onboardingStep > 0 || inMenuMode) return;
+  bool quiet = isQuietHours();
+  // Jobs that waited through quiet hours for the screen: the morning summary
+  // counts them instead
+  if (!quiet && jobQueueCount > 0) {
+    int kept = 0;
+    for (int i = 0; i < jobQueueCount; i++) {
+      if (jobQueueHeld[i]) continue;
+      jobQueueTitle[kept] = jobQueueTitle[i];
+      jobQueueReward[kept] = jobQueueReward[i];
+      jobQueueAt[kept] = jobQueueAt[i];
+      jobQueueHeld[kept] = false;
+      kept++;
+    }
+    if (kept != jobQueueCount) Serial.println("📋 " + String(jobQueueCount - kept) + " job(s) from the night left to the morning summary");
+    jobQueueCount = kept;
+  }
   // The morning summary goes first
-  if (morningPending && !isQuietHours()) {
+  if (morningPending && !quiet) {
     morningPending = false;
     showMorning();
     return;
   }
   if (showMorningSummary) return;
   if (jobQueueCount == 0 || (long)(now - jobQueueNextAt) < 0) return;
-  if (isQuietHours() && (isDisplayOff || isScreensaverActive)) {
-    // Nobody's looking at night: don't wake the screen; the morning summary
-    // counts these (if they're still open by then)
-    Serial.println("📋 Quiet hours, screen asleep: " + String(jobQueueCount) + " job(s) left for the morning summary");
-    jobQueueCount = 0;
+  if (quiet && (isDisplayOff || isScreensaverActive)) {
+    // Nobody's looking at night: don't wake the screen. They wait, and show
+    // (silently) when someone wakes the pet before morning.
+    for (int i = 0; i < jobQueueCount; i++) jobQueueHeld[i] = true;
     return;
   }
   String title = jobQueueTitle[0];
   int reward = jobQueueReward[0];
+  String at = jobQueueAt[0];
   for (int i = 1; i < jobQueueCount; i++) {
     jobQueueTitle[i - 1] = jobQueueTitle[i];
     jobQueueReward[i - 1] = jobQueueReward[i];
+    jobQueueAt[i - 1] = jobQueueAt[i];
+    jobQueueHeld[i - 1] = jobQueueHeld[i];
   }
   jobQueueCount--;
+  extern bool jobAlreadySeen(const String &postedAt);
+  extern void noteJobSeen(const String &postedAt);
+  if (jobAlreadySeen(at)) {
+    Serial.println("📋 Already seen in the Jobs list: " + title);
+    return;
+  }
+  noteJobSeen(at);
   showNewJob(title, reward);
 }
 

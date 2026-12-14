@@ -90,6 +90,11 @@ struct Job {
   String groupName;   // Group name for context
 };
 
+// The newest job the pet has put on screen (announcement or Jobs list), as
+// its posting time: the morning summary leaves out jobs up to it
+void noteJobSeen(const String &postedAt);
+bool jobAlreadySeen(const String &postedAt);
+
 extern Job cachedJobs[MAX_JOBS];
 extern int cachedJobCount;
 
