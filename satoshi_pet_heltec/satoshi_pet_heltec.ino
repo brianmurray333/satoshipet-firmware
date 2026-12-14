@@ -2089,9 +2089,22 @@
       // Dismiss new job notification on any button press
       extern bool showNewJobNotification;
       if ((showNewJobNotification || showMorningSummary) && !inMenuMode) {
+        bool openJobs = showMorningSummary;  // "Good morning" press goes straight to Jobs
         showNewJobNotification = false;
         showMorningSummary = false;
         digitalWrite(RGB_LED, LOW);
+        if (openJobs) {
+          soundStop();
+          playMenuSelectToneBlocking();
+          // The press that got us here is still down: the jobs list ignores
+          // it until release, so it can't also count as a tap there.
+          holdPressSwallow();
+          if (!wifiReady()) {
+            drawPortalStatus("Joining Wi-Fi...", nullptr);
+            wifiEnsureConnected(WIFI_CONNECT_TIMEOUT_MS + WIFI_FAST_CONNECT_TIMEOUT_MS);
+          }
+          handleJobsMenu(display);
+        }
         // Force immediate display update
         int batteryPct = getBatteryPercentage();
         renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
