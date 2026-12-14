@@ -281,6 +281,49 @@ void quietHoursRange(int &start, int &end) {
   end = quietEndHour;
 }
 
+// The most recent quiet period that has ended and not been summarized yet
+// (unix seconds), when quiet hours are on, the clock is set and we're not in
+// quiet hours now. A night that ended more than 18 hours ago is skipped.
+static long summarizedNightEnd = -1;  // NVS "nightDone"
+static bool overnightWindow(long &start, long &end) {
+  loadQuietHours();
+  if (quietStartHour == quietEndHour) return false;
+  time_t now = time(nullptr);
+  if (now < 1600000000) return false;
+  struct tm lt;
+  localtime_r(&now, &lt);
+  if (isQuietHourNow(lt.tm_hour)) return false;
+  // Today's end hour, or yesterday's if it hasn't come yet
+  struct tm e = lt;
+  e.tm_hour = quietEndHour; e.tm_min = 0; e.tm_sec = 0;
+  time_t endT = mktime(&e);
+  if (endT > now) endT -= 24 * 3600;
+  int hours = (quietEndHour - quietStartHour + 24) % 24;
+  time_t startT = endT - (time_t)hours * 3600;
+  if (now - endT > 18 * 3600) return false;
+  if (summarizedNightEnd < 0) {
+    Preferences p;
+    summarizedNightEnd = 0;
+    if (p.begin("satoshi-pet", true)) {
+      summarizedNightEnd = p.getLong("nightDone", 0);
+      p.end();
+    }
+  }
+  if ((long)endT <= summarizedNightEnd) return false;
+  start = (long)startT;
+  end = (long)endT;
+  return true;
+}
+
+static void markNightSummarized(long end) {
+  summarizedNightEnd = end;
+  Preferences p;
+  if (p.begin("satoshi-pet", false)) {
+    p.putLong("nightDone", end);
+    p.end();
+  }
+}
+
 static void applyServerQuietHours(int start, int end) {
   if (start < 0 || start > 23 || end < 0 || end > 23) return;
   loadQuietHours();
@@ -382,10 +425,12 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
   {
     String gameDay = gameTimeDay();
     if (gameDay.length()) http.addHeader("X-Game-Day", gameDay);
-    // In quiet hours the server keeps new jobs for later instead of handing
-    // them over (and marking them announced) while the pet can't chirp
-    extern bool isQuietHours();
-    if (isQuietHours()) http.addHeader("X-Quiet-Hours", "1");
+    // After quiet hours, ask once for last night's summary: the jobs posted
+    // during it that are still open (see overnightWindow)
+    long nightStart, nightEnd;
+    if (overnightWindow(nightStart, nightEnd)) {
+      http.addHeader("X-Overnight", String(nightStart) + "-" + String(nightEnd));
+    }
   }
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) {
@@ -433,7 +478,7 @@ static bool parseConfigResponse(HTTPClient& http) {
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms",
     // Read below too: a field missing here is dropped before parsing
-    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday"
+    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -508,6 +553,17 @@ static bool parseConfigResponse(HTTPClient& http) {
     extern int getLocalCoins();
     extern void setLocalCoins(int coins);
     setLocalCoins(getLocalCoins() + coinsEarned);
+  }
+
+  // Last night's summary (only when we asked): marks that night done, then
+  // the "Good morning" announcement if any jobs from it are still open
+  if (config["overnightJobs"].is<JsonObjectConst>()) {
+    long nightStart, nightEnd;
+    if (overnightWindow(nightStart, nightEnd)) markNightSummarized(nightEnd);
+    int count = config["overnightJobs"]["count"] | 0;
+    long sats = config["overnightJobs"]["sats"] | 0L;
+    extern void triggerMorningSummary(int count, long sats);
+    if (count > 0) triggerMorningSummary(count, sats);
   }
 
   // New jobs: queued and announced one at a time (pet_blob.cpp). Newer servers

@@ -88,6 +88,12 @@ void renderNewJobNotification(SSD1306Wire &display);
 void releaseHeldNewJob();
 // Announce the next queued job when nothing else is showing (call every loop)
 void serviceNewJobQueue();
+// "Good morning": jobs posted overnight that are still open (count, sats)
+void triggerMorningSummary(int count, long sats);
+void renderMorningSummary(SSD1306Wire &display);
+extern bool showMorningSummary;
+extern unsigned long morningStart;
+extern const unsigned long MORNING_DURATION;
 // Just paired with the app: "<name> Connected!" on top, the pet hopping
 // happily in the middle with sparkles on both sides, the light blinking and a
 // happy tune. Blocks for about 4.5 s.

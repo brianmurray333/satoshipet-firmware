@@ -367,9 +367,39 @@ void triggerCelebration(int earnedSats, String message = "") {
 
 // New jobs wait in a queue and are announced one at a time, each with its
 // chirp, a moment apart. The queue holds while the pet is pairing or showing
-// its first-time intro, while a menu or game is open, and during quiet hours,
-// so jobs posted at 6am are announced in turn once quiet hours end. (The
-// server also holds jobs back while the pet says it's in quiet hours.)
+// its first-time intro and while a menu or game is open. During quiet hours a
+// job still shows if someone is looking at the pet (silently: sounds are muted
+// then), but doesn't wake a sleeping screen: the morning summary counts it.
+// "Good morning": one announcement, with a chime, after quiet hours: how many
+// jobs were posted overnight that are still open and what they're worth. The
+// server counts them for the night the pet asks about (config.cpp).
+bool showMorningSummary = false;
+unsigned long morningStart = 0;
+const unsigned long MORNING_DURATION = 9500;
+static int morningCount = 0;
+static long morningSats = 0;
+static bool morningPending = false;
+static long lastMorningStepDrawn = -1;
+
+static const ToneNote MORNING_TUNE[] = {{523, 110}, {659, 110}, {784, 110}, {1047, 220}, {0, 60}, {988, 110}, {1047, 260}};
+
+void triggerMorningSummary(int count, long sats) {
+  if (count <= 0) return;
+  morningCount = count;
+  morningSats = sats;
+  morningPending = true;
+  Serial.printf("🌅 Morning summary: %d job(s), %ld sats\n", count, sats);
+  serviceNewJobQueue();
+}
+
+static void showMorning() {
+  showMorningSummary = true;
+  morningStart = millis();
+  lastMorningStepDrawn = -1;
+  wakeForNotification();
+  soundPlay(MORNING_TUNE, sizeof(MORNING_TUNE) / sizeof(MORNING_TUNE[0]));
+}
+
 static const int JOB_QUEUE_MAX = 6;
 static String jobQueueTitle[JOB_QUEUE_MAX];
 static int jobQueueReward[JOB_QUEUE_MAX];
@@ -409,7 +439,7 @@ void triggerNewJobNotification(String title, int reward) {
 void serviceNewJobQueue() {
   static bool wasShowing = false;
   unsigned long now = millis();
-  if (showNewJobNotification) {
+  if (showNewJobNotification || showMorningSummary) {
     wasShowing = true;
     return;
   }
@@ -417,12 +447,28 @@ void serviceNewJobQueue() {
     wasShowing = false;
     jobQueueNextAt = now + JOB_GAP_MS;
   }
-  if (jobQueueCount == 0 || (long)(now - jobQueueNextAt) < 0) return;
   extern bool isPaired;
   extern int onboardingStep;
   extern bool inMenuMode;
   extern bool isQuietHours();
-  if (!isPaired || onboardingStep > 0 || inMenuMode || isQuietHours()) return;
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  if (!isPaired || onboardingStep > 0 || inMenuMode) return;
+  // The morning summary goes first
+  if (morningPending && !isQuietHours()) {
+    morningPending = false;
+    showMorning();
+    return;
+  }
+  if (showMorningSummary) return;
+  if (jobQueueCount == 0 || (long)(now - jobQueueNextAt) < 0) return;
+  if (isQuietHours() && (isDisplayOff || isScreensaverActive)) {
+    // Nobody's looking at night: don't wake the screen; the morning summary
+    // counts these (if they're still open by then)
+    Serial.println("📋 Quiet hours, screen asleep: " + String(jobQueueCount) + " job(s) left for the morning summary");
+    jobQueueCount = 0;
+    return;
+  }
   String title = jobQueueTitle[0];
   int reward = jobQueueReward[0];
   for (int i = 1; i < jobQueueCount; i++) {
@@ -731,6 +777,115 @@ void renderScreensaver(SSD1306Wire &display, int satoshis) {
 }
 
 // "+3,000" (commas; a "k"/"M" short form if it would be too wide)
+// The morning summary: (1) the sun comes up over the hills as the stars fade,
+// "Good morning!"; (2) the chest opens, coins fly, "3 new jobs" and the sats
+// they're worth count up; (3) where to find them.
+void renderMorningSummary(SSD1306Wire &display) {
+  esp_task_wdt_reset();
+  unsigned long t = millis() - morningStart;
+  digitalWrite(RGB_LED, t % 800 < 400 ? HIGH : LOW);
+  long step = (long)(t / 40);
+  if (step == lastMorningStepDrawn) return;
+  lastMorningStepDrawn = step;
+
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  int spin = (int)(t / 90);
+  const unsigned long PART2 = 2600, PART3 = 6400;
+
+  if (t < PART2) {
+    // Stars twinkle, then fade as the sun rises
+    static const int8_t stars[6][2] = {{10, 20}, {28, 30}, {100, 22}, {118, 32}, {20, 40}, {108, 41}};
+    for (int k = 0; k < 6; k++) {
+      if (t > 500 + (unsigned long)k * 120) continue;
+      if (((t / 120) + k) % 3 == 0) continue;
+      int x = stars[k][0], y = stars[k][1];
+      display.drawHorizontalLine(x - 1, y, 3);
+      display.drawVerticalLine(x, y - 1, 3);
+    }
+    // The sun, rising behind the hills, its rays turning
+    float u = t < 1500 ? t / 1500.0f : 1.0f;
+    u = 1 - (1 - u) * (1 - u);
+    int sy = 66 - (int)(28 * u);
+    display.fillCircle(64, sy, 9);
+    if (t > 900) {
+      float a0 = t / 900.0f;
+      int len = 4 + (int)((t / 120) % 3);
+      for (int r = 0; r < 8; r++) {
+        float a = a0 + r * 0.785f;
+        int x1 = 64 + (int)(13 * cosf(a)), y1 = sy + (int)(13 * sinf(a));
+        int x2 = 64 + (int)((13 + len) * cosf(a)), y2 = sy + (int)((13 + len) * sinf(a));
+        display.drawLine(x1, y1, x2, y2);
+      }
+    }
+    // Hills in front of it (black fill hides the sun's lower half)
+    display.setColor(BLACK);
+    display.fillRect(0, 50, 128, 14);
+    display.setColor(WHITE);
+    for (int x = 0; x < 128; x++) {
+      int y = 50 - (int)(3 * sinf(x / 14.0f));
+      display.setPixel(x, y);
+      display.setColor(BLACK);
+      display.drawVerticalLine(x, y + 1, 64 - y);
+      display.setColor(WHITE);
+    }
+    if (t >= 500) {
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, t < 700 ? -2 : 0, "Good morning!");
+    }
+  } else if (t < PART3) {
+    unsigned long c = t - PART2;
+    // The chest drops in on the left and opens
+    int cy = 18;
+    if (c < 300) { long left = 300 - (long)c; cy = 18 - (int)(left * left * (18 + CHEST_H) / (300L * 300L)); }
+    const unsigned char *chest = c < 600 ? chest_closed : c < 700 ? chest_ajar1 : c < 800 ? chest_ajar2 : chest_open;
+    int cx = 6;
+    display.drawXbm(cx, cy, CHEST_W, CHEST_H, chest);
+    if (c >= 800) {
+      for (int i = 0; i < 14; i++) {
+        unsigned long t0 = 800 + (unsigned long)i * 80;
+        if (c < t0) break;
+        float dt = (c - t0) / 1000.0f;
+        float vx = (float)(i % 3 == 0 ? -(8 + (i * 7) % 14) : 20 + (i * 23) % 50);
+        float vy = -(float)(80 + (i * 37) % 45);
+        int x = cx + CHEST_W / 2 - 4 + (int)(vx * dt);
+        int y = cy + 10 + (int)(vy * dt + 0.5f * 300.0f * dt * dt);
+        if (y > 64 || x > 128) continue;
+        display.drawXbm(x, y, 8, 8, bitcoin_spin_frames[(spin + i) % 4]);
+      }
+    }
+    // The count pops in, then the sats count up underneath
+    int colX = cx + CHEST_W + (128 - cx - CHEST_W) / 2;
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(colX, 0, "While you slept");
+    if (c >= 500) {
+      display.setFont(ArialMT_Plain_24);
+      display.drawString(colX, c < 650 ? 10 : 12, String(morningCount));
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(colX, 37, morningCount == 1 ? "new job" : "new jobs");
+    }
+    if (c >= 900) {
+      long shown = c < 1700 ? morningSats * (long)(c - 900) / 800 : morningSats;
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(colX, 51, celebrationAmountText(display, shown).substring(1) + " sats");
+    }
+  } else {
+    unsigned long c = t - PART3;
+    // Where to find them, with a little sun still shining in the corner
+    display.fillCircle(118, 8, 4);
+    for (int r = 0; r < 8; r++) {
+      float a = (t / 900.0f) + r * 0.785f;
+      display.drawLine(118 + (int)(6 * cosf(a)), 8 + (int)(6 * sinf(a)), 118 + (int)(8 * cosf(a)), 8 + (int)(8 * sinf(a)));
+    }
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(64, c < 150 ? 12 : 14, morningCount == 1 ? "1 job waiting" : String(morningCount) + " jobs waiting");
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 38, "See them in Jobs");
+    display.drawString(64, 50, celebrationAmountText(display, morningSats).substring(1) + " sats to earn");
+  }
+  display.display();
+}
+
 static String celebrationAmountText(SSD1306Wire &display, long sats) {
   String digits = String(sats);
   String withCommas;

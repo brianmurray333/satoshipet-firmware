@@ -1610,12 +1610,14 @@
     unsigned long now = millis();
     // (a sats celebration may run longer than a notification while its text scrolls)
     if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION && !(showCelebration && now - celebrationStart < celebrationDuration) &&
-        !(showNewJobNotification && now - newJobNotificationStart < newJobDuration)) {
+        !(showNewJobNotification && now - newJobNotificationStart < newJobDuration) &&
+        !(showMorningSummary && now - morningStart < MORNING_DURATION)) {
       notificationActive = false;
       petWarning = 0;
       isLowBatteryWarningActive = false;
       showCelebration = false;
       showNewJobNotification = false;
+      showMorningSummary = false;
       showRejection = false;
       digitalWrite(RGB_LED, LOW);
       if (notificationReturnToSleep) {
@@ -1898,6 +1900,12 @@
         }
       }
 
+      // Check if the morning summary should end
+      if (showMorningSummary && (millis() - morningStart >= MORNING_DURATION)) {
+        showMorningSummary = false;
+        digitalWrite(RGB_LED, LOW);
+      }
+
       // Check if new job notification should end
       if (showNewJobNotification && (millis() - newJobNotificationStart >= newJobDuration)) {
         showNewJobNotification = false;
@@ -1927,6 +1935,10 @@
             if (petWarning == 3) renderDeathWarning(display, ganamosConfig.petName);
             else if (petWarning == 1) renderHungerWarning(display, ganamosConfig.petName, petStats.fullness);
             else renderSadnessWarning(display, ganamosConfig.petName, petStats.happiness);
+          }
+        } else if (showMorningSummary) {
+          if (renderDue(renderKey(SCREEN_NEW_JOB, 1), now, ANIMATED_FRAME_MS)) {
+            renderMorningSummary(display);
           }
         } else if (showNewJobNotification) {
           // New job notification takes priority (animated)
@@ -2076,8 +2088,9 @@
       
       // Dismiss new job notification on any button press
       extern bool showNewJobNotification;
-      if (showNewJobNotification && !inMenuMode) {
+      if ((showNewJobNotification || showMorningSummary) && !inMenuMode) {
         showNewJobNotification = false;
+        showMorningSummary = false;
         digitalWrite(RGB_LED, LOW);
         // Force immediate display update
         int batteryPct = getBatteryPercentage();
