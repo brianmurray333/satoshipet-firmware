@@ -23,6 +23,7 @@ unsigned long notificationStarted=0,celebrationStart=0,celebrationDuration=6000,
 const unsigned long MORNING_DURATION=9500;
 const unsigned long NOTIFICATION_DURATION=6000;
 int petWarning=0, powered=0,led=0;
+bool syncInFlight=false;
 const int NORMAL_BRIGHTNESS=255, RGB_LED=35, LOW=0, WIFI_OFF=0;
 void VextON(){powered=1;} void VextOFF(){powered=0;}
 void digitalWrite(int,int v){led=v;}

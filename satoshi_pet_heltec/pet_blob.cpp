@@ -1457,10 +1457,11 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   extern bool wifiConnecting;
   extern bool wifiLastConnectFailed;
   extern bool syncPending;
+  extern bool syncInFlight;
   extern bool syncAttempted;
   extern int syncFailStreak;
   const uint8_t* statusIcon = nullptr;
-  if (syncPending || wifiConnecting) {
+  if (syncPending || syncInFlight || wifiConnecting) {
     // Syncing (e.g. just woke up): animated ". .. ..." rather than a warning
     int dots = (millis() / 400) % 3 + 1;
     for (int i = 0; i < dots; i++) display.fillRect(128 - 18 - 11 + i * 3, 5, 2, 2);
@@ -2683,22 +2684,90 @@ static void drawGameOverFrame(SSD1306Wire &display, unsigned long t, int score, 
   display.display();
 }
 
-static void playGameOverIntro(SSD1306Wire &display, int score, const String &bottom) {
+// The score goes to the server from the background worker (net_worker.h)
+// while the game-over card keeps animating, instead of the screen freezing
+// on "Saving score..." until the request returns.
+static const unsigned long SCORE_ANSWER_WAIT_MS = 15000;
+static uint32_t s_scoreToken = 0;          // the answer the screen is waiting for
+static bool s_scoreAnswered = false;
+static bool s_scoreSaved = false;
+static int s_scoreValue = 0;
+static GameScoreResponse *s_scoreOut = nullptr;
+
+static void scoreAnswer(NetBatch *b) {
+  // An answer that came after the screen stopped waiting changes nothing
+  if (b->token != s_scoreToken || !s_scoreOut || b->count == 0) return;
+  s_scoreSaved = gameScoreParseResponse(b->req[0], s_scoreValue, *s_scoreOut);
+  if (!s_scoreSaved) Serial.printf("Score not saved (HTTP %d)\n", b->req[0].code);
+  s_scoreAnswered = true;
+}
+
+// The animated game-over card. With `batch` (the score request) it also sends
+// the score, and keeps animating until the answer is in (at most
+// SCORE_ANSWER_WAIT_MS); returns whether the server took it, with its answer
+// in `response`. A request that never went out is queued for the next sync.
+static bool playGameOver(SSD1306Wire &display, int score, uint8_t game, const String &bottom,
+                         NetBatch *batch, GameScoreResponse &response) {
   soundPlay(GAME_OVER_WOMP, (uint8_t)(sizeof(GAME_OVER_WOMP) / sizeof(GAME_OVER_WOMP[0])), false);
+  bool sending = batch != nullptr;
+  bool submitted = false;
+  if (sending) {
+    batch->kind = NET_KIND_SCORE;
+    batch->token = ++s_scoreToken;
+    batch->onDone = scoreAnswer;
+    s_scoreAnswered = s_scoreSaved = false;
+    s_scoreValue = score;
+    s_scoreOut = &response;
+    netWorkerCancel();  // a background sync in progress stops after its current request
+  }
   unsigned long start = millis();
   long lastStep = -1;
   while (true) {
     unsigned long t = millis() - start;
-    if (t > 1500) break;
-    digitalWrite(RGB_LED, (t / 150) % 2 ? HIGH : LOW);
+    if (sending && !submitted) {
+      if (netWorkerSubmit(batch)) {
+        submitted = true;
+      } else if (!netWorkerBusy()) {
+        break;  // no worker: give up on sending now
+      }
+    }
+    if (submitted) netWorkerPoll(NET_KIND_SCORE);
+    bool waiting = submitted && !s_scoreAnswered && t < SCORE_ANSWER_WAIT_MS;
+    if (sending && !submitted && t >= SCORE_ANSWER_WAIT_MS) break;
+    if (t > 1500 && !waiting && !(sending && !submitted)) break;
+    digitalWrite(RGB_LED, t < 1500 && (t / 150) % 2 ? HIGH : LOW);
     long step = (long)(t / 40);
-    if (step != lastStep) { lastStep = step; drawGameOverFrame(display, t, score, bottom); }
+    if (step != lastStep) {
+      lastStep = step;
+      // "Saving score..." with the dots going round while it waits
+      String line = bottom;
+      if (sending) {
+        line = "Saving score";
+        for (unsigned long d = 0; d < (t / 300) % 4; d++) line += '.';
+      }
+      drawGameOverFrame(display, t, score, line);
+    }
     soundUpdate();
     esp_task_wdt_reset();
     delay(5);
   }
   digitalWrite(RGB_LED, LOW);
+  bool saved = false;
+  if (sending) {
+    if (!submitted) {
+      delete batch;
+      Serial.println(F("Score: worker busy; queued for the next sync"));
+      queueGameScoreLocal(score, game);
+    } else if (s_scoreAnswered) {
+      saved = s_scoreSaved;
+    } else {
+      Serial.println(F("Score: no answer in time"));
+    }
+    s_scoreOut = nullptr;
+    s_scoreToken++;  // a late answer is ignored
+  }
   drawGameOverFrame(display, 99999, score, bottom);
+  return saved;
 }
 
 // Confetti for the celebrations: bits of paper falling and swaying
@@ -2813,17 +2882,21 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   #ifndef WOKWI_SIMULATOR
   canSend = ganamosConfig.deviceId.length() > 0;
   #endif
-  // While the score is sent the bottom line says so (the request blocks)
-  playGameOverIntro(display, score, canSend ? String("Saving score...") : happyLine);
+  // Offline: queued and sent with a later sync (no leaderboard this time)
+  NetBatch *scoreBatch = nullptr;
+  if (canSend && WiFi.status() != WL_CONNECTED) {
+    queueGameScoreLocal(score, game);
+  } else if (canSend) {
+    scoreBatch = new NetBatch();
+    if (!gameScoreAddRequest(*scoreBatch, score, game)) {
+      delete scoreBatch;
+      scoreBatch = nullptr;
+    }
+  }
+  if (!canSend) Serial.println("Skipping leaderboard submission - missing deviceId (or simulator)");
 
   GameScoreResponse leaderboardResponse;
-  bool leaderboardSuccess = false;
-  if (canSend) {
-    leaderboardSuccess = submitGameScore(score, leaderboardResponse, game);
-    drawGameOverFrame(display, 99999, score, happyLine);
-  } else {
-    Serial.println("Skipping leaderboard submission - missing deviceId (or simulator)");
-  }
+  bool leaderboardSuccess = playGameOver(display, score, game, happyLine, scoreBatch, leaderboardResponse);
 
   // What the server's flags mean: isNewHighScore = this score entered the
   // game's top 5 (not necessarily #1); isPersonalBest = beat this pet's best.

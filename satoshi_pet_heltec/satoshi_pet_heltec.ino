@@ -16,6 +16,7 @@
 #include "game_time.h"
 #include "fact_art.h"
 #include "menu_icons.h"
+#include "net_worker.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -147,6 +148,9 @@
   const unsigned long WIFI_CONNECT_TIMEOUT_MS = 10000;
   const unsigned long WIFI_FAST_CONNECT_TIMEOUT_MS = 4000;
   bool syncPending = false;            // A scheduled sync is waiting for an IP
+  bool syncInFlight = false;           // A sync is with the background worker (or its result not yet applied)
+  bool syncRequested = false;          // requestSyncSoon(): sync at the next chance, not at the next poll
+  unsigned long syncStartedAt = 0;
   unsigned long lastDecayCheck = 0;
   unsigned long lastBatteryCheck = 0;
   // Debounced buttons (button_handler.h)
@@ -204,10 +208,6 @@
   const unsigned long HOLD_PRESS_MIN = HOLD_SELECT_MS;
   const unsigned long SHORT_PRESS_MAX = HOLD_PRESS_MIN - 1;
   const unsigned long VERY_LONG_PRESS = 10000; // 10 seconds to prevent accidental factory reset
-  // A scheduled sync waits until the buttons have been idle this long...
-  const unsigned long SYNC_QUIET_AFTER_PRESS_MS = 3000;
-  // ...but no longer than this after it was scheduled.
-  const unsigned long SYNC_MAX_DEFER_MS = 60000;
 
   bool notificationActive = false;
   bool notificationReturnToSleep = false;
@@ -401,6 +401,19 @@
     
     // Apply Exponential Moving Average (EMA) filter for stable readings
     static float smoothedVoltage = 0;
+    // A cell can't lose a third of a volt between samples a minute apart, but
+    // a misread can (seen: 2.84 V read on a 3.7 V cell right after a sleep
+    // with the display off). One such dip is ignored; it only counts once it
+    // repeats, so a real drop still shows after a few samples.
+    static uint8_t suspectDips = 0;
+    if (smoothedVoltage >= 3.0f && rawVoltage < smoothedVoltage - 0.35f && suspectDips < 2) {
+      suspectDips++;
+      Serial.printf("Battery: ignoring a %.2f V reading (%.2f V before)\n", rawVoltage, smoothedVoltage);
+      digitalWrite(ADC_CTRL, adcOnLevel == LOW ? HIGH : LOW);
+      lastBatteryVoltageSample = now;
+      return cachedBatteryVoltage;
+    }
+    suspectDips = 0;
     if (smoothedVoltage == 0) {
       // First reading - initialize with current value
       smoothedVoltage = rawVoltage;
@@ -602,6 +615,9 @@
 
   // Turn the radio fully off and drop the shared TLS connection.
   void wifiRadioOff() {
+    // Never pull the radio out from under a background request: it stops
+    // after the one in progress (a few seconds at most)
+    netWorkerStopAndWait(12000, soundUpdate);
     ganamosHttpReset();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
@@ -783,90 +799,6 @@
     return prgDown || externalDown;
   }
 
-  // ===== Presses during a blocking sync =====
-  // A server sync (TLS handshake + requests) blocks the main loop for one to
-  // several seconds, so loop() can't see the buttons meanwhile and a quick
-  // click that starts and ends inside that window used to be lost. While a
-  // sync runs, a 10 ms timer (no GPIO interrupts: those would clash with the
-  // light-sleep GPIO wake) samples the buttons; a click it records is
-  // replayed through the normal button handling once the sync returns, and
-  // tells the spend/score uploads to stop early and leave the rest for later.
-  const unsigned long NET_CLICK_MIN_MS = 30;   // shorter = contact noise
-  esp_timer_handle_t netBtnTimer = nullptr;
-  volatile bool netSyncActive = false;
-  volatile bool netClickLatched = false;
-  volatile bool netSawPress = false;
-  volatile uint8_t netClickSource = 0;         // bit 0 = PRG, bit 1 = external
-  volatile unsigned long netClickDuration = 0;
-  unsigned long netDownSince[2] = {0, 0};
-  bool netIgnoreRelease[2] = {false, false};   // already held when the sync began
-
-  void netBtnSample(void*) {
-    static const uint8_t pins[2] = {BUTTON_PIN_PRG, BUTTON_PIN_EXTERNAL};
-    unsigned long now = millis();
-    for (int i = 0; i < 2; i++) {
-      bool down = digitalRead(pins[i]) == LOW;
-      if (down) {
-        if (!netDownSince[i]) netDownSince[i] = now ? now : 1;
-        if (!netIgnoreRelease[i] && now - netDownSince[i] >= NET_CLICK_MIN_MS) netSawPress = true;
-      } else if (netDownSince[i]) {
-        unsigned long held = now - netDownSince[i];
-        if (!netIgnoreRelease[i] && held >= NET_CLICK_MIN_MS && !netClickLatched) {
-          netClickSource = 1 << i;
-          netClickDuration = held;
-          netClickLatched = true;   // one click is replayed; more are ignored
-        }
-        netDownSince[i] = 0;
-        netIgnoreRelease[i] = false;
-      }
-    }
-  }
-
-  void netSyncBegin() {
-    if (netSyncActive) return;
-    netClickLatched = netSawPress = false;
-    netClickSource = 0;
-    netDownSince[0] = netDownSince[1] = 0;
-    netIgnoreRelease[0] = digitalRead(BUTTON_PIN_PRG) == LOW;
-    netIgnoreRelease[1] = digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-    if (!netBtnTimer) {
-      esp_timer_create_args_t args = {};
-      args.callback = &netBtnSample;
-      args.name = "netbtn";
-      if (esp_timer_create(&args, &netBtnTimer) != ESP_OK) netBtnTimer = nullptr;
-    }
-    if (netBtnTimer && esp_timer_start_periodic(netBtnTimer, 10000) == ESP_OK) netSyncActive = true;
-  }
-
-  void netSyncEnd() {
-    if (!netSyncActive) return;
-    esp_timer_stop(netBtnTimer);
-    netSyncActive = false;
-  }
-
-  struct NetSyncGuard {
-    NetSyncGuard() { netSyncBegin(); }
-    ~NetSyncGuard() { netSyncEnd(); }
-  };
-
-  // For the upload loops: did the user press anything during this sync?
-  bool netSyncSawPress() {
-    return netSyncActive && (netSawPress || netClickLatched);
-  }
-
-  // Take the click recorded during the last sync, if any (one-shot).
-  bool takeNetClick(uint8_t &source, unsigned long &duration) {
-    if (netSyncActive || !netClickLatched) return false;
-    netClickLatched = false;
-    source = netClickSource;
-    duration = netClickDuration;
-    return true;
-  }
-
-  void discardNetClick() {
-    if (!netSyncActive) netClickLatched = false;
-  }
-
   // Poll interval: server value is seconds, clamped; idle polls at least every 5 minutes.
   unsigned long currentPollIntervalMs() {
     // After a 404 (the pet may have been unpaired), check again soon rather
@@ -886,10 +818,11 @@
     return elapsed >= interval ? 0 : interval - elapsed;
   }
 
-  // Time until the next scheduled job (poll, decay tick, battery sample).
+  // Time until the next scheduled job (poll, decay tick) for the light sleep
+  // while the display is off. Not the battery sample: it waits for the
+  // display to be on again (see loop()), so it mustn't wake the CPU.
   unsigned long msUntilNextScheduledJob(unsigned long now) {
     unsigned long next = msUntil(lastDecayCheck, DECAY_CHECK_INTERVAL_MS, now);
-    next = min(next, msUntil(lastBatteryCheck, BATTERY_CHECK_INTERVAL, now));
     if (isPaired) {
       next = min(next, msUntil(lastUpdate, currentPollIntervalMs(), now) + 1);
     }
@@ -1346,6 +1279,7 @@
     #endif
     esp_task_wdt_add(NULL);                  // Add current task (main loop)
     Serial.println("🐕 Watchdog initialized (15s timeout)");
+    if (!netWorkerBegin()) Serial.println(F("⚠️ Background network task failed to start"));
 
     Serial.println("Setup complete!");
   }
@@ -1362,12 +1296,49 @@
 
   int cachedBatteryPct = -1; // Cached battery percentage (-1 = not initialized)
 
-  // One config sync + economy reconciliation. Requires an IP (wifiReady()).
-  // The render chain in loop() redraws afterwards.
-  void runConfigSync() {
-    NetSyncGuard netGuard;  // keeps listening to the buttons while this blocks
-    unsigned long fetchStart = millis();
-    // Always restore idle radio state, including early returns and HTTP errors.
+  // ===== Server sync, in the background (net_worker.h) =====
+  // The config poll and the uploads (spends, queued scores, game time) go to
+  // the worker task as one batch; loop() keeps drawing the pet and reading the
+  // buttons meanwhile. syncApply() then runs on the main loop with the results.
+  const int SYNC_MAX_SPENDS = 5;
+  const int SYNC_MAX_SCORES = 4;
+  void syncApply(NetBatch *batch);
+
+  void requestSyncSoon() { syncRequested = true; }
+
+  // Hands a sync to the worker. False if it can't go now (try again later).
+  bool startConfigSync() {
+    if (syncInFlight) return true;
+    NetBatch *batch = new NetBatch();
+    batch->kind = NET_KIND_SYNC;
+    batch->onDone = syncApply;
+    batch->token = configGenerationNow();
+    if (!configAddRequest(*batch)) {
+      delete batch;
+      return false;
+    }
+    economyAddSpendRequests(*batch, SYNC_MAX_SPENDS);
+    economyAddScoreRequests(*batch, SYNC_MAX_SCORES);
+    gameTimeAddReport(*batch);
+    // Lighter power save while exchanging data keeps request latency low.
+    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    if (!netWorkerSubmit(batch)) {
+      delete batch;
+      WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return false;
+    }
+    syncInFlight = true;
+    syncStartedAt = millis();
+    return true;
+  }
+
+  // The sync's results, on the main loop: config, uploads, reconciliation.
+  void syncApply(NetBatch *batch) {
+    syncInFlight = false;
+    unsigned long took = millis() - syncStartedAt;
+    if (took > 3000) Serial.printf("Sync took %lums (in the background)\n", took);
+    // The display may have gone off while the sync ran: the radio goes off
+    // again now, including on early returns and HTTP errors.
     struct IdleRadioCleanup {
       bool wasSleeping;
       ~IdleRadioCleanup() {
@@ -1377,21 +1348,37 @@
       }
     } radioCleanup{isDisplayOff};
 
-    // Lighter power save while exchanging data keeps request latency low.
-    WiFi.setSleep(WIFI_PS_MIN_MODEM);
-    bool fetchSuccess = fetchGanamosConfig();
-    if (fetchSuccess) gameTimeFlush();  // a game-time report that couldn't go out earlier
+    const NetRequest *configReq = nullptr;
+    for (uint8_t i = 0; i < batch->count; i++) {
+      if (batch->req[i].tag == NET_TAG_CONFIG) configReq = &batch->req[i];
+    }
+    if (!configReq || configReq->code == NET_SKIPPED) {
+      // Cancelled (a game score went first, or the radio was turned off):
+      // again soon, unless the pet is asleep (the next idle poll does it)
+      if (!isDisplayOff) requestSyncSoon();
+      if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return;
+    }
+    ConfigResult configResult = configApplyResponse(*configReq, batch->token);
+
+    // Uploads: each was accepted by the server or not, whatever the config did
+    int synced = economyApplySpendResults(*batch);
+    clearSyncedSpends();  // Persists the synced marks (single NVS write)
+    if (synced > 0) {
+      Serial.println("✅ Synced " + String(synced) + " pending spends");
+    }
+    economyApplyScoreResults(*batch);
+    clearSyncedGameScores();
+    gameTimeApplyReport(*batch);
+
+    if (configResult == CONFIG_STALE) {  // a newer config was applied meanwhile
+      if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return;
+    }
+    bool fetchSuccess = configResult == CONFIG_APPLIED;
     syncAttempted = true;
     lastSyncSucceeded = fetchSuccess;
     syncFailStreak = fetchSuccess ? 0 : syncFailStreak + 1;
-    esp_task_wdt_reset();
-
-    unsigned long fetchTime = millis() - fetchStart;
-    if (fetchTime > 100) {
-      Serial.print(F("SLOW FETCH: "));
-      Serial.print(fetchTime);
-      Serial.println(F("ms"));
-    }
 
     if (!fetchSuccess) {
       // Only consecutive 404s count toward a reset; any success clears the
@@ -1438,21 +1425,6 @@
     int serverCoins = ganamosConfig.coins;
     int localCoins = getLocalCoins();
 
-    // Sync pending spends FIRST before reconciling balance
-    int synced = syncPendingSpends();
-    clearSyncedSpends();  // Persists the synced marks (single NVS write)
-    if (synced > 0) {
-      Serial.println("✅ Synced " + String(synced) + " pending spends");
-    }
-    esp_task_wdt_reset();
-    soundUpdate();
-
-    // Upload game scores that were queued while offline
-    syncPendingGameScores();
-    clearSyncedGameScores();
-    esp_task_wdt_reset();
-    soundUpdate();
-
     // Check how many pending spends are still unsynced
     int remainingPending = getPendingSpendCount();
 
@@ -1488,7 +1460,7 @@
     applyTimeBasedDecay();
     lastDecayCheck = millis();
 
-    cachedBatteryPct = getBatteryPercentage(); // Update cached battery value
+    if (!isDisplayOff) cachedBatteryPct = getBatteryPercentage();  // asleep, readings come out low
 
     // Preserve the idle state before the celebration renderer wakes us.
     if (!creditsSupported && ganamosConfig.balance > lastBalance && isScreensaverActive) {
@@ -1596,9 +1568,10 @@
     serviceNewJobQueue();  // announce queued jobs one at a time
     serviceCreditQueue();  // then payments that arrived, one at a time
     wifiService();
+    netWorkerPoll();       // apply a background sync that finished
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
     static bool wifiDisabled = false;
-    if (!wifiDisabled && !wifiConnecting && WiFi.status() != WL_CONNECTED) {
+    if (!wifiDisabled && !wifiConnecting && !netWorkerBusy() && WiFi.status() != WL_CONNECTED) {
       if (WiFi.getMode() != WIFI_OFF) {
         Serial.println(F("Forcing WiFi OFF to prevent blocking"));
         wifiRadioOff();
@@ -1625,7 +1598,8 @@
         isDisplayOff = isScreensaverActive = true;
         isBitcoinFactsActive = false;
         VextOFF();
-        wifiRadioOff();
+        // A sync still running turns the radio off itself when it's done
+        if (!syncInFlight) wifiRadioOff();
       }
       notificationReturnToSleep = false;
     }
@@ -1651,7 +1625,9 @@
     }
   #endif
     // Initialize battery on first loop, then sample at the target-specific cadence.
-    if (cachedBatteryPct < 0 || (now - lastBatteryCheck >= BATTERY_CHECK_INTERVAL)) {
+    // Not while the display is off: readings then (between light sleeps) come
+    // out far too low; the next sample after waking catches up.
+    if (cachedBatteryPct < 0 || (!isDisplayOff && now - lastBatteryCheck >= BATTERY_CHECK_INTERVAL)) {
       cachedBatteryPct = getBatteryPercentage();
       lastBatteryCheck = now;
       logBatteryTrend(now);
@@ -1692,7 +1668,7 @@
         isDisplayOff = true;
         VextOFF();
         syncPending = false;
-        wifiRadioOff();
+        if (!syncInFlight) wifiRadioOff();
         // Will only wake for button press or the idle poll
       }
     }
@@ -1739,8 +1715,8 @@
       VextOFF();  // Turn display OFF completely to save power
       
       // Disconnect WiFi to save significant power. A sync that is still
-      // connecting turns the radio off itself when it finishes or times out.
-      if (!syncPending) {
+      // connecting or running turns the radio off itself when it finishes.
+      if (!syncPending && !syncInFlight) {
         wifiRadioOff();
       }
   #ifdef DEBUG_LOGGING
@@ -1846,9 +1822,11 @@
       updateInterval = 0xFFFFFFFFUL;
 #endif
       
-      if (!syncPending && now - lastUpdate > updateInterval) {
+      if (!syncPending && !syncInFlight && (syncRequested || now - lastUpdate > updateInterval)) {
+        bool scheduled = !syncRequested;
+        syncRequested = false;
         lastUpdate = now;
-        if (isScreensaverActive && isQuietHours()) {
+        if (scheduled && isScreensaverActive && isQuietHours()) {
           // Nobody is looking and sounds are muted: skip idle polls overnight.
           Serial.println(F("💤 Quiet hours - skipping idle poll"));
         } else if (wifiReady() || wifiRequestConnect(now)) {
@@ -1858,25 +1836,11 @@
       }
 
       if (syncPending) {
-        // The sync blocks the buttons for a moment, so hold it while someone
-        // is using the pet (a few seconds after the last press) - but never
-        // for more than a minute.
-        // Onboarding counts as in use too: a sync blocks for a second or
-        // more, which froze its animation (it's over in about 20 s)
-        bool userActive = buttonPressed || consumeButtonUntilRelease || onboardingStep > 0 ||
-                          now - lastButtonPress < SYNC_QUIET_AFTER_PRESS_MS;
-        // So is an announcement playing (sats earned, a new job, good
-        // morning): a sync froze it mid-animation, with the light stuck on
-        extern bool showMorningSummary;
-        userActive = userActive || showCelebration || showNewJobNotification || showMorningSummary || showRejection;
-        bool heldTooLong = now - lastUpdate >= SYNC_MAX_DEFER_MS;
-        if (wifiReady() && (!userActive || heldTooLong)) {
-          syncPending = false;
-          digitalWrite(RGB_LED, LOW);  // the sync blocks: never leave the light on through it
-          runConfigSync();
-          if (!isPaired) return;  // Device was reset to pairing mode
-        } else if (wifiReady()) {
-          // waiting for a pause in button presses
+        // The sync runs in the background (net_worker.h), so it no longer
+        // waits for a pause in button presses or an announcement to end.
+        if (wifiReady()) {
+          // The worker may be busy with a game score: then try on a later pass
+          if (startConfigSync() || !netWorkerBusy()) syncPending = false;
         } else if (!wifiConnecting) {
           // Connect attempt gave up (radio already turned off by wifiService)
           syncPending = false;
@@ -2006,7 +1970,7 @@
           // While syncing, refresh faster so the "..." indicator animates.
           // While the pet plays a gesture or eats, redraw every 200 ms so no
           // frame is skipped; otherwise once a second (the breath bob).
-          unsigned long frameMs = petAnimating() ? 200UL : ((syncPending || wifiConnecting) ? 400UL : 1000UL);
+          unsigned long frameMs = petAnimating() ? 200UL : ((syncPending || syncInFlight || wifiConnecting) ? 400UL : 1000UL);
           bool animationUpdate = (now - lastDisplayUpdate >= frameMs);
           
           if (dataChanged || animationUpdate || screenChanged) {
@@ -2041,24 +2005,6 @@
     readButtons(prgButtonState, externalButtonState);
     bool currentButtonState = prgButtonState || externalButtonState;
 
-    // A click made while a sync blocked the loop: replay it now as a press
-    // here and the release on the next pass, with the duration it was held
-    // (capped below the factory-reset hold, so a replay can never start one).
-    unsigned long replayHeldMs = 0;
-    if (!currentButtonState && !buttonPressed && !consumeButtonUntilRelease) {
-      uint8_t src;
-      unsigned long held;
-      if (takeNetClick(src, held)) {
-        prgButtonState = src & 1;
-        externalButtonState = src & 2;
-        currentButtonState = true;
-        replayHeldMs = held < VERY_LONG_PRESS ? held : VERY_LONG_PRESS - 1;
-        Serial.printf("Replaying a %lums press made during sync\n", replayHeldMs);
-      }
-    } else {
-      discardNetClick();  // the loop is seeing the buttons itself
-    }
-
     if (consumeButtonUntilRelease) {
       if (!currentButtonState) consumeButtonUntilRelease = false;
       delay(10);
@@ -2066,7 +2012,7 @@
     }
     if (currentButtonState && !buttonPressed) {
       buttonPressed = true;
-      buttonPressTime = millis() - replayHeldMs;
+      buttonPressTime = millis();
       lastButtonPress = millis();
       notificationActive = notificationReturnToSleep = false;
       petWarning = 0;
@@ -2150,7 +2096,7 @@
         }
         // Refresh right away on wake (the screen shows "..." meanwhile) so
         // new sats and jobs appear without waiting for the next poll.
-        if (isPaired && !syncPending && (wifiReady() || wifiConnecting)) {
+        if (isPaired && !syncPending && !syncInFlight && (wifiReady() || wifiConnecting)) {
           lastUpdate = millis();
           syncPending = true;
           syncAttempted = false;
@@ -2234,10 +2180,10 @@
             static const uint8_t GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER};
             // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
             // level; Back on the game list (or a menu timing out) goes home.
-            // A game flow that sets backToMenu (Back on the Multiplayer
-            // menu, "Menu" after a Pickleball rally) returns to its Solo /
+            // After a solo game: "Play again" (the same game) or "All games"
+            // (the game list). Back on the Multiplayer menu returns to its Solo /
             // Multiplayer list; Leave after a game with friends returns to
-            // the game list; any other ending goes home as before.
+            // the game list; a menu left to time out goes home.
             bool goHome = false;
             int game = 0, mode = 0;  // where each menu's cursor starts
             while (!goHome) {
@@ -2259,9 +2205,33 @@
                 gameTimeSessionStart();
                 if (mode == 0) {
                   // Solo: each applies its own happiness and leaderboard
-                  if (game == 0) handleLightningGame(display);
-                  else if (game == 1) handlePickleballPractice(display, &backToMenu);
-                  else handleSatCatcherGame(display);
+                  static const char* const AFTER_OPTIONS[] = {"Play again", "All games"};
+                  bool firstRound = true;
+                  while (true) {
+                    bool played;
+                    char title[24];
+                    if (game == 1) {
+                      int streak = 0;
+                      handlePickleballPractice(display, firstRound, &streak, &played);
+                      snprintf(title, sizeof(title), "Rally over: %d", streak);
+                    } else {
+                      // 0: not enough coins (that screen was shown)
+                      played = (game == 0 ? handleLightningGame(display) : handleSatCatcherGame(display)) > 0;
+                      snprintf(title, sizeof(title), "%s", GAME_OPTIONS[game]);
+                    }
+                    firstRound = false;
+                    // Not played (no coins, or nobody pressed Ready): back to the games
+                    if (!played) { toGameList = true; break; }
+                    if (gameTimeUp()) break;  // the "time's up" screen comes next
+                    holdPressSwallow();  // a press already down when the menu opens doesn't count
+                    int pick = runListMenu(title, AFTER_OPTIONS, 2);
+                    if (pick == 0) {
+                      playMenuSelectToneBlocking();  // the game runs its own blocking loop
+                      continue;
+                    }
+                    toGameList = pick == 1;  // "All games"; a timeout goes home
+                    break;
+                  }
                 } else {
 #ifdef WOKWI_SIMULATOR
                   display.clear();
@@ -2449,7 +2419,7 @@
     // scheduled job (poll / decay tick / battery sample). Buttons wake via
     // GPIO. RAM is retained. Wokwi cannot validate current draw.
 #ifndef WOKWI_SIMULATOR
-    if (isDisplayOff && WiFi.getMode() == WIFI_OFF && !soundBusy()) {
+    if (isDisplayOff && WiFi.getMode() == WIFI_OFF && !soundBusy() && !netWorkerBusy()) {
       unsigned long sleepMs = msUntilNextScheduledJob(millis());
       esp_sleep_enable_timer_wakeup((uint64_t)sleepMs * 1000ULL);
       // An intentional sleep can exceed the 15 s task-watchdog timeout:

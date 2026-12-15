@@ -1,6 +1,5 @@
 #include "economy.h"
 #include <Preferences.h>
-#include <HTTPClient.h>
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <esp_task_wdt.h>
@@ -10,7 +9,6 @@
 #include "sound.h"
 
 // Shared keep-alive HTTPS session (provided by config.cpp).
-bool ganamosHttpBegin(HTTPClient& http, const String& path);
 
 // ---------------------------------------------------------------------------
 // Persisted queue format (V3)
@@ -50,11 +48,6 @@ static const char* const KEY_SCORES_V3 = "scoresV3";
 static const char* const KEY_COINS = "localCoins";     // same key the legacy format used
 static const char* const KEY_LEGACY_V2 = "stateV2";      // fixed-size blob (both namespaces)
 
-// Upper bound on requests per sync call so a long offline backlog cannot block
-// the main loop for a long time; the rest is sent on the next sync.
-// Requests per sync round. The sync blocks the pet screen, so a long queue is
-// sent a few at a time over the next polls instead of all at once.
-static const int MAX_SYNC_REQUESTS_PER_CALL = 4;
 
 static Preferences economyPrefs;
 static SpendQueueState spendState;
@@ -234,31 +227,14 @@ static const char* spendActionToString(uint8_t action) {
   }
 }
 
-// Reads the response body and returns the JSON "success" flag.
-static bool responseSucceeded(HTTPClient& http) {
-  String body = http.getString();
+// The JSON "success" flag of a response body.
+static bool bodySucceeded(const String &body) {
   JsonDocument filter;
   filter["success"] = true;
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, body, DeserializationOption::Filter(filter));
   if (err) return false;
   return doc["success"] | false;
-}
-
-// The sync blocks the screen and buttons, so a press ends the round early;
-// whatever is left goes on the next sync. netSyncSawPress() covers presses
-// made at any point during this sync (sampled by a timer while it blocks),
-// including during the config fetch before the first upload.
-static bool userIsPressing(int requestsSoFar) {
-  extern bool anyButtonDown();
-  extern bool netSyncSawPress();
-  return netSyncSawPress() || (requestsSoFar > 0 && anyButtonDown());
-}
-
-// Transient failures (no connection, rate limit, server error): stop this
-// sync round and retry on the next one instead of hammering every entry.
-static bool shouldAbortSync(int httpCode) {
-  return httpCode <= 0 || httpCode == 429 || httpCode >= 500;
 }
 
 // Single NVS session: coin balance first, then the queue blob. Writing coins
@@ -568,75 +544,64 @@ void setLocalCoins(int coins) {
   }
 }
 
-int syncPendingSpends() {
-  if (getPendingSpendCount() == 0) return 0;
-
+// Background sync (net_worker.h): one request per unsynced spend, built here
+// on the main loop; the results are applied by economyApplySpendResults().
+// The server ignores a spend id it has seen, so a retry never charges twice.
+int economyAddSpendRequests(NetBatch &batch, int maxRequests) {
   extern GanamosConfig ganamosConfig;
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Economy: cannot sync - no WiFi");
-    return 0;
-  }
-  if (ganamosConfig.deviceId.length() == 0) {
-    Serial.println("Economy: cannot sync - no device ID");
-    return 0;
-  }
-
-  int syncedCount = 0;
-  int requests = 0;
-
-  for (int i = 0; i < spendState.hdr.count && requests < MAX_SYNC_REQUESTS_PER_CALL; i++) {
-    esp_task_wdt_reset();
-    soundUpdate();  // keep a playing chirp advancing during sync
-    if (userIsPressing(requests)) {  // don't keep the pet frozen while someone uses it
-      Serial.println("Sync paused for button press; the rest go next sync");
-      break;
-    }
-    PendingSpend& spend = spendState.entries[i];
+  extern void netAddIdentity(NetRequest &r);
+  if (ganamosConfig.deviceId.length() == 0) return 0;
+  int added = 0;
+  for (int i = 0; i < spendState.hdr.count && added < maxRequests; i++) {
+    PendingSpend &spend = spendState.entries[i];
     if (spend.synced) continue;
-
     if (spend.amount <= 0 || uuidIsZero(spend.id)) {
       Serial.printf("Economy: dropping invalid spend at index %d\n", i);
       spend.synced = 1;  // removed by clearSyncedSpends()
       continue;
     }
-
-    HTTPClient& http = ganamosSharedHttp();  // shared keep-alive connection
-    if (!ganamosHttpBegin(http, "/api/device/economy/sync?deviceId=" + ganamosConfig.deviceId)) {
-      Serial.println("Economy: HTTP begin failed");
-      break;
-    }
-    requests++;
-
     char id[37];
     formatUUID(spend.id, id);
     char payload[128];
     int len = snprintf(payload, sizeof(payload),
                        "{\"spendId\":\"%s\",\"amount\":%ld,\"action\":\"%s\"}",
                        id, (long)spend.amount, spendActionToString(spend.action));
-    if (len < 0 || len >= (int)sizeof(payload)) {
-      http.end();
+    if (len < 0 || len >= (int)sizeof(payload)) continue;
+    NetRequest *r = batch.add("/api/device/economy/sync?deviceId=" + ganamosConfig.deviceId, true, String(payload));
+    if (!r) break;
+    r->tag = NET_TAG_SPEND;
+    strncpy(r->ref, id, sizeof(r->ref) - 1);
+    r->stopOnBusy = true;  // rate limited or a server error: the rest wait for next sync
+    netAddIdentity(*r);
+    added++;
+  }
+  return added;
+}
+
+int economyApplySpendResults(const NetBatch &batch) {
+  int syncedCount = 0;
+  for (uint8_t k = 0; k < batch.count; k++) {
+    const NetRequest &r = batch.req[k];
+    if (r.tag != NET_TAG_SPEND || r.code == NET_SKIPPED) continue;
+    if (!(r.ok() && bodySucceeded(r.response))) {
+      Serial.printf("Economy: spend sync failed (HTTP %d)\n", r.code);
       continue;
     }
-
-    int httpCode = http.POST((uint8_t*)payload, (size_t)len);
-    bool ok = httpCode == 200 && responseSucceeded(http);
-    if (httpCode > 0 && httpCode != 200) http.getString();  // drain so the connection stays reusable
-    http.end();
-    if (httpCode < 0) ganamosHttpReset();  // transport error: don't reuse this socket
-
-    if (ok) {
-      spend.synced = 1;
-      syncedCount++;
-      Serial.printf("Economy: synced spend %s\n", id);
-    } else {
-      Serial.printf("Economy: spend sync failed (HTTP %d)\n", httpCode);
-      if (shouldAbortSync(httpCode)) break;
+    // By id: spends made while the request was out were added after it
+    for (int i = 0; i < spendState.hdr.count; i++) {
+      char id[37];
+      formatUUID(spendState.entries[i].id, id);
+      if (strcmp(id, r.ref) == 0) {
+        if (!spendState.entries[i].synced) {
+          spendState.entries[i].synced = 1;
+          syncedCount++;
+          Serial.printf("Economy: synced spend %s\n", id);
+        }
+        break;
+      }
     }
   }
-
-  if (syncedCount > 0) {
-    Serial.printf("Economy: synced %d spends\n", syncedCount);
-  }
+  if (syncedCount > 0) Serial.printf("Economy: synced %d spends\n", syncedCount);
   // No NVS write here: clearSyncedSpends() persists the compacted queue once.
   return syncedCount;
 }
@@ -721,44 +686,19 @@ bool queueGameScoreLocal(int score, uint8_t game) {
   return true;
 }
 
-int syncPendingGameScores() {
-  if (getPendingGameScoreCount() == 0) return 0;
-
+// Background upload of scores queued while offline (see economyAddSpendRequests)
+int economyAddScoreRequests(NetBatch &batch, int maxRequests) {
   extern GanamosConfig ganamosConfig;
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Scores: cannot sync - no WiFi");
-    return 0;
-  }
-  if (ganamosConfig.deviceId.length() == 0) {
-    Serial.println("Scores: cannot sync - no device ID");
-    return 0;
-  }
-
-  int syncedCount = 0;
-  int requests = 0;
-
-  for (int i = 0; i < scoreState.hdr.count && requests < MAX_SYNC_REQUESTS_PER_CALL; i++) {
-    esp_task_wdt_reset();
-    soundUpdate();  // keep a playing chirp advancing during sync
-    if (userIsPressing(requests)) {  // don't keep the pet frozen while someone uses it
-      Serial.println("Sync paused for button press; the rest go next sync");
-      break;
-    }
-    PendingGameScore& entry = scoreState.entries[i];
+  extern void netAddIdentity(NetRequest &r);
+  if (ganamosConfig.deviceId.length() == 0) return 0;
+  int added = 0;
+  for (int i = 0; i < scoreState.hdr.count && added < maxRequests; i++) {
+    PendingGameScore &entry = scoreState.entries[i];
     if (entry.synced) continue;
-
     if (entry.score < 0) {
       entry.synced = 1;
       continue;
     }
-
-    HTTPClient& http = ganamosSharedHttp();  // shared keep-alive connection
-    if (!ganamosHttpBegin(http, "/api/device/game-score?deviceId=" + ganamosConfig.deviceId)) {
-      Serial.println("Scores: HTTP begin failed");
-      break;
-    }
-    requests++;
-
     // "scoreId" lets the server deduplicate retries; servers that do not
     // know the field ignore it.
     char id[37];
@@ -766,27 +706,40 @@ int syncPendingGameScores() {
     char payload[128];
     int len = snprintf(payload, sizeof(payload), "{\"score\":%ld,\"scoreId\":\"%s\",\"game\":\"%s\"}",
                        (long)entry.score, id, petGameApiName(entry.game));
-    if (len < 0 || len >= (int)sizeof(payload)) {
-      http.end();
+    if (len < 0 || len >= (int)sizeof(payload)) continue;
+    NetRequest *r = batch.add("/api/device/game-score?deviceId=" + ganamosConfig.deviceId, true, String(payload));
+    if (!r) break;
+    r->tag = NET_TAG_SCORE_UPLOAD;
+    strncpy(r->ref, id, sizeof(r->ref) - 1);
+    r->stopOnBusy = true;
+    netAddIdentity(*r);
+    added++;
+  }
+  return added;
+}
+
+int economyApplyScoreResults(const NetBatch &batch) {
+  int syncedCount = 0;
+  for (uint8_t k = 0; k < batch.count; k++) {
+    const NetRequest &r = batch.req[k];
+    if (r.tag != NET_TAG_SCORE_UPLOAD || r.code == NET_SKIPPED) continue;
+    if (!(r.ok() && bodySucceeded(r.response))) {
+      Serial.printf("Scores: sync failed (HTTP %d)\n", r.code);
       continue;
     }
-
-    int httpCode = http.POST((uint8_t*)payload, (size_t)len);
-    bool ok = httpCode == 200 && responseSucceeded(http);
-    if (httpCode > 0 && httpCode != 200) http.getString();  // drain so the connection stays reusable
-    http.end();
-    if (httpCode < 0) ganamosHttpReset();  // transport error: don't reuse this socket
-
-    if (ok) {
-      entry.synced = 1;
-      syncedCount++;
-      Serial.printf("Scores: synced score %ld\n", (long)entry.score);
-    } else {
-      Serial.printf("Scores: sync failed (HTTP %d)\n", httpCode);
-      if (shouldAbortSync(httpCode)) break;
+    for (int i = 0; i < scoreState.hdr.count; i++) {
+      char id[37];
+      formatUUID(scoreState.entries[i].id, id);
+      if (strcmp(id, r.ref) == 0) {
+        if (!scoreState.entries[i].synced) {
+          scoreState.entries[i].synced = 1;
+          syncedCount++;
+          Serial.printf("Scores: synced score %ld\n", (long)scoreState.entries[i].score);
+        }
+        break;
+      }
     }
   }
-
   // No NVS write here: clearSyncedGameScores() persists once.
   return syncedCount;
 }

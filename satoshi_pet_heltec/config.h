@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include "net_worker.h"
 
 // Forward declaration to avoid pulling HTTPClient into all includers
 class HTTPClient;
@@ -40,6 +41,16 @@ struct GanamosConfig {
 
 extern GanamosConfig ganamosConfig;
 bool fetchGanamosConfig(); // Returns false on 404 (device not found)
+
+// Background config sync (net_worker.h): add the config request to a batch
+// (nullptr with neither a device id nor a pairing code), then apply its
+// response on the main loop. A response that was sent before another config
+// response got applied is stale and skipped.
+enum ConfigResult { CONFIG_APPLIED, CONFIG_FAILED, CONFIG_STALE };
+NetRequest *configAddRequest(NetBatch &batch);
+ConfigResult configApplyResponse(const NetRequest &r, uint32_t generationAtSend);
+uint32_t configGenerationNow();
+void netAddIdentity(NetRequest &r);  // X-Device-Id / X-Pairing-Code
 int getLastHttpCode(); // Get last HTTP response code (0 = connection error, 200 = success, 404 = not found, etc)
 
 struct LeaderboardEntry {
@@ -62,7 +73,11 @@ struct GameScoreResponse {
   LeaderboardEntry personalEntry;
 };
 
-bool submitGameScore(int score, GameScoreResponse &response, uint8_t game = 0);  // game: PetGame
+// A game score, sent by the background worker (net_worker.h) while the
+// game-over screen keeps animating: the request (nullptr without a device id)
+// and the server's answer read into `response`
+NetRequest *gameScoreAddRequest(NetBatch &batch, int score, uint8_t game);  // game: PetGame
+bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &response);
 
 // Balance and coins persistence to prevent false celebrations on restart
 int loadLastKnownBalance();
@@ -122,10 +137,6 @@ String formatSatsShort(int sats);
 bool ganamosHttpBegin(HTTPClient& http, const String& path);
 // Closes the shared TLS connection (call when WiFi goes down/off).
 void ganamosHttpReset();
-// Game time: report today's total to Ganamos. Returns 1 when it was saved
-// (limit/bonus/serverSeconds then hold the server's answer), -1 when it
-// never will be (a bad day or an unknown pet), 0 to try again later.
-int postGameTime(const String &day, long seconds, int &limitMin, int &bonusMin, long &serverSeconds);
 // The one long-lived HTTPClient for Ganamos requests. Use it (not a local
 // HTTPClient) so back-to-back requests share one TLS connection: a local
 // HTTPClient closes the shared connection when it goes out of scope, which

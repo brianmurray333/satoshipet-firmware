@@ -2,6 +2,7 @@
 #define ECONOMY_H
 
 #include <Arduino.h>
+#include "net_worker.h"
 
 // Maximum pending spends to queue (spends are rejected when the queue is full)
 #define MAX_PENDING_SPENDS 50
@@ -53,10 +54,12 @@ int getLocalCoins();
 // Set local coin balance (called after server sync). No NVS write if unchanged.
 void setLocalCoins(int coins);
 
-// Sync pending spends to backend (call when WiFi available). Marks entries as
-// synced in RAM only; call clearSyncedSpends() afterwards to persist once.
-// Returns number of spends successfully synced
-int syncPendingSpends();
+// Background sync (net_worker.h): add one upload per unsynced spend to the
+// batch (at most maxRequests); returns how many were added. After the batch
+// ran, economyApplySpendResults() marks the accepted ones synced in RAM only
+// (call clearSyncedSpends() afterwards to persist once) and returns how many.
+int economyAddSpendRequests(NetBatch &batch, int maxRequests);
+int economyApplySpendResults(const NetBatch &batch);
 
 // Get count of pending (unsynced) spends
 int getPendingSpendCount();
@@ -73,10 +76,9 @@ void clearEconomyData();
 // Returns true if queued successfully
 bool queueGameScoreLocal(int score, uint8_t game = GAME_FLAPPY);
 
-// Sync pending game scores to backend (call when WiFi available). Marks
-// entries as synced in RAM only; call clearSyncedGameScores() afterwards.
-// Returns number of scores successfully synced
-int syncPendingGameScores();
+// The same for game scores queued while offline
+int economyAddScoreRequests(NetBatch &batch, int maxRequests);
+int economyApplyScoreResults(const NetBatch &batch);
 
 // Get count of pending (unsynced) game scores
 int getPendingGameScoreCount();

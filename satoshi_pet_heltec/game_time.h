@@ -12,6 +12,7 @@
 
 #include <Arduino.h>
 #include "HT_SSD1306Wire.h"
+#include "net_worker.h"
 
 void gameTimeBegin();  // load today's total from flash (call once at boot)
 
@@ -35,6 +36,9 @@ void gameTimeAfterSession(SSD1306Wire &display);
 // "12 min left" for the game list's title, or "" without a limit
 String gameTimeLeftLabel();
 
-void gameTimeFlush();  // send a report that couldn't go out earlier
+// Background sync (net_worker.h): adds today's report to the batch when one
+// is due (false if none), and applies the server's answer to it afterwards
+bool gameTimeAddReport(NetBatch &batch);
+void gameTimeApplyReport(const NetBatch &batch);
 
 #endif

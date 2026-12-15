@@ -1,4 +1,5 @@
 #include "espnow_comm.h"
+#include "net_worker.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
@@ -85,6 +86,9 @@ bool espnowInit() {
   xQueueReset(_rxQueue);
   _rxDropped = 0;
   _txFailed = 0;
+
+  // A background sync stops first: games want the radio to themselves
+  netWorkerStopAndWait(8000);
 
   // ESP-NOW requires WiFi to be initialized (STA or AP mode)
   if (WiFi.getMode() == WIFI_OFF) {

@@ -94,6 +94,16 @@ bool ganamosHttpBegin(HTTPClient& http, const String& path) {
 
 HTTPClient& ganamosSharedHttp() { return ganamosHttp; }
 
+// For the background worker (net_worker.cpp), which keeps its own connection
+const char *ganamosBaseUrl() { return GANAMOS_BASE_URL; }
+const char *ganamosRootCAs() { return GANAMOS_ROOT_CAS; }
+
+// The identity headers of attachIdentityHeaders(), for a background request
+void netAddIdentity(NetRequest &r) {
+  if (ganamosConfig.deviceId.length() > 0) r.header("X-Device-Id", ganamosConfig.deviceId);
+  if (pairingCode.length() > 0) r.header("X-Pairing-Code", pairingCode);
+}
+
 void ganamosHttpReset() {
   if (ganamosClient) {
     ganamosClient->stop();
@@ -489,30 +499,32 @@ void clearGameSecret() {
   gameSecretLoaded = false;  // a new one is made on next use
 }
 
+// The config request's extra headers, for either connection
+template <typename AddHeader>
+static void configRequestHeaders(AddHeader add) {
+  // Game time: the server answers with this day's total
+  String gameDay = gameTimeDay();
+  if (gameDay.length()) add("X-Game-Day", gameDay);
+  // Payments that arrived after the newest one we've had
+  if (creditsCursor().length()) add("X-Credits-Since", creditsCursor());
+  // After quiet hours, ask once for last night's summary: the jobs posted
+  // during it that are still open (see overnightWindow)
+  long nightStart, nightEnd;
+  if (overnightWindow(nightStart, nightEnd)) {
+    add("X-Overnight", String(nightStart) + "-" + String(nightEnd));
+    // Jobs already shown in the night aren't counted again
+    if (lastJobSeen().length()) add("X-Night-Seen", lastJobSeen());
+  }
+  // Claim our game-room secret until the server has accepted it
+  if (!hasGameSecret()) add("X-Game-Secret-Claim", gameSecret());
+}
+
 static bool requestConfigOnce(HTTPClient& http, const String& path) {
   lastHttpCode = 0;
   if (!ganamosHttpBegin(http, path)) {
     return false;
   }
-  // Game time: the server answers with this day's total
-  {
-    String gameDay = gameTimeDay();
-    if (gameDay.length()) http.addHeader("X-Game-Day", gameDay);
-    // Payments that arrived after the newest one we've had
-    if (creditsCursor().length()) http.addHeader("X-Credits-Since", creditsCursor());
-    // After quiet hours, ask once for last night's summary: the jobs posted
-    // during it that are still open (see overnightWindow)
-    long nightStart, nightEnd;
-    if (overnightWindow(nightStart, nightEnd)) {
-      http.addHeader("X-Overnight", String(nightStart) + "-" + String(nightEnd));
-      // Jobs already shown in the night aren't counted again
-      if (lastJobSeen().length()) http.addHeader("X-Night-Seen", lastJobSeen());
-    }
-  }
-  // Claim our game-room secret until the server has accepted it
-  if (!hasGameSecret()) {
-    http.addHeader("X-Game-Secret-Claim", gameSecret());
-  }
+  configRequestHeaders([&http](const char *name, const String &value) { http.addHeader(name, value); });
   unsigned long started = millis();
   lastHttpCode = http.GET();
   if (lastHttpCode == 200) {
@@ -543,8 +555,7 @@ static bool requestConfig(HTTPClient& http, const String& path) {
   return requestConfigOnce(http, path);
 }
 
-static bool parseConfigResponse(HTTPClient& http) {
-  JsonDocument filter;
+static void configFilter(JsonDocument &filter) {
   filter["success"] = true;
   JsonObject f = filter["config"].to<JsonObject>();
   const char* const fields[] = {
@@ -560,16 +571,33 @@ static bool parseConfigResponse(HTTPClient& http) {
   for (const char* field : fields) {
     f[field] = true;
   }
+}
 
+// Bumped each time a config response is applied. A background response that
+// went out before another one was applied (e.g. a game room's own fetch)
+// is stale: its credits and job lists were already shown.
+static uint32_t configGeneration = 0;
+uint32_t configGenerationNow() { return configGeneration; }
+
+static bool applyConfigDoc(JsonDocument &doc);
+
+static bool parseConfigResponse(HTTPClient& http) {
+  JsonDocument filter;
+  configFilter(filter);
   JsonDocument doc;
   DeserializationError error = parseJsonResponse(http, doc, filter, 8192);
   if (error) {
     Serial.println("fetchGanamosConfig: JSON parse error: " + String(error.c_str()));
     return false;
   }
+  return applyConfigDoc(doc);
+}
+
+static bool applyConfigDoc(JsonDocument &doc) {
   if (!(doc["success"] | false)) {
     return false;
   }
+  configGeneration++;
 
   JsonObjectConst config = doc["config"].as<JsonObjectConst>();
   const char* deviceId = config["deviceId"].as<const char*>();
@@ -678,6 +706,50 @@ static bool parseConfigResponse(HTTPClient& http) {
     if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward, String());
   }
   return true;
+}
+
+// ===== Background config sync (net_worker.h) =====
+static const int CONFIG_MAX_BYTES = 8192;
+
+NetRequest *configAddRequest(NetBatch &batch) {
+  String path;
+  if (ganamosConfig.deviceId.length() > 0) path = "/api/device/config?deviceId=" + ganamosConfig.deviceId;
+  else if (pairingCode.length() > 0) path = "/api/device/config?pairingCode=" + pairingCode;
+  else return nullptr;
+  NetRequest *r = batch.add(path, false);
+  if (!r) return nullptr;
+  r->tag = NET_TAG_CONFIG;
+  r->maxResponse = CONFIG_MAX_BYTES;
+  // The first request after the radio wakes can fail while the network path
+  // settles: one retry on a fresh connection (as requestConfig() does)
+  r->retryTransportOnce = true;
+  // No config, no uploads: the same order as the blocking sync had
+  r->stopUnlessOk = true;
+  netAddIdentity(*r);
+  configRequestHeaders([r](const char *name, const String &value) { r->header(name, value); });
+  return r;
+}
+
+ConfigResult configApplyResponse(const NetRequest &r, uint32_t generationAtSend) {
+  lastHttpCode = r.code;
+  if (r.code != 200) {
+    Serial.printf("Config request failed after %lums: %d %s\n", r.tookMs, r.code,
+                  r.code < 0 && r.code > NET_NO_WIFI ? HTTPClient::errorToString(r.code).c_str() : "");
+    return CONFIG_FAILED;
+  }
+  if (configGeneration != generationAtSend) {
+    Serial.println(F("Config: a newer response was applied meanwhile; skipping this one"));
+    return CONFIG_STALE;
+  }
+  JsonDocument filter;
+  configFilter(filter);
+  JsonDocument doc;
+  DeserializationError error = deserializeJson(doc, r.response, DeserializationOption::Filter(filter));
+  if (error) {
+    Serial.println("Config: JSON parse error: " + String(error.c_str()));
+    return CONFIG_FAILED;
+  }
+  return applyConfigDoc(doc) ? CONFIG_APPLIED : CONFIG_FAILED;
 }
 
 bool fetchGanamosConfig() {
@@ -844,7 +916,7 @@ void clearWifiFastConnect() {
   wifiPrefs.end();
 }
 
-bool submitGameScore(int score, GameScoreResponse &response, uint8_t game) {
+static void resetScoreResponse(GameScoreResponse &response) {
   response.success = false;
   response.isNewHighScore = false;
   response.isPersonalBest = false;
@@ -854,41 +926,30 @@ bool submitGameScore(int score, GameScoreResponse &response, uint8_t game) {
   response.leaderboardCount = 0;
   response.hasPersonalEntry = false;
   response.personalEntry = {};
+}
 
-  if (score < 0) {
-    return false;
-  }
-
-  if (ganamosConfig.deviceId.length() == 0) {
-    return false;
-  }
-
-  // If WiFi not connected, queue score for later sync
-  if (WiFi.status() != WL_CONNECTED) {
-    queueGameScoreLocal(score, game);
-    return false;
-  }
-
-  HTTPClient& http = ganamosHttp;
-  if (!ganamosHttpBegin(http, "/api/device/game-score?deviceId=" + ganamosConfig.deviceId)) {
-    return false;
-  }
-
+// The score POST for the game-over screen (sent by the background worker while
+// the screen keeps animating). nullptr without a device id.
+NetRequest *gameScoreAddRequest(NetBatch &batch, int score, uint8_t game) {
+  if (score < 0 || ganamosConfig.deviceId.length() == 0) return nullptr;
   JsonDocument payloadDoc;
   payloadDoc["score"] = score;
   payloadDoc["game"] = petGameApiName(game);
   String payload;
   serializeJson(payloadDoc, payload);
+  NetRequest *r = batch.add("/api/device/game-score?deviceId=" + ganamosConfig.deviceId, true, payload);
+  if (!r) return nullptr;
+  r->tag = NET_TAG_SCORE_SUBMIT;
+  r->maxResponse = 3000;
+  netAddIdentity(*r);
+  return r;
+}
 
-  int httpCode = http.POST(payload);
-  if (httpCode != 200) {
-    http.end();
-    if (httpCode < 0) ganamosHttpReset();
-    return false;
-  }
-
-  String body = http.getString();
-  http.end();
+// Reads the server's answer to that POST: leaderboard, ranks, personal best
+bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &response) {
+  resetScoreResponse(response);
+  if (r.code != 200) return false;
+  const String &body = r.response;
 
   // Safety checks
   if (body.length() > 3000 || !body.startsWith("{")) {
@@ -1007,30 +1068,3 @@ bool markJobComplete(String jobId) {
   return success;
 }
 
-int postGameTime(const String &day, long seconds, int &limitMin, int &bonusMin, long &serverSeconds) {
-  if (WiFi.status() != WL_CONNECTED || ganamosConfig.deviceId.length() == 0) return 0;
-  HTTPClient &http = ganamosHttp;
-  if (!ganamosHttpBegin(http, "/api/device/game-time?deviceId=" + ganamosConfig.deviceId)) return 0;
-  http.addHeader("Content-Type", "application/json");
-  JsonDocument body;
-  body["day"] = day;
-  body["seconds"] = seconds;
-  String payload;
-  serializeJson(body, payload);
-  int code = http.POST(payload);
-  if (code != 200) {
-    if (code > 0) http.getString();
-    http.end();
-    if (code < 0) ganamosHttpReset();
-    return (code == 400 || code == 404) ? -1 : 0;
-  }
-  String resp = http.getString();
-  http.end();
-  JsonDocument doc;
-  if (resp.length() < 600 && !deserializeJson(doc, resp)) {
-    limitMin = doc["gameLimitMin"] | limitMin;
-    bonusMin = doc["gameBonusMin"] | bonusMin;
-    serverSeconds = doc["gameSecondsToday"] | -1L;
-  }
-  return 1;
-}

@@ -801,36 +801,17 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
   return finishGameWithScore(display, GAME_PICKLEBALL, streak);
 }
 
-// Solo is free (no coin cost), so "Play again" just starts another rally.
-// "Menu" sets *backToMenu so the caller shows the Solo / Multiplayer list;
-// 30 s without a pick goes home like the other menus.
-int handlePickleballPractice(SSD1306Wire &display, bool *backToMenu) {
-  static const char *const OPTIONS[] = {"Play again", "Menu"};
-  if (backToMenu) *backToMenu = false;
-  int happiness = 0;
-  bool firstRally = true;
-  while (true) {
-    int streak = 0;
-    bool started = false;
-    happiness += pbPracticeRally(display, streak, firstRally, started);
-    firstRally = false;
-    if (!started) {  // nobody pressed on the Ready screen: back to the games menu
-      if (backToMenu) *backToMenu = true;
-      return happiness;
-    }
-    char title[24];
-    snprintf(title, sizeof(title), "Rally over: %d", streak);
-    holdPressSwallow();  // a press already down when the menu opens doesn't count
-    // Out of game time: only "Menu" (the rally that just ended still counted)
-    bool timeUp = gameTimeUp();
-    int pick = timeUp ? (runListMenu(title, OPTIONS + 1, 1) == 0 ? 1 : -2) : runListMenu(title, OPTIONS, 2);
-    if (pick == 0) {
-      playMenuSelectToneBlocking();  // the rally runs its own blocking loop
-      continue;
-    }
-    if (pick == 1 && backToMenu) *backToMenu = true;
-    return happiness;
-  }
+// One solo rally (free: no coin cost). The caller offers "Play again" or the
+// game list afterwards, like every solo game. showDemo: the how-to on the
+// Ready screen (first rally only). *started is false when nobody pressed on
+// the Ready screen; *streak gets the returns.
+int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started) {
+  int s = 0;
+  bool st = false;
+  int happiness = pbPracticeRally(display, s, showDemo, st);
+  if (streak) *streak = s;
+  if (started) *started = st;
+  return happiness;
 }
 
 // ============================================================================

@@ -1,5 +1,6 @@
 #include "setup_portal.h"
 #include "portal_pages.h"
+#include "net_worker.h"
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <algorithm>
@@ -374,6 +375,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
 }
 
 bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status) {
+  netWorkerStopAndWait(12000);  // the radio is about to change modes
   // Full speed while serving: at 80 MHz phones drop off or fail to join
   setCpuFrequencyMhz(240);
   s_apName = apName;

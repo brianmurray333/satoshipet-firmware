@@ -15,6 +15,7 @@ uint8_t menuIconFor(const char *label) {
   if (strcmp(label, "Sat Catcher") == 0) return MICON_CATCHER;
   if (strcmp(label, "Play again") == 0) return MICON_REPLAY;
   if (strcmp(label, "Menu") == 0) return MICON_HOME;
+  if (strcmp(label, "All games") == 0) return MICON_GAMES;
   if (strncmp(label, "Join", 4) == 0) return MICON_JOIN;
   if (strncmp(label, "Start", 5) == 0) return MICON_START;
   return MICON_NONE;
@@ -117,6 +118,17 @@ void drawMenuIcon(SSD1306Wire &d, uint8_t icon, int x, int y, unsigned long t) {
       d.drawRect(x + 6, cy, 17, 12);
       d.drawRect(cx - 2, cy + 5, 5, 7);
       break;
+    case MICON_GAMES: {
+      // Four game tiles; the lit one goes round, like picking a game
+      static const uint8_t ORDER[4] = {0, 1, 3, 2};
+      int lit = ORDER[(t / 300) % 4];
+      for (int i = 0; i < 4; i++) {
+        int tx = x + 3 + (i % 2) * 12, ty = y + 3 + (i / 2) * 12;
+        if (i == lit) d.fillRect(tx, ty, 10, 10);
+        else d.drawRect(tx, ty, 10, 10);
+      }
+      break;
+    }
     case MICON_BACK:
       d.drawLine(x + 6, cy, x + 14, cy - 8);
       d.drawLine(x + 6, cy, x + 14, cy + 8);

@@ -3,6 +3,7 @@
 #include <time.h>
 #include <esp_task_wdt.h>
 #include "config.h"
+#include <ArduinoJson.h>
 #include "hold_press.h"
 #include "ui_bits.h"
 #include "sound.h"
@@ -92,17 +93,52 @@ String gameTimeLeftLabel() {
   return String((left + 59) / 60) + " min left";
 }
 
-static bool report() {
-  if (s_day.length() == 0) return false;
-  int limit = s_limitMin, bonus = s_bonusMin;
-  long serverSec = -1;
-  int result = postGameTime(s_day, s_seconds, limit, bonus, serverSec);
-  if (result == 1) gameTimeApplyServer(limit, bonus, serverSec, s_day);
-  return result != 0;  // 0 = try again later (offline or a server hiccup)
+// The report goes out with the next background sync (net_worker.h): the
+// request is built here, and its answer applied here, on the main loop.
+bool gameTimeAddReport(NetBatch &batch) {
+  extern GanamosConfig ganamosConfig;
+  if (!s_pending || s_day.length() == 0 || ganamosConfig.deviceId.length() == 0) return false;
+  JsonDocument body;
+  body["day"] = s_day;
+  body["seconds"] = s_seconds;
+  String payload;
+  serializeJson(body, payload);
+  NetRequest *r = batch.add("/api/device/game-time?deviceId=" + ganamosConfig.deviceId, true, payload);
+  if (!r) return false;
+  r->tag = NET_TAG_GAME_TIME;
+  r->maxResponse = 600;
+  // Which total went out, so a session that ended meanwhile still gets sent
+  snprintf(r->ref, sizeof(r->ref), "%s|%ld", s_day.c_str(), s_seconds);
+  netAddIdentity(*r);
+  return true;
 }
 
-void gameTimeFlush() {
-  if (s_pending && report()) s_pending = false;
+void gameTimeApplyReport(const NetBatch &batch) {
+  for (uint8_t i = 0; i < batch.count; i++) {
+    const NetRequest &r = batch.req[i];
+    if (r.tag != NET_TAG_GAME_TIME || r.code == NET_SKIPPED) continue;
+    const char *bar = strchr(r.ref, '|');
+    if (!bar) continue;
+    String day = String(r.ref).substring(0, bar - r.ref);
+    long sent = atol(bar + 1);
+    bool done = false;
+    if (r.code == 200) {
+      int limit = s_limitMin, bonus = s_bonusMin;
+      long serverSec = -1;
+      JsonDocument doc;
+      if (r.response.length() < 600 && !deserializeJson(doc, r.response)) {
+        limit = doc["gameLimitMin"] | limit;
+        bonus = doc["gameBonusMin"] | bonus;
+        serverSec = doc["gameSecondsToday"] | -1L;
+      }
+      gameTimeApplyServer(limit, bonus, serverSec, day);
+      done = true;
+    } else if (r.code == 400 || r.code == 404) {
+      done = true;  // a bad day or an unknown pet: it never will be saved
+    }
+    // A later session (or a new day) still needs its own report
+    if (done && (day != s_day || s_seconds <= sent)) s_pending = false;
+  }
 }
 
 void gameTimeSessionStart() {
@@ -121,7 +157,8 @@ void gameTimeSessionEnd() {
   save();
   if (gameTimeDay().length()) {
     s_pending = true;
-    gameTimeFlush();
+    extern void requestSyncSoon();
+    requestSyncSoon();  // reported in the background, not while the menu waits
   }
 }
 
