@@ -4,6 +4,7 @@
 #include "button_handler.h"
 #include "sound.h"
 #include "hold_press.h"
+#include "ui_bits.h"
 #include "economy.h"
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
@@ -112,7 +113,7 @@ static uint8_t mySide() {
 
 // Forward declarations
 static void renderCourt(SSD1306Wire &display);
-static void renderCountdown(SSD1306Wire &display, int secondsLeft);
+static void renderCountdown(SSD1306Wire &display, unsigned long elapsed);
 static void renderBallTravel(SSD1306Wire &display);
 static void renderBallLanded(SSD1306Wire &display);
 static void renderPointResult(SSD1306Wire &display);
@@ -120,7 +121,7 @@ static void pbPlayerLabel(int i, char out[4]);
 static void pbNoteLanding();
 static void drawPaddle(SSD1306Wire &display, int px, int py, float deg);
 static void pbForgetLanding();
-static void renderGameOver(SSD1306Wire &display);
+static void renderGameOver(SSD1306Wire &display, unsigned long t);
 static void renderScore(SSD1306Wire &display);
 static void sendGameStateToPlayers();
 static void handleLocalButtonPress();
@@ -1339,7 +1340,10 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
       now = millis();
       bool animated = (pbState.phase == PB_PHASE_BALL_TRAVEL ||
                        pbState.phase == PB_PHASE_BALL_LANDED ||
-                       (pbState.phase == PB_PHASE_POINT_RESULT && now - pbState.phaseStartTime < 400));
+                       (pbState.phase == PB_PHASE_POINT_RESULT && now - pbState.phaseStartTime < 400) ||
+                       pbState.phase == PB_PHASE_ESPNOW_SYNC ||  // the dots travel
+                       pbState.phase == PB_PHASE_COUNTDOWN ||   // the ring shrinks each second
+                       pbState.phase == PB_PHASE_GAME_OVER);    // trophy and confetti, or the points
       bool draw = false;
       uint32_t sig = pbRenderSignature(now);
       if (forceRedraw || sig != lastSignature) {
@@ -1357,16 +1361,23 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
 
         switch (pbState.phase) {
           case PB_PHASE_ESPNOW_SYNC: {
-            char buf[16];
+            // Two smiling pets with dots travelling between them
+            uiFace(display, 20, 28, 12, true);
+            uiFace(display, 108, 28, 12, true);
+            unsigned long at = now - pbState.phaseStartTime;
+            for (int k = 0; k < 3; k++) {
+              int x = 40 + (int)((at / 150 + k * 3) % 9) * 6;
+              if (x < 88) uiDot(display, x, 28);
+            }
+            char buf[24];
             display.setFont(ArialMT_Plain_10);
             display.setTextAlignment(TEXT_ALIGN_CENTER);
-            display.drawString(64, 20, "Connecting...");
-            snprintf(buf, sizeof(buf), "%u players", (unsigned)pbState.playerCount);
-            display.drawString(64, 35, buf);
+            snprintf(buf, sizeof(buf), "Finding friends (%u)", (unsigned)pbState.playerCount);
+            display.drawString(64, 48, buf);
             break;
           }
           case PB_PHASE_COUNTDOWN:
-            renderCountdown(display, PB_COUNTDOWN_SECS - (int)((now - pbState.phaseStartTime) / 1000));
+            renderCountdown(display, now - pbState.phaseStartTime);
             break;
           case PB_PHASE_SERVING:
           case PB_PHASE_BALL_TRAVEL:
@@ -1386,7 +1397,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
             renderPointResult(display);
             break;
           case PB_PHASE_GAME_OVER:
-            renderGameOver(display);
+            renderGameOver(display, now - pbState.phaseStartTime);
             break;
         }
 
@@ -1720,19 +1731,32 @@ static void renderBallLanded(SSD1306Wire &display) {
   }
 }
 
-static void renderCountdown(SSD1306Wire &display, int secondsLeft) {
+// 3, 2, 1, GO!: each number pops in inside a ring that shrinks over its
+// second; GO! bursts out with rays
+static void renderCountdown(SSD1306Wire &display, unsigned long elapsed) {
   renderCourt(display);
   renderScore(display);
-
-  // Big countdown number in center
+  int secondsLeft = PB_COUNTDOWN_SECS - (int)(elapsed / 1000);
+  unsigned long st = elapsed % 1000;
+  const int cx = 64, cy = PB_COURT_MID_Y;
+  display.setColor(BLACK);
+  display.fillCircle(cx, cy, 22);
+  display.setColor(WHITE);
   display.setFont(ArialMT_Plain_24);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   if (secondsLeft > 0) {
+    display.drawCircle(cx, cy, max(8, 22 - (int)(st * 14 / 1000)));
     char buf[4];
     snprintf(buf, sizeof(buf), "%d", secondsLeft);
-    display.drawString(64, 20, buf);
+    display.drawString(cx, cy - 14 - (st < 120 ? 3 : 0), buf);
   } else {
-    display.drawString(64, 20, "GO!");
+    display.drawString(cx, cy - 14, "GO!");
+    for (int k = 0; k < 8; k++) {
+      float a = k * 0.785f;
+      int r0 = 24 + (int)(st / 40), r1 = r0 + 6;
+      display.drawLine(cx + (int)(cosf(a) * r0), cy + (int)(sinf(a) * r0 * 0.7f),
+                       cx + (int)(cosf(a) * r1), cy + (int)(sinf(a) * r1 * 0.7f));
+    }
   }
 }
 
@@ -1801,18 +1825,55 @@ static void renderPointResult(SSD1306Wire &display) {
   display.drawString(64, y + 20, line2);
 }
 
-static void renderGameOver(SSD1306Wire &display) {
-  char buf[28];
-  display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 2, "GAME OVER");
-
-  display.setFont(ArialMT_Plain_24);
-  snprintf(buf, sizeof(buf), "%u - %u", (unsigned)pbState.scoreLeft, (unsigned)pbState.scoreRight);
-  display.drawString(64, 18, buf);
-
-  display.setFont(ArialMT_Plain_10);
+// Game over. A win: a trophy drops in with confetti, "YOU WIN!" and the
+// score. A loss: "So close!" and each side's points filling in as balls, one
+// by one, yours stopping short.
+static void renderGameOver(SSD1306Wire &display, unsigned long t) {
   uint8_t winnerSide = (pbState.scoreLeft >= PB_WINNING_SCORE) ? 0 : 1;
-
-  display.drawString(64, 50, winnerSide == mySide() ? "YOU WIN!" : "You lose");
+  bool iWon = winnerSide == mySide();
+  int mine = mySide() == 0 ? pbState.scoreLeft : pbState.scoreRight;
+  int theirs = mySide() == 0 ? pbState.scoreRight : pbState.scoreLeft;
+  char score[12];
+  snprintf(score, sizeof(score), "%d-%d", mine, theirs);
+  if (iWon) {
+    int b = t < 400 ? (int)(-20 + (long)t / 20) : (int)(-2 * fabsf(sinf(t / 200.0f)));
+    uiTrophy(display, 6, 14 + b, true);
+    if (t > 400 && t < 2400) {
+      float sp = (t - 400) / 1000.0f;
+      for (int i = 0; i < 14; i++) {
+        float a = -3.1416f + i * 0.45f;
+        int px = 23 + (int)(cosf(a) * (20 + i % 4 * 5) * sp);
+        int py = 24 + (int)(sinf(a) * (18 + i % 3 * 5) * sp + 10 * sp * sp);
+        if (px < 0 || px > 48 || py < 0 || py > 63) continue;
+        if (i % 2) display.drawRect(px, py, 2, 2);
+        else uiSpark(display, px, py, 1);
+      }
+    }
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(50, 4, "YOU WIN!");
+    display.setFont(ArialMT_Plain_24);
+    display.drawString(56, 26, score);
+  } else {
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(64, 0, "So close!");
+    display.setFont(ArialMT_Plain_10);
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    int shown = (int)(t / 220);
+    const char *who[2] = {"You", "Them"};
+    int pts[2] = {min(mine, (int)PB_WINNING_SCORE), min(theirs, (int)PB_WINNING_SCORE)};
+    for (int r = 0; r < 2; r++) {
+      int y = 22 + r * 15;
+      display.drawString(4, y, who[r]);
+      for (int k = 0; k < PB_WINNING_SCORE; k++) {
+        bool on = k < pts[r] && k < shown;
+        uiBall(display, 48 + k * 13, y + 6 - ((on && k == shown - 1) ? 2 : 0), on);
+      }
+    }
+    if (t > 1500) {
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawString(64, 52, score);
+    }
+  }
 }

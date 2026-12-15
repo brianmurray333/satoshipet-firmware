@@ -4,6 +4,7 @@
 #include <esp_task_wdt.h>
 #include "config.h"
 #include "hold_press.h"
+#include "ui_bits.h"
 #include "sound.h"
 
 extern bool anyButtonDown();
@@ -146,20 +147,60 @@ static void message(SSD1306Wire &d, const char *title, const char *l1, const cha
   holdPressSwallow();
 }
 
+// Out of game time: a crescent moon with drifting z's and twinkling stars,
+// the title and two lines beside it. Returns after a tap or hold, or timeoutMs.
+static void moonMessage(SSD1306Wire &d, const char *title, const char *l1, const char *l2, unsigned long timeoutMs) {
+  holdPressSwallow();
+  unsigned long start = millis();
+  while (millis() - start < timeoutMs) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    unsigned long t = millis() - start;
+    d.clear();
+    d.fillCircle(22, 26, 14);
+    d.setColor(BLACK);
+    d.fillCircle(28, 22, 13);
+    d.setColor(WHITE);
+    static const int8_t SX[4] = {6, 40, 44, 14}, SY[4] = {8, 6, 40, 50};
+    for (int k = 0; k < 4; k++)
+      if (((t / 250) + k) % 3) uiSpark(d, SX[k], SY[k], 1 + ((t / 500) + k) % 2);
+    d.setFont(ArialMT_Plain_10);
+    d.setTextAlignment(TEXT_ALIGN_LEFT);
+    for (int k = 0; k < 3; k++) {
+      long z = ((long)t - k * 500);
+      if (z < 0) continue;
+      z %= 1500;
+      d.drawString(34 + k * 4, 30 - (int)(z / 80) - k * 6, "z");
+    }
+    d.setColor(BLACK);
+    d.fillRect(50, 0, 78, 64);   // keep the z's out of the words
+    d.setColor(WHITE);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(52, 4, title);
+    d.setFont(ArialMT_Plain_10);
+    if (l1) d.drawString(52, 28, l1);
+    if (l2) d.drawString(52, 40, l2);
+    d.display();
+    if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) break;
+    delay(25);
+  }
+  holdPressSwallow();
+}
+
 bool gameTimeGate(SSD1306Wire &d) {
   if (!gameTimeLimited()) return true;
   long left = gameTimeRemaining();
   if (left <= 0) {
     // Hours and minutes until local midnight, when games come back
-    String back = "Games are back tomorrow";
+    String when = "tomorrow";
     time_t now = time(nullptr);
     if (now > 1600000000) {
       struct tm t;
       localtime_r(&now, &t);
       int mins = (23 - t.tm_hour) * 60 + (60 - t.tm_min);
-      back = "Games back in " + String(mins / 60) + "h " + String(mins % 60) + "m";
+      when = "in " + String(mins / 60) + "h " + String(mins % 60) + "m";
     }
-    message(d, "Game time's up", "Time to eat and do jobs!", back.c_str(), "Tap: home", 8000);
+    moonMessage(d, "Time's up!", "Games are back", when.c_str(), 8000);
     return false;
   }
   if (left <= 60) {
@@ -173,6 +214,6 @@ bool gameTimeGate(SSD1306Wire &d) {
 
 void gameTimeAfterSession(SSD1306Wire &d) {
   if (!s_wasUpBefore && gameTimeUp()) {
-    message(d, "That's all", "That was the last", "game for today", "Tap: home", 6000);
+    moonMessage(d, "That's all!", "That was the last", "game for today", 6000);
   }
 }

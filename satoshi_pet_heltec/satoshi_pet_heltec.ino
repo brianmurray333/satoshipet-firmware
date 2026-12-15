@@ -2301,7 +2301,8 @@
             int foodOptionCount = getFoodOptionCount();
             int totalFoodItems = foodOptionCount + 1;  // +1 for Back option
             unsigned long lastFoodCycle = millis();
-            renderFoodSelectionMenu(display, selectedFood);
+            unsigned long foodPickedAt = millis(), lastFoodFrame = 0;
+            renderFoodSelectionMenu(display, selectedFood, 0);
 
             while (inFoodMenu) {
               esp_task_wdt_reset();
@@ -2324,7 +2325,7 @@
                   selectedFood = (selectedFood + 1) % totalFoodItems;
                   lastFoodCycle = millis();
                   playButtonChirp();
-                  renderFoodSelectionMenu(display, selectedFood);
+                  foodPickedAt = millis();
                 } else if (foodHold) {
                   // Check if Back is selected
                   if (selectedFood == foodOptionCount) {
@@ -2344,14 +2345,21 @@
                     if (hadEnoughCoins) {
                       success = handleFeedPet(selectedFood);
                     }
-                    renderFeedResult(display, success, selectedFood, hadEnoughCoins);
-                    delay(2500); // Show result for 2.5 seconds
+                    renderFeedResult(display, success, selectedFood, hadEnoughCoins);  // animated, ~3.5 s
                   }
                 }
               }
 
-              holdPressDrawBar(display);
-              delay(45);
+              // The food hops and bobs: redraw, with the hold line on top
+              if (inFoodMenu && millis() - lastFoodFrame >= 50) {
+                lastFoodFrame = millis();
+                renderFoodSelectionMenu(display, selectedFood, lastFoodFrame - foodPickedAt, false);
+                holdPressDrawBar(display, false);
+                display.display();
+              } else {
+                holdPressDrawBar(display);
+              }
+              delay(20);
             }
 
             int batteryPct = getBatteryPercentage();

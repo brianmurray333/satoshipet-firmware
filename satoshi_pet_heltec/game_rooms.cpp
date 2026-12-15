@@ -3,6 +3,7 @@
 #include "config.h"
 #include "economy.h"
 #include "hold_press.h"
+#include "ui_bits.h"
 #include "sound.h"
 #include "pickleball.h"
 #include "pet_blob.h"
@@ -378,31 +379,59 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
   static const uint16_t BETS[] = {0, 10, 50, 100, 500};
   const int N = 5;  // plus Back
   int idx = 0;
-  unsigned long lastInput = millis();
+  unsigned long lastInput = millis(), pickedAt = millis();
   holdPressSwallow();
   while (millis() - lastInput < 30000) {
     esp_task_wdt_reset();
     soundUpdate();
+    // The amount big, sliding in when it changes; a stack of coins beside it
+    // that grows with the bet (a smiley for free)
+    unsigned long st = millis() - pickedAt;
+    int slide = st < 160 ? (int)(24 - st * 24 / 160) : 0;
     d.clear();
     d.setFont(ArialMT_Plain_10);
     d.setTextAlignment(TEXT_ALIGN_CENTER);
     d.drawString(64, 0, "BET PER PLAYER");
-    d.setFont(ArialMT_Plain_16);
-    String label = idx == N ? String("Back") : (BETS[idx] == 0 ? String("Free") : satsText(BETS[idx]));
-    d.drawString(64, 15, String("< ") + label + " >");
-    d.setFont(ArialMT_Plain_10);
-    if (idx < N && BETS[idx] > balance) {
-      d.drawString(64, 36, "Not enough sats");
-    } else if (idx < N && BETS[idx] > 0) {
-      d.drawString(64, 36, "Winner takes the pot");
+    d.setTextAlignment(TEXT_ALIGN_LEFT);
+    if (idx == N) {
+      d.drawLine(40 + slide, 30, 46 + slide, 24);
+      d.drawLine(40 + slide, 30, 46 + slide, 36);
+      d.drawHorizontalLine(40 + slide, 30, 12);
+      d.setFont(ArialMT_Plain_24);
+      d.drawString(58 + slide, 16, "Back");
+    } else {
+      uint16_t bet = BETS[idx];
+      int coins = bet == 0 ? 0 : bet <= 10 ? 2 : bet <= 50 ? 3 : bet <= 100 ? 4 : 6;
+      for (int k = 0; k < coins; k++) {
+        int y = 54 - k * 6;
+        d.setColor(BLACK);
+        d.fillRect(6, y - 4, 24, 7);
+        d.setColor(WHITE);
+        d.drawRect(6, y - 4, 24, 7);
+        d.drawHorizontalLine(9, y - 1, 18);
+      }
+      if (!coins) uiFace(d, 18, 36, 11, true);
+      d.setFont(ArialMT_Plain_24);
+      d.drawString(38 + slide, 12, bet ? String(bet) : String("Free"));
+      d.setFont(ArialMT_Plain_10);
+      if (bet > balance) {
+        d.drawString(38 + slide, 40, "Not enough sats");
+        d.drawString(38 + slide, 51, "You have " + String(balance > 0 ? balance : 0));
+      } else if (bet) {
+        d.drawString(38 + slide, 40, "sats each,");
+        d.drawString(38 + slide, 51, "winner gets all");
+      } else {
+        d.drawString(38 + slide, 40, "just for fun");
+      }
     }
-    d.drawString(64, 48, "You have " + satsText(balance > 0 ? balance : 0));
+    d.drawLine(121, 26, 125, 30);   // tap for the next one
+    d.drawLine(121, 34, 125, 30);
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (holdPressActive()) lastInput = millis();
     holdPressDrawBar(d, false);
     d.display();
     if (ev == PRESS_TAP) {
-      lastInput = millis();
+      lastInput = pickedAt = millis();
       idx = (idx + 1) % (N + 1);
       playButtonChirp();
     } else if (ev == PRESS_HOLD) {

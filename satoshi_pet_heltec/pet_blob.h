@@ -55,8 +55,13 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
 bool petAnimating();
 void renderScreensaver(SSD1306Wire &display, int satoshis);
 void renderMenu(SSD1306Wire &display, int menuOption); // 0=Home, 1=Play, 2=Feed
+// Animated, blocks ~3.5 s (a press skips it)
 void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool hadEnoughCoins);
-void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood); // 0=Lettuce, 1=Eggs, 2=Steak
+// The food picker; t = ms since the selection changed (the food hops), flush =
+// send it to the screen (false when something is drawn on top first)
+void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned long t = 1000, bool flush = true);
+// "Need more coins" with a wobbling jar (blocks ~3 s; a press skips it)
+void showNotEnoughCoins(SSD1306Wire &display, int need, int have);
 bool handleFeedPet(int foodIndex);
 int getFoodCostByIndex(int foodIndex);
 int getFoodFullnessPercent(int foodIndex);

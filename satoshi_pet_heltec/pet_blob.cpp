@@ -22,6 +22,7 @@ extern bool lastSyncSucceeded;
 #include "celebration_icons.h"
 #include "sound.h"
 #include "hold_press.h"
+#include "ui_bits.h"
 #include "button_handler.h"
 
 // Forward declarations
@@ -750,56 +751,57 @@ void triggerRejection(String message) {
   playFixRejectedSound();
 }
 
+// Fix sent back: a job card gets a "NOT YET" stamp slammed onto it (it
+// shakes as it lands), with "Almost!", the job and a nudge to try again.
 void renderRejection(SSD1306Wire &display) {
   unsigned long elapsed = millis() - rejectionStart;
-  
   if (elapsed > REJECTION_DURATION) {
     showRejection = false;
     return;
   }
-
-  // The X marks blink every 150 ms; skip identical frames.
-  long step = (long)(elapsed / 150);
+  long step = (long)(elapsed / 40);
   if (step == lastRejectionStepDrawn) return;
   lastRejectionStepDrawn = step;
-  
+  unsigned long t = elapsed;
+
   display.clear();
+  // The job card
+  const int cx = 2, cy = 10;
+  display.drawRect(cx, cy, 48, 40);
+  for (int k = 0; k < 4; k++) display.drawHorizontalLine(cx + 6, cy + 8 + k * 8, k == 0 ? 24 : 32);
+  // The stamp comes down big and lands
+  if (t > 500) {
+    float sc = t < 700 ? 1.8f - (t - 500) / 200.0f * 0.8f : 1.0f;
+    int w = (int)(48 * sc), h = (int)(16 * sc);
+    int shake = (t > 700 && t < 850) ? (int)(2 * sinf(t / 15.0f)) : 0;
+    int sx = 26 - w / 2 + shake, sy = 30 - h / 2;
+    display.setColor(BLACK);
+    display.fillRect(sx - 1, sy - 1, w + 2, h + 2);
+    display.setColor(WHITE);
+    display.drawRect(sx, sy, w, h);
+    display.drawRect(sx + 1, sy + 1, w - 2, h - 2);
+    if (sc < 1.05f) {
+      display.setFont(ArialMT_Plain_10);
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawString(26, sy + 2, "NOT YET");
+    }
+    if (t > 700 && t < 1000) { uiSpark(display, 4, 22, 2); uiSpark(display, 50, 40, 2); }
+  }
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
   display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  // Header: "Fix rejected"
-  display.drawString(64, 2, "Fix rejected");
-  
+  display.drawString(54, 0, "Almost!");
   display.setFont(ArialMT_Plain_10);
-  
-  // Context message: "for [post title]"
-  String contextMsg;
-  if (ganamosConfig.rejectionPostTitle.length() > 0) {
-    contextMsg = "for " + ganamosConfig.rejectionPostTitle;
-  } else if (rejectionMessage.length() > 0) {
-    contextMsg = rejectionMessage;
-  } else {
-    contextMsg = "Try again!";
+  String title = ganamosConfig.rejectionPostTitle.length() ? ganamosConfig.rejectionPostTitle : String("Your fix");
+  title.trim();
+  if (display.getStringWidth(title) > 128 - 54) {
+    while (title.length() > 1 && display.getStringWidth(title + "..") > 128 - 54) title.remove(title.length() - 1);
+    title += "..";
   }
-  
-  // Truncate if too long
-  if (contextMsg.length() > 21) {
-    contextMsg = contextMsg.substring(0, 18) + "...";
+  display.drawString(54, 20, title);
+  if (t > 1100) {
+    display.drawString(54, 34, "Give it");
+    display.drawString(54, 46, "another go!");
   }
-  display.drawString(64, 22, contextMsg);
-  
-  // Show X marks (blinking)
-  int frame = (elapsed / 150) % 2;
-  if (frame == 0) {
-    display.drawString(20, 40, "X");
-    display.drawString(50, 40, "X");
-    display.drawString(80, 40, "X");
-    display.drawString(108, 40, "X");
-  }
-  
-  // Encouragement message
-  display.drawString(64, 54, "Keep trying!");
-  
   display.display();
 }
 
@@ -1623,96 +1625,143 @@ const int MARQUEE_SPEED_MS = 150;  // Scroll speed (lower = faster)
 const int MARQUEE_PAUSE_MS = 1500; // Pause at start before scrolling
 const int JOB_TITLE_VISIBLE_CHARS = 15; // Title chars shown in the list before truncating/scrolling
 
+// The reward as the list shows it: 950, 2k, 5.5k, 12k
+static String jobRewardShort(int sats) {
+  if (sats < 1000) return String(sats);
+  if (sats < 10000 && sats % 1000) return String(sats / 1000) + "." + String((sats % 1000) / 100) + "k";
+  return String(sats / 1000) + "k";
+}
+
+// Where the title has to stop on a row, before the coin and reward
+static int jobTitleRoom(SSD1306Wire &display, int i) {
+  extern Job cachedJobs[];
+  display.setFont(ArialMT_Plain_10);
+  return 121 - display.getStringWidth(jobRewardShort(cachedJobs[i].reward)) - 14 - 4 - 4;
+}
+
+static bool jobTitleScrolls(SSD1306Wire &display, int i) {
+  extern Job cachedJobs[];
+  display.setFont(ArialMT_Plain_10);
+  return display.getStringWidth(cachedJobs[i].title) > jobTitleRoom(display, i);
+}
+
+// Jobs list: four rows, the selected one on a white bar; each job's reward on
+// the right with a ₿ coin; a long title on the selected row scrolls (after a
+// pause); a scroll bar on the right edge when the list is longer than fits.
 void renderJobsList(SSD1306Wire &display, int selectedJob, int scrollOffset) {
   extern Job cachedJobs[];
   extern int cachedJobCount;
-  extern String formatSatsShort(int sats);
-  
+
   display.clear();
   display.setFont(ArialMT_Plain_10);
-  display.setTextAlignment(TEXT_ALIGN_LEFT);
-  
-  if (cachedJobCount == 0) {
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 25, "No open jobs");
-    display.display();
-    return;
+  const int rowH = 16, visible = 4;
+  const int totalItems = cachedJobCount + 1;  // + Back
+  bool scrollBar = totalItems > visible;
+  const int rowW = scrollBar ? 124 : 128;
+  unsigned long now = millis();
+  if (lastSelectedJob != selectedJob) {
+    lastSelectedJob = selectedJob;
+    lastMarqueeUpdate = now;
   }
-  
-  // Single-row layout: 4 items visible (jobs + back option)
-  // selectedJob == cachedJobCount means "Back" is selected
-  const int rowHeight = 15;      // Height per row (10pt font + padding)
-  const int visibleItems = 4;
-  const int totalItems = cachedJobCount + 1;  // +1 for Back option
-  
-  int startIdx = scrollOffset;
-  int endIdx = min(totalItems, startIdx + visibleItems);
-  
-  for (int i = startIdx; i < endIdx; i++) {
-    int displayIdx = i - startIdx;  // 0, 1, 2, or 3
-    int y = displayIdx * rowHeight;
-    
-    bool isSelected = (i == selectedJob);
-    String selector = isSelected ? "> " : "  ";
-    
-    // Check if this is the Back option
-    if (i == cachedJobCount) {
-      // Draw Back option
-      display.drawString(0, y, selector + "<- Back");
+
+  for (int i = scrollOffset; i < min(totalItems, scrollOffset + visible); i++) {
+    int y = (i - scrollOffset) * rowH;
+    bool on = i == selectedJob;
+    if (on) display.fillRect(0, y, rowW, rowH);
+    display.setColor(on ? BLACK : WHITE);
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    if (i == cachedJobCount) {  // Back, with an arrow
+      display.drawLine(5, y + 8, 9, y + 4);
+      display.drawLine(5, y + 8, 9, y + 12);
+      display.drawHorizontalLine(5, y + 8, 8);
+      display.drawString(17, y + 2, "Back");
+      display.setColor(WHITE);
       continue;
     }
-    
-    Job& job = cachedJobs[i];
+    Job &job = cachedJobs[i];
+    String reward = jobRewardShort(job.reward);
+    int room = jobTitleRoom(display, i);
     String title = job.title;
-    
-    // Marquee scrolling for selected job if title is too long
-    if (isSelected && title.length() > JOB_TITLE_VISIBLE_CHARS) {
-      unsigned long now = millis();
-      
-      // Reset marquee when selection changes
-      if (lastSelectedJob != selectedJob) {
-        jobsMarqueeOffset = 0;
-        lastMarqueeUpdate = now;
-        lastSelectedJob = selectedJob;
-      }
-      
-      // Calculate visible portion with scrolling
-      int maxScroll = title.length() - JOB_TITLE_VISIBLE_CHARS + 3; // +3 for "..." effect
-      
-      // Pause at start, then scroll
-      if (now - lastMarqueeUpdate > MARQUEE_PAUSE_MS || jobsMarqueeOffset > 0) {
-        if (now - lastMarqueeUpdate > MARQUEE_SPEED_MS) {
-          jobsMarqueeOffset++;
-          if (jobsMarqueeOffset > maxScroll) {
-            jobsMarqueeOffset = 0;  // Reset to start
-          }
-          lastMarqueeUpdate = now;
-        }
-      }
-      
-      // Extract visible portion
-      int startChar = jobsMarqueeOffset;
-      title = title.substring(startChar, startChar + JOB_TITLE_VISIBLE_CHARS);
-    } else if (title.length() > JOB_TITLE_VISIBLE_CHARS) {
-      // Non-selected long title: truncate with ellipsis
-      title = title.substring(0, JOB_TITLE_VISIBLE_CHARS - 2) + "..";
+    title.trim();
+    int tw = display.getStringWidth(title);
+    if (tw <= room) {
+      display.drawString(4, y + 2, title);
+    } else if (on) {
+      // Scroll: pause, slide left to the end, pause, back to the start
+      unsigned long since = now - lastMarqueeUpdate;
+      int travel = tw - room + 4;
+      unsigned long move = (unsigned long)travel * 40;  // 25 px a second
+      unsigned long cycle = 1500 + move + 1200;
+      unsigned long c = since % cycle;
+      int off = c < 1500 ? 0 : c < 1500 + move ? (int)((c - 1500) / 40) : travel;
+      display.drawString(4 - off, y + 2, title);
+      // keep the scrolling title out of the reward and the left margin
+      display.setColor(WHITE);
+      display.fillRect(4 + room, y, rowW - 4 - room, rowH);
+      display.fillRect(0, y, 4, rowH);
+      display.setColor(BLACK);
+    } else {
+      while (title.length() > 1 && display.getStringWidth(title + "..") > room) title.remove(title.length() - 1);
+      title.trim();
+      display.drawString(4, y + 2, title + "..");
     }
-    
-    // Draw title (left aligned)
-    display.drawString(0, y, selector + title);
-    
-    // Draw reward (right aligned, no "sats" label)
     display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(128, y, formatSatsShort(job.reward));
-    display.setTextAlignment(TEXT_ALIGN_LEFT);  // Reset for next row
+    display.drawString(rowW - 3, y + 2, reward);
+    int rw = display.getStringWidth(reward);
+    if (on) {
+      // the coin, drawn dark on the white bar
+      display.setColor(BLACK);
+    }
+    uiCoin(display, rowW - 3 - rw - 8, y + 8);
+    display.setColor(WHITE);
   }
-  
-  // Scroll indicator if more items than visible
-  if (totalItems > visibleItems) {
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(128, 54, String(selectedJob + 1) + "/" + String(cachedJobCount));
+  if (scrollBar) {
+    display.drawVerticalLine(126, 0, 64);
+    int thumbH = max(8, 64 * visible / totalItems);
+    int thumbY = (64 - thumbH) * scrollOffset / max(1, totalItems - visible);
+    display.fillRect(125, thumbY, 3, thumbH);
   }
-  
+  display.display();
+}
+
+// While the list loads (the request blocks): the ₿ coin and "Finding jobs..."
+static void renderJobsLoading(SSD1306Wire &display) {
+  display.clear();
+  display.drawXbm(4, 12, CELEB_COIN_SIZE, CELEB_COIN_SIZE, CELEB_COIN_SPIN[0]);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(50, 14, "Finding");
+  display.drawString(50, 32, "jobs...");
+  display.display();
+}
+
+// No open jobs: a bobbing trophy with twinkles
+static void jobsEmptyFrame(SSD1306Wire &display, unsigned long t, void *) {
+  display.clear();
+  uiTrophy(display, 6, 17 + (int)(2 * sinf(t / 250.0f)), false);
+  static const int8_t SX[3] = {4, 44, 40}, SY[3] = {14, 12, 50};
+  for (int k = 0; k < 3; k++)
+    if (((t / 200) + k) % 3) uiSpark(display, SX[k], SY[k], 1 + ((t / 400) + k) % 2);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(50, 8, "All done!");
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(50, 30, "No open jobs");
+  display.drawString(50, 42, "right now");
+  display.display();
+}
+
+// Couldn't load the list: a sad face and try again
+static void jobsFailedFrame(SSD1306Wire &display, unsigned long t, void *) {
+  (void)t;
+  display.clear();
+  uiFace(display, 22, 30, 17, false);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(48, 6, "Oops!");
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(48, 28, "Couldn't load");
+  display.drawString(48, 40, "jobs. Try again");
   display.display();
 }
 
@@ -1976,22 +2025,13 @@ void handleJobsMenu(SSD1306Wire &display) {
   // announcement it interrupted
   digitalWrite(RGB_LED, LOW);
 
-  // Show loading screen
-  display.clear();
-  display.setFont(ArialMT_Plain_10);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 25, "Loading jobs...");
-  display.display();
+  renderJobsLoading(display);
   
   // Fetch jobs from server
   bool success = fetchJobs();
   
   if (!success || cachedJobCount == 0) {
-    display.clear();
-    display.drawString(64, 20, success ? "No open jobs" : "Failed to load");
-    display.drawString(64, 35, "in your groups");
-    display.display();
-    delay(2000);
+    uiAnimate(display, 2600, success ? jobsEmptyFrame : jobsFailedFrame, nullptr);
     return;
   }
   
@@ -2209,9 +2249,9 @@ void handleJobsMenu(SSD1306Wire &display) {
     // selectedJob == cachedJobCount is the "Back" row (no job behind it)
     // (not while the button is down: the redraw would wipe the hold line)
     if (!holdPressActive() && selectedJob >= 0 && selectedJob < cachedJobCount &&
-        cachedJobs[selectedJob].title.length() > JOB_TITLE_VISIBLE_CHARS) {
+        jobTitleScrolls(display, selectedJob)) {
       static unsigned long lastMarqueeRender = 0;
-      if (now - lastMarqueeRender > MARQUEE_SPEED_MS) {
+      if (now - lastMarqueeRender > 40) {
         renderJobsList(display, selectedJob, scrollOffset);
         lastMarqueeRender = now;
       }
@@ -2221,40 +2261,122 @@ void handleJobsMenu(SSD1306Wire &display) {
   }
 }
 
-void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool hadEnoughCoins) {
-  extern int getLocalCoins();
-  const FoodOption& option = getFoodOption(foodIndex);
+// ---- Feeding ----
+static int lastFeedFullnessBefore = 0;   // set by handleFeedPet, for the bar
+static const ToneNote YUM_TUNE[] = {{659, 70}, {0, 50}, {659, 70}, {0, 50}, {784, 90}, {1047, 180}};
+static const ToneNote AWW_TUNE[] = {{523, 140}, {415, 140}, {330, 320}};
+
+// Not enough coins: an almost-empty jar wobbles; a bar shows how close you
+// are ("120 of 250") beside "Need more coins". Shared by feeding and games.
+struct CoinsNeeded { int have; int need; };
+static void notEnoughCoinsFrame(SSD1306Wire &display, unsigned long t, void *ctx) {
+  const CoinsNeeded &c = *(const CoinsNeeded *)ctx;
   display.clear();
+  bool wobble = (t % 1600) < 600;
+  int sh = wobble ? (int)(3 * sinf(t / 40.0f)) : 0;
+  uiCoinJar(display, 6 + sh, 14, c.have > 0 ? 2 : 0);
+  if (wobble && (t / 100) % 2) {
+    display.drawLine(2 + sh, 22, 4 + sh, 26);
+    display.drawLine(39 + sh, 22, 37 + sh, 26);
+  }
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
   display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  
-  if (success) {
-    // Large "Yum!" message
-    display.drawString(64, 10, "Yum!");
-    
-    // Pet name loves food message
-    display.setFont(ArialMT_Plain_10);
-    String loveMessage = ganamosConfig.petName + " loves " + String(option.name);
-    display.drawString(64, 30, loveMessage);
-    
-    // Cost and fullness on one line with interpunct
-    String stats = "-" + String(option.coinCost) + "c · +" + String(option.fullnessPercent) + "f";
-    display.drawString(64, 44, stats);
-  } else {
-    display.drawString(64, 10, "Couldn't eat");
-    display.setFont(ArialMT_Plain_10);
-    if (!hadEnoughCoins) {
-      int localCoins = getLocalCoins();
-      display.drawString(64, 28, "Not enough coins!");
-      display.drawString(64, 40, "Need: " + String(option.coinCost) + " coins");
-      display.drawString(64, 52, "Have: " + String(localCoins) + " coins");
-    } else {
-      display.drawString(64, 30, "Connection issue");
-      display.drawString(64, 44, "Try again shortly");
+  display.drawString(44, 0, "Need more");
+  display.drawString(44, 17, "coins");
+  float frac = c.need > 0 ? (float)c.have / c.need : 0;
+  uiBar(display, 44, 38, 82, 9, frac * min(1.0f, t / 900.0f));
+  uiCoin(display, 49, 56);
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(57, 50, uiCommas(c.have) + " of " + uiCommas(c.need));
+  display.display();
+}
+
+void showNotEnoughCoins(SSD1306Wire &display, int need, int have) {
+  CoinsNeeded c = {have, need};
+  soundPlay(AWW_TUNE, sizeof(AWW_TUNE) / sizeof(AWW_TUNE[0]));
+  uiAnimate(display, 3000, notEnoughCoinsFrame, &c);
+}
+
+// Fed: the food drops in beside the pet, which chomps it down bite by bite
+// (its eating animation); hearts float up and the fullness bar fills from
+// where it was; "Yum!", the food and what it cost on the right.
+struct FedCtx { int foodIndex; int before; int after; };
+static void fedFrame(SSD1306Wire &display, unsigned long t, void *ctx) {
+  const FedCtx &c = *(const FedCtx *)ctx;
+  const FoodOption &option = getFoodOption(c.foodIndex);
+  display.clear();
+  PetKind kind = currentPetKind();
+  const PetSpriteAnim &eat = getPetSpriteAnim(kind, ANIM_EAT);
+  const PetSpriteAnim &idle = getPetSpriteAnim(kind, ANIM_DEFAULT);
+  const uint8_t *frame = t < 500 ? idle.frames[0]
+                       : t < 2300 ? eat.frames[((t - 500) / 150) % eat.frameCount]
+                                  : idle.frames[(t / 250) % idle.frameCount];
+  const PetSpriteAnim &shown = (t >= 500 && t < 2300) ? eat : idle;
+  display.drawXbm(0, 64 - shown.height, shown.width, shown.height, frame);
+  // The food, half size, dropping in and getting smaller with each bite
+  if (t < 2300) {
+    int fy = t < 500 ? -24 + (int)(t * 44 / 500) : 20;
+    float sc = t < 700 ? 0.5f : t < 1300 ? 0.42f : t < 1800 ? 0.32f : 0.2f;
+    int off = (int)((0.5f - sc) * 24);
+    uiXbmScaled(display, 46 + off, fy + off, option.bitmap, 48, 48, sc);
+    if (t > 700 && t < 2200 && (t / 150) % 2) {  // crumbs
+      display.setPixel(44, 44);
+      display.setPixel(48, 47);
+      display.setPixel(41, 49);
     }
   }
-  
+  if (t > 1600)
+    for (int k = 0; k < 3; k++) {
+      long h = (long)t - 1600 - k * 350;
+      if (h < 0 || h > 1500) continue;
+      uiHeart(display, 14 + k * 14, 36 - (int)(h / 40));
+    }
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  if (t > 600) {
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(76, 0, "Yum!");
+  }
+  display.setFont(ArialMT_Plain_10);
+  if (t > 900) {
+    display.drawString(76, 19, option.name);
+    float p = min(1.0f, max(0.0f, ((long)t - 1200) / 1200.0f));
+    display.drawString(76, 31, "Full");
+    uiBar(display, 100, 33, 27, 8, (c.before + (c.after - c.before) * p) / 100.0f);
+  }
+  if (t > 1400) {
+    uiCoin(display, 81, 55);
+    display.drawString(89, 49, "-" + uiCommas(option.coinCost));
+  }
   display.display();
+}
+
+// Couldn't feed for another reason (the coins couldn't be spent): a sad face
+static void feedFailedFrame(SSD1306Wire &display, unsigned long t, void *) {
+  (void)t;
+  display.clear();
+  uiFace(display, 22, 30, 17, false);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(48, 6, "Oops!");
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(48, 28, "Couldn't eat");
+  display.drawString(48, 40, "Try again soon");
+  display.display();
+}
+
+// The result of feeding, animated (blocks ~3.5 s; a press skips it)
+void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool hadEnoughCoins) {
+  extern int getLocalCoins();
+  if (success) {
+    FedCtx c = {foodIndex, lastFeedFullnessBefore, petStats.fullness};
+    soundPlay(YUM_TUNE, sizeof(YUM_TUNE) / sizeof(YUM_TUNE[0]));
+    uiAnimate(display, 3600, fedFrame, &c);
+  } else if (!hadEnoughCoins) {
+    showNotEnoughCoins(display, getFoodOption(foodIndex).coinCost, getLocalCoins());
+  } else {
+    soundPlay(AWW_TUNE, sizeof(AWW_TUNE) / sizeof(AWW_TUNE[0]));
+    uiAnimate(display, 2500, feedFailedFrame, nullptr);
+  }
 }
 
 static void drawFoodIllustration(SSD1306Wire &display, int foodIndex) {
@@ -2267,46 +2389,48 @@ static void drawFoodIllustration(SSD1306Wire &display, int foodIndex) {
   display.drawXbm(iconX, iconY, iconWidth, iconHeight, option.bitmap);
 }
 
-void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood) {
-  // selectedFood can now be 0 to FOOD_OPTION_COUNT (where FOOD_OPTION_COUNT = Back)
-  bool isBackSelected = (selectedFood == FOOD_OPTION_COUNT);
-  int clampedFood = isBackSelected ? 0 : clampFoodIndex(selectedFood);
-
+// Food picker: the foods and Back down the left, the selected one on a white
+// bar; the food on the right hops when it's picked, then bobs; its price with
+// a ₿ coin, and four blocks for how filling it is. t = ms since this food was
+// picked (redrawn while the menu is open).
+void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned long t, bool flush) {
+  bool isBack = selectedFood == FOOD_OPTION_COUNT;
   display.clear();
-  display.setTextAlignment(TEXT_ALIGN_LEFT);
-
-  // Draw food list on the left with smaller text (3 foods + Back = 4 items)
-  const int blockHeight = 15;  // Reduced to fit 4 items
-  for (int i = 0; i < FOOD_OPTION_COUNT; i++) {
-    const FoodOption& option = getFoodOption(i);
-    int y = 1 + (i * blockHeight);
-
-    display.setFont(ArialMT_Plain_10);
-    String line = (i == selectedFood ? "> " : "  ");
-    line += option.name;
-    display.drawString(2, y, line);
-  }
-  
-  // Draw Back option as last item
-  int backY = 1 + (FOOD_OPTION_COUNT * blockHeight);
   display.setFont(ArialMT_Plain_10);
-  String backLine = isBackSelected ? "> <- Back" : "  <- Back";
-  display.drawString(2, backY, backLine);
-
-  // Draw the 48x48 food icon on the right (only if a food is selected, not Back)
-  if (!isBackSelected) {
-    drawFoodIllustration(display, clampedFood);
-
-    // Draw stats BELOW the food icon (48x48 icon at y=2 ends at y=50)
-    const FoodOption& selectedOption = getFoodOption(clampedFood);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.setFont(ArialMT_Plain_10);
-    // Single line with interpunct separator: "500c · +25%F"
-    // Icon at x=72, width=48, so center is at x=96 (72 + 24)
-    display.drawString(96, 52, String(selectedOption.coinCost) + "c · +" + String(selectedOption.fullnessPercent) + "%F");
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  for (int i = 0; i <= FOOD_OPTION_COUNT; i++) {
+    int y = i * 16;
+    bool on = i == selectedFood;
+    if (on) display.fillRect(0, y, 64, 15);
+    display.setColor(on ? BLACK : WHITE);
+    if (i == FOOD_OPTION_COUNT) {
+      display.drawLine(4, y + 8, 8, y + 4);
+      display.drawLine(4, y + 8, 8, y + 12);
+      display.drawHorizontalLine(4, y + 8, 7);
+      display.drawString(15, y + 2, "Back");
+    } else {
+      display.drawString(4, y + 2, getFoodOption(i).name);
+    }
+    display.setColor(WHITE);
   }
-  
-  display.display();
+  if (!isBack) {
+    const FoodOption &option = getFoodOption(clampFoodIndex(selectedFood));
+    int hop = t < 300 ? (int)(-8 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
+    display.drawXbm(72, hop, 48, 48, option.bitmap);
+    uiCoin(display, 74, 57);
+    display.drawString(81, 51, uiCommas(option.coinCost));
+    int pips = option.fullnessPercent >= 100 ? 4 : option.fullnessPercent >= 50 ? 3
+             : option.fullnessPercent >= 25 ? 2 : 1;
+    for (int k = 0; k < 4; k++) {
+      int px = 108 + k * 5;
+      if (k < pips) display.fillRect(px, 53, 4, 7);
+      else display.drawRect(px, 53, 4, 7);
+    }
+  } else {
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(96, 26, "Back to pet");
+  }
+  if (flush) display.display();
 }
 
 
@@ -2398,6 +2522,7 @@ bool handleFeedPet(int foodIndex) {
   
   if (success) {
     int oldFullness = petStats.fullness;
+    lastFeedFullnessBefore = oldFullness;
     int fullnessIncrease = option.fullnessPercent;
     petStats.fullness = min(100, petStats.fullness + fullnessIncrease);
     int actualIncrease = petStats.fullness - oldFullness;
@@ -2468,15 +2593,7 @@ struct FlapDebouncedButton {
 };
 
 void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available) {
-  // Everything inside the 64 px: two big lines, then need / have on one line
-  display.clear();
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.setFont(ArialMT_Plain_16);
-  display.drawString(64, 2, "Not enough");
-  display.drawString(64, 20, "coins!");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 44, "Need " + String(required) + ", have " + String(available));
-  display.display();
+  showNotEnoughCoins(display, required, available);
 }
 
 // ---- Game over and celebrations ----
@@ -2984,7 +3101,6 @@ int handleLightningGame(SSD1306Wire &display) {
     
     // Show error screen to user
     renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, localCoins);
-    delay(2500); // Show error for 2.5 seconds
     
     return 0;
   }
@@ -3186,7 +3302,6 @@ int handleSatCatcherGame(SSD1306Wire &display) {
   int localCoins = getLocalCoins();
   if (localCoins < ganamosConfig.gameCost) {
     renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, localCoins);
-    delay(2500);
     return 0;
   }
   extern bool spendCoinsLocal(int amount, const char* action);
