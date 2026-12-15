@@ -209,9 +209,9 @@ static int petBreathOffset(unsigned long now) {
   return (now % 2000) < 1000 ? -1 : 0;
 }
 
-// Food at the pet's mouth while eating: the 48x48 icon pooled down to 16x16
-// (a pixel is set if any source pixel in its 3x3 block is), losing a bite
-// from the right every couple of chew loops.
+// Food on the floor beside the pet while it eats: the 48x48 icon pooled down
+// to 16x16 (a pixel is set if any source pixel in its 3x3 block is), losing a
+// bite from the side facing the pet every couple of chew loops.
 static void drawEatenFood(SSD1306Wire &display, int x, int y);
 
 // Last animation step drawn by each timed overlay; identical frames are not
@@ -312,12 +312,9 @@ static void drawEatenFood(SSD1306Wire &display, int x, int y) {
   // 16 columns shown, losing 5 per bite: whole, 2 bites, 3 bites, crumbs
   static const int8_t COLS_LEFT[EAT_ANIM_TOTAL_LOOPS] = {16, 16, 11, 6, 3};
   int cols = COLS_LEFT[constrain(eatAnimLoopsCompleted, 0, EAT_ANIM_TOTAL_LOOPS - 1)];
-  // Black backing so the food reads over the pet's chin
-  display.setColor(BLACK);
-  display.fillRect(x - 1, y - 1, cols + 2, 18);
-  display.setColor(WHITE);
+  // Bitten from the left (the pet's side): only the right-hand columns stay
   for (int ty = 0; ty < 16; ty++) {
-    for (int tx = 0; tx < cols; tx++) {
+    for (int tx = 16 - cols; tx < 16; tx++) {
       bool on = false;
       for (int dy = 0; dy < 3 && !on; dy++) {
         const unsigned char* row = bmp + (ty * 3 + dy) * 6;  // 48 px = 6 bytes a row
@@ -1561,8 +1558,9 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   int spriteY = 64 - anim.height + petBreathOffset(millis());
   display.drawXbm(spriteX, spriteY, anim.width, anim.height, sprite);
   if (currentAnimState == ANIM_EAT && eatFoodIndex >= 0) {
-    // At the chin; the owl's beak sits higher on its taller body
-    drawEatenFood(display, centreX - 8, kind == PET_OWL ? 64 - 28 : 64 - 18);
+    // On the floor to the pet's right, against the screen edge: every pet's
+    // eating frames leave at least 17 px free there along the bottom rows
+    drawEatenFood(display, 128 - 16, 64 - 16);
   }
 
   unsigned long drawTime = millis() - drawStart;
