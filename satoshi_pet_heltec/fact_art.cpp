@@ -112,21 +112,24 @@ void drawFactArt(SSD1306Wire &d, uint8_t kind, int bx, int by, unsigned long t) 
       }
       break;
     }
-    case ART_BLOCKS: {  // blocks chained together, sliding along
-      int off = (int)((t / 40) % 18);
+    case ART_BLOCKS: {  // blocks chained together, sliding down a column
+      // Kept inside the 40 px art box (the fact's text starts just right of
+      // it): blocks slide in at the top and out at the bottom
+      int off = (int)((t / 50) % 18);
+      int x = cx - 8;
       for (int i = -1; i < 3; i++) {
-        int x = bx + 2 + i * 18 + (18 - off) - 4;
-        if (x < bx - 12 || x > bx + 36) continue;
-        int y = cy - 6;
-        if (x >= bx) {
-          d.drawRect(x, y, 12, 12);
-          d.drawLine(x, y, x + 3, y - 3); d.drawLine(x + 12, y, x + 15, y - 3);
-          d.drawHorizontalLine(x + 3, y - 3, 13); d.drawLine(x + 15, y - 3, x + 15, y + 9);
-          d.drawLine(x + 12, y + 12, x + 15, y + 9);
-          d.drawRect(x + 4, y + 4, 4, 4);
-        }
-        if (x + 13 >= bx && x + 18 <= bx + 40) d.drawHorizontalLine(x + 13, y + 6, 5);
+        int y = by - 4 + i * 18 + off;
+        d.drawRect(x, y, 12, 12);
+        d.drawLine(x, y, x + 3, y - 3); d.drawLine(x + 12, y, x + 15, y - 3);
+        d.drawHorizontalLine(x + 3, y - 3, 13); d.drawLine(x + 15, y - 3, x + 15, y + 9);
+        d.drawLine(x + 12, y + 12, x + 15, y + 9);
+        d.drawRect(x + 4, y + 4, 4, 4);
+        d.drawVerticalLine(x + 6, y + 12, 6);   // the link to the next block
       }
+      d.setColor(BLACK);
+      d.fillRect(x - 1, 0, 18, by);
+      d.fillRect(x - 1, by + 41, 18, 64 - (by + 41));
+      d.setColor(WHITE);
       break;
     }
     case ART_JAR: {  // a jar filling with coins to 21M
