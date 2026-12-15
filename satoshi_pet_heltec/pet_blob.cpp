@@ -26,7 +26,7 @@ extern bool lastSyncSucceeded;
 
 // Forward declarations
 void renderJobsList(SSD1306Wire &display, int selectedJob, int scrollOffset);
-void renderJobDetail(SSD1306Wire &display, int jobIndex);
+void renderJobDetail(SSD1306Wire &display, int jobIndex, unsigned long t = 0, bool flush = true);
 void handleJobsMenu(SSD1306Wire &display);
 
 extern GanamosConfig ganamosConfig;
@@ -1716,54 +1716,98 @@ void renderJobsList(SSD1306Wire &display, int selectedJob, int scrollOffset) {
   display.display();
 }
 
-void renderJobDetail(SSD1306Wire &display, int jobIndex) {
+// Job detail: the spinning ₿ coin from "sats earned" (it spins in, then a
+// shine sweeps across it now and then, with twinkles), the job's title beside
+// it, the reward in big digits, and what the button does along the bottom.
+// t = ms since the screen opened (it's redrawn while open, for the coin).
+static String jobSatsText(int sats) {
+  String digits = String(sats < 0 ? 0 : sats), out;
+  for (int i = 0; i < (int)digits.length(); i++) {
+    if (i > 0 && (digits.length() - i) % 3 == 0) out += ',';
+    out += digits[i];
+  }
+  return out;
+}
+
+void renderJobDetail(SSD1306Wire &display, int jobIndex, unsigned long t, bool flush) {
   extern Job cachedJobs[];
   extern int cachedJobCount;
-  extern String formatSatsShort(int sats);
-  
   if (jobIndex < 0 || jobIndex >= cachedJobCount) return;
-  
   Job& job = cachedJobs[jobIndex];
-  
+
   display.clear();
+
+  // The coin, with twinkles around it
+  const unsigned long SHINE_EVERY = 2600;
+  const unsigned char *coin;
+  if (t < 800) coin = CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 800) % CELEB_COIN_SPIN_FRAMES];
+  else {
+    unsigned long c = (t - 800) % SHINE_EVERY;
+    coin = c < 700 ? CELEB_COIN_SHINE[c * CELEB_COIN_SHINE_FRAMES / 700] : CELEB_COIN_SPIN[0];
+  }
+  display.drawXbm(2, 4, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
+  static const int8_t sparks[4][2] = {{3, 2}, {41, 5}, {40, 44}, {1, 42}};
+  for (int k = 0; k < 4; k++) {
+    if (((t / 220) + k) % 3 == 0) continue;
+    int x = sparks[k][0], y = sparks[k][1];
+    bool big = ((t / 440) + k) % 2;
+    display.drawHorizontalLine(x - (big ? 2 : 1), y, big ? 5 : 3);
+    display.drawVerticalLine(x, y - (big ? 2 : 1), big ? 5 : 3);
+  }
+
+  // Title: up to two lines beside the coin (the last one cut with "..")
+  const int TX = 46, TW = 127 - TX;
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
-  
-  // Title - word wrap up to 3 lines
-  String title = job.title;
-  int titleY = 0;
-  int maxCharsPerLine = 21;  // ~128px / 6px per char
-  int linesUsed = 0;
-  
-  while (title.length() > 0 && linesUsed < 3) {
-    String line;
-    if (title.length() <= maxCharsPerLine) {
-      line = title;
-      title = "";
+  String rest = job.title;
+  rest.trim();
+  for (int line = 0; line < 2 && rest.length(); line++) {
+    String out;
+    if (display.getStringWidth(rest) <= TW) {
+      out = rest;
+      rest = "";
     } else {
-      // Find last space within limit
-      int breakPoint = maxCharsPerLine;
-      int lastSpace = title.lastIndexOf(' ', maxCharsPerLine);
-      if (lastSpace > 5) {
-        breakPoint = lastSpace;
+      int cut = rest.length();
+      while (cut > 1 && display.getStringWidth(rest.substring(0, cut)) > TW) cut--;
+      int space = rest.lastIndexOf(' ', cut);
+      if (line == 0 && space > 3) cut = space;
+      if (line == 1) {
+        while (cut > 1 && display.getStringWidth(rest.substring(0, cut) + "..") > TW) cut--;
+        out = rest.substring(0, cut);
+        out.trim();
+        out += "..";
+        rest = "";
+      } else {
+        out = rest.substring(0, cut);
+        rest = rest.substring(cut);
+        rest.trim();
       }
-      line = title.substring(0, breakPoint);
-      title = title.substring(breakPoint);
-      title.trim();
     }
-    display.drawString(0, titleY + (linesUsed * 11), line);
-    linesUsed++;
+    display.drawString(TX, line * 11, out);
   }
-  
-  // Reward (larger, prominent)
-  int rewardY = 36;
+
+  // The reward, big
+  String amount = jobSatsText(job.reward);
   display.setFont(ArialMT_Plain_16);
-  display.drawString(0, rewardY, String(job.reward) + " sats");
-  
-  // Bottom line: instructions
+  display.drawString(TX, 25, amount);
+  int aw = display.getStringWidth(amount);
   display.setFont(ArialMT_Plain_10);
-  if (holdHintsVisible()) display.drawString(0, 54, "Tap: back  Hold: done");
-  display.display();
+  display.drawString(TX + aw + 3, 30, "sats");
+
+  // What the button does: hold = done (a tick), tap = back (an arrow)
+  display.drawHorizontalLine(0, 49, 128);
+  int bx = 1, by = 56;
+  display.drawLine(bx, by, bx + 2, by + 2);           // tick
+  display.drawLine(bx + 2, by + 2, bx + 6, by - 3);
+  display.drawLine(bx, by + 1, bx + 2, by + 3);
+  display.drawLine(bx + 2, by + 3, bx + 6, by - 2);
+  display.drawString(10, 50, "Hold: done");
+  int ax = 70, ay = 56;
+  display.drawLine(ax, ay, ax + 3, ay - 3);           // back arrow
+  display.drawLine(ax, ay, ax + 3, ay + 3);
+  display.drawHorizontalLine(ax, ay, 7);
+  display.drawString(80, 50, "Tap: back");
+  if (flush) display.display();
 }
 
 // Main Jobs menu handler - called when Jobs is selected from main menu
@@ -1869,6 +1913,7 @@ void handleJobsMenu(SSD1306Wire &display) {
         // The hold that opened this screen is still down; holdPressUpdate
         // ignores it until release.
         unsigned long detailStart = millis();
+        unsigned long detailOpened = detailStart, lastDetailFrame = detailStart;
         bool inDetailView = true;
         
         while (inDetailView && (millis() - detailStart < 30000)) {  // 30s timeout
@@ -1876,7 +1921,15 @@ void handleJobsMenu(SSD1306Wire &display) {
           soundUpdate();
           PressEvent detailEv = holdPressUpdate(anyButtonDown());
           if (holdPressActive()) detailStart = millis();
-          holdPressDrawBar(display);
+          if (millis() - lastDetailFrame >= 60) {
+            // Redraw for the coin, with the hold bar on top in the same frame
+            lastDetailFrame = millis();
+            renderJobDetail(display, selectedJob, lastDetailFrame - detailOpened, false);
+            holdPressDrawBar(display, false);
+            display.display();
+          } else {
+            holdPressDrawBar(display);
+          }
           
           if (detailEv != PRESS_NONE) {
             if (detailEv == PRESS_HOLD) {
