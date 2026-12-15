@@ -1810,6 +1810,162 @@ void renderJobDetail(SSD1306Wire &display, int jobIndex, unsigned long t, bool f
   if (flush) display.display();
 }
 
+// ---- Marking a job done: "All done?", sending, then the result ----
+
+// The tick and the cross used in the footers
+static void drawTick(SSD1306Wire &d, int x, int y) {
+  d.drawLine(x, y, x + 2, y + 2); d.drawLine(x + 2, y + 2, x + 6, y - 3);
+  d.drawLine(x, y + 1, x + 2, y + 3); d.drawLine(x + 2, y + 3, x + 6, y - 2);
+}
+static void drawCross(SSD1306Wire &d, int x, int y) {
+  d.drawLine(x, y - 3, x + 6, y + 3); d.drawLine(x + 6, y - 3, x, y + 3);
+  d.drawLine(x + 1, y - 3, x + 7, y + 3); d.drawLine(x + 7, y - 3, x + 1, y + 3);
+}
+
+// One line of text cut with ".." to fit maxW
+static String fitLine(SSD1306Wire &d, String text, int maxW) {
+  text.trim();
+  if (d.getStringWidth(text) <= maxW) return text;
+  int cut = text.length();
+  while (cut > 1 && d.getStringWidth(text.substring(0, cut) + "..") > maxW) cut--;
+  String out = text.substring(0, cut);
+  out.trim();
+  return out + "..";
+}
+
+// "All done?": the coin bobbing, the job, and tap = yes / hold = no
+static void renderDoneConfirm(SSD1306Wire &d, const Job &job, unsigned long t) {
+  d.clear();
+  int bob = (int)(2.5f * sinf(t / 260.0f));
+  d.drawXbm(2, 5 + bob, CELEB_COIN_SIZE, CELEB_COIN_SIZE, CELEB_COIN_SPIN[0]);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(47, 1, "All done?");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(47, 20, fitLine(d, job.title, 128 - 47));
+  String amount = jobSatsText(job.reward);
+  d.drawString(47, 32, amount + " sats");
+  d.drawHorizontalLine(0, 49, 128);
+  drawTick(d, 1, 56);
+  d.drawString(10, 50, "Tap: yes!");
+  drawCross(d, 78, 56);
+  d.drawString(89, 50, "Hold: no");
+  d.display();
+}
+
+// A paper plane: nose at (x, y)
+static void drawPlane(SSD1306Wire &d, int x, int y) {
+  d.drawLine(x, y, x - 16, y - 7);
+  d.drawLine(x - 16, y - 7, x - 11, y);
+  d.drawLine(x - 11, y, x - 16, y + 7);
+  d.drawLine(x - 16, y + 7, x, y);
+  d.drawLine(x, y, x - 11, y);
+  d.drawLine(x - 11, y, x - 13, y + 4);
+}
+
+// Sending: the plane flies in on a dotted loop; at the end it holds
+// (the request then blocks the loop until the server answers)
+static void renderDoneSending(SSD1306Wire &d, unsigned long t, const String &note) {
+  d.clear();
+  float p = min(1.0f, t / 700.0f);
+  int x = (int)(-4 + p * 80), y = (int)(26 - 10 * sinf(p * 3.1416f));
+  for (int k = 1; k < 8; k++) {   // the trail
+    float q = p - k * 0.06f;
+    if (q < 0) break;
+    int tx = (int)(-4 + q * 80) - 14, ty = (int)(26 - 10 * sinf(q * 3.1416f));
+    d.setPixel(tx, ty);
+  }
+  drawPlane(d, x, y);
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(64, 38, "Sending...");
+  if (note.length()) {
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(64, 2, note);
+  }
+  d.display();
+}
+
+// Success: a ring draws itself, a tick strokes in, confetti bursts out;
+// "Nice work!" and the reward waiting for the poster's check
+static const unsigned long DONE_SUCCESS_MS = 4200;
+static const ToneNote DONE_FAIL_TUNE[] = {{523, 140}, {415, 140}, {330, 320}};
+static const ToneNote DONE_TUNE[] = {{784, 90}, {988, 90}, {1175, 90}, {1568, 200}, {0, 50}, {1319, 90}, {1568, 240}};
+
+static void renderDoneSuccess(SSD1306Wire &d, const Job &job, unsigned long t) {
+  d.clear();
+  const int cx = 22, cy = 27, r = 18;
+  // Ring
+  float ring = min(1.0f, t / 500.0f);
+  int steps = (int)(ring * 48);
+  for (int i = 0; i < steps; i++) {
+    float a0 = -1.5708f + i * (6.2832f / 48), a1 = a0 + 6.2832f / 48;
+    for (int rr = r - 1; rr <= r; rr++)
+      d.drawLine(cx + (int)roundf(rr * cosf(a0)), cy + (int)roundf(rr * sinf(a0)),
+                 cx + (int)roundf(rr * cosf(a1)), cy + (int)roundf(rr * sinf(a1)));
+  }
+  // Tick, stroked in
+  if (t > 450) {
+    float k = min(1.0f, (t - 450) / 350.0f);
+    int x0 = cx - 9, y0 = cy, x1 = cx - 3, y1 = cy + 7, x2 = cx + 10, y2 = cy - 8;
+    float a = min(1.0f, k * 2), b = k <= 0.5f ? 0 : (k - 0.5f) * 2;
+    for (int o = 0; o < 3; o++) {   // three pixels thick, stacked straight down
+      d.drawLine(x0, y0 + o, x0 + (int)roundf((x1 - x0) * a), y0 + o + (int)roundf((y1 - y0) * a));
+      if (b > 0) d.drawLine(x1, y1 + o, x1 + (int)roundf((x2 - x1) * b), y1 + o + (int)roundf((y2 - y1) * b));
+    }
+  }
+  // Confetti from the tick, falling
+  if (t > 750 && t < 3000) {
+    float s = (t - 750) / 1000.0f;
+    for (int i = 0; i < 20; i++) {
+      float ang = -3.1416f + i * 0.3142f + (i % 3) * 0.15f;   // all round, more of it upward
+      float sp = 22 + (i * 7) % 20;
+      int px = cx + (int)(cosf(ang) * sp * s);
+      int py = cy + (int)(sinf(ang) * sp * s * 0.8f - 8 * s + 14 * s * s);
+      if (px < 0 || px > 127 || py < 0 || py > 63) continue;
+      if (i % 2) d.drawRect(px, py, 2, 2);
+      else { d.drawHorizontalLine(px - 1, py, 3); d.drawVerticalLine(px, py - 1, 3); }
+    }
+  }
+  // Words
+  if (t > 600) {
+    d.setTextAlignment(TEXT_ALIGN_LEFT);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(47, 2, "Nice work!");
+    if (t > 1100) {
+      String amount = jobSatsText(job.reward);
+      int aw = d.getStringWidth(amount);
+      d.drawString(47, 24, amount);
+      d.setFont(ArialMT_Plain_10);
+      d.drawString(47 + aw + 3, 29, "sats");
+      d.drawString(47, 46, "once it's checked");
+    }
+  }
+  d.display();
+}
+
+// Didn't go through: a sad face, and try again
+static void renderDoneFailed(SSD1306Wire &d) {
+  d.clear();
+  const int cx = 22, cy = 28;
+  d.drawCircle(cx, cy, 17);
+  d.drawCircle(cx, cy, 16);
+  d.fillRect(cx - 7, cy - 6, 3, 4);
+  d.fillRect(cx + 5, cy - 6, 3, 4);
+  for (int i = -6; i <= 6; i++) {   // a frown
+    int y = cy + 6 + (int)(i * i / 9);
+    d.setPixel(cx + i, y);
+    d.setPixel(cx + i, y + 1);
+  }
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(47, 6, "Oops!");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(47, 28, "Couldn't send");
+  d.drawString(47, 40, "Try again soon");
+  d.display();
+}
+
 // Main Jobs menu handler - called when Jobs is selected from main menu
 void handleJobsMenu(SSD1306Wire &display) {
   extern Job cachedJobs[];
@@ -1936,16 +2092,9 @@ void handleJobsMenu(SSD1306Wire &display) {
               // Long press - show confirmation for marking complete
               playMenuSelectTone();
               
-              // Show confirmation screen
-              display.clear();
-              display.setFont(ArialMT_Plain_16);
-              display.setTextAlignment(TEXT_ALIGN_CENTER);
-              display.drawString(64, 5, "Mark Done?");
-              
-              display.setFont(ArialMT_Plain_10);
-              display.drawString(64, 28, "Tap: Yes");
-              display.drawString(64, 42, "Hold: Cancel");
-              display.display();
+              // "All done?" (animated while it waits)
+              unsigned long confirmOpened = millis(), lastConfirmFrame = 0;
+              renderDoneConfirm(display, cachedJobs[selectedJob], 0);
               
               // Wait for confirmation (the hold that got here is ignored
               // until it is released)
@@ -1956,6 +2105,10 @@ void handleJobsMenu(SSD1306Wire &display) {
                 soundUpdate();
                 PressEvent confirmEv = holdPressUpdate(anyButtonDown());
                 if (holdPressActive()) confirmStart = millis();
+                if (millis() - lastConfirmFrame >= 60) {
+                  lastConfirmFrame = millis();
+                  renderDoneConfirm(display, cachedJobs[selectedJob], lastConfirmFrame - confirmOpened);
+                }
                 holdPressDrawBar(display);
                 
                 if (confirmEv != PRESS_NONE) {
@@ -1968,34 +2121,37 @@ void handleJobsMenu(SSD1306Wire &display) {
                     playMenuSelectToneBlocking();
                     soundStop();
                     
-                    // Show "Sending..." screen
-                    display.clear();
-                    display.setFont(ArialMT_Plain_10);
-                    display.setTextAlignment(TEXT_ALIGN_CENTER);
-                    display.drawString(64, 25, "Notifying poster...");
-                    display.display();
-                    
+                    // The plane flies in, then holds with "Sending..." while
+                    // the request runs (it blocks)
+                    for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
+                      esp_task_wdt_reset();
+                      renderDoneSending(display, e, "To the poster");
+                    }
+                    renderDoneSending(display, 720, "To the poster");
                     esp_task_wdt_reset();
-                    soundUpdate();
 
                     // Call the API
                     extern bool markJobComplete(String jobId);
-                    bool success = markJobComplete(cachedJobs[selectedJob].id);
+                    Job doneJob = cachedJobs[selectedJob];
+                    bool success = markJobComplete(doneJob.id);
                     
-                    // Show result
-                    display.clear();
-                    display.setFont(ArialMT_Plain_16);
+                    // Show result: a tick with confetti and a jingle, or a sad face
                     if (success) {
-                      display.drawString(64, 15, "Sent!");
-                      display.setFont(ArialMT_Plain_10);
-                      display.drawString(64, 38, "Poster will verify");
+                      soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
+                      for (unsigned long st = millis(), e = 0; (e = millis() - st) < DONE_SUCCESS_MS; delay(30)) {
+                        esp_task_wdt_reset();
+                        soundUpdate();
+                        renderDoneSuccess(display, doneJob, e);
+                      }
                     } else {
-                      display.drawString(64, 15, "Failed");
-                      display.setFont(ArialMT_Plain_10);
-                      display.drawString(64, 38, "Try again later");
+                      renderDoneFailed(display);
+                      soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
+                      for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
+                        esp_task_wdt_reset();
+                        soundUpdate();
+                      }
                     }
-                    display.display();
-                    delay(2500);
+                    holdPressSwallow();  // a press during the animation isn't a tap in the list
 
                     if (success) {
                       // The job now waits for the poster's review, and the
