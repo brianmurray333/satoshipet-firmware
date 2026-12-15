@@ -42,6 +42,8 @@ static HTTPClient ganamosHttp;
 // gap the server has likely closed it, so start fresh instead of failing on
 // a stale socket.
 static const unsigned long GANAMOS_KEEPALIVE_IDLE_MS = 10000;
+// Requests someone is waiting on (the Jobs list, marking a job done)
+static const uint16_t JOBS_HTTP_TIMEOUT_MS = 12000;
 static unsigned long ganamosLastBegin = 0;
 
 // Attach device identity headers to a request
@@ -161,19 +163,28 @@ bool fetchJobs() {
     return false;
   }
 
+  // Someone is looking at "Loading jobs...": give the server longer than a
+  // background poll gets (a cold start runs several queries), and if no
+  // answer comes at all (a timeout, or a kept-alive connection the server had
+  // already closed), try once more on a fresh connection before giving up.
   HTTPClient& http = ganamosHttp;
-  if (!ganamosHttpBegin(http, "/api/device/jobs?deviceId=" + ganamosConfig.deviceId)) {
-    Serial.println("fetchJobs: WiFi not connected");
-    return false;
-  }
-
-  int httpCode = http.GET();
-  if (httpCode != 200) {
+  int httpCode = 0;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (!ganamosHttpBegin(http, "/api/device/jobs?deviceId=" + ganamosConfig.deviceId)) {
+      Serial.println("fetchJobs: WiFi not connected");
+      return false;
+    }
+    http.setTimeout(JOBS_HTTP_TIMEOUT_MS);
+    esp_task_wdt_reset();
+    httpCode = http.GET();
+    if (httpCode == 200) break;
     Serial.println("fetchJobs: HTTP error " + String(httpCode));
     http.end();
-    if (httpCode < 0) ganamosHttpReset();
-    return false;
+    if (httpCode >= 0) return false;   // the server answered: don't repeat
+    ganamosHttpReset();
+    if (WiFi.status() != WL_CONNECTED) return false;
   }
+  if (httpCode != 200) return false;
 
   JsonDocument filter;
   filter["success"] = true;
@@ -955,10 +966,15 @@ bool markJobComplete(String jobId) {
   }
 
   HTTPClient& http = ganamosHttp;
+  // Not repeated if it fails (a lost answer would make a retry look like a
+  // failure: "already claimed"), so start on a fresh connection, not a
+  // kept-alive one the server may have closed, and give a slow server time
+  ganamosHttpReset();
   if (!ganamosHttpBegin(http, "/api/device/job-complete?deviceId=" + ganamosConfig.deviceId)) {
     Serial.println("markJobComplete: WiFi not connected");
     return false;
   }
+  http.setTimeout(JOBS_HTTP_TIMEOUT_MS);
 
   JsonDocument doc;
   doc["jobId"] = jobId;
