@@ -1972,6 +1972,10 @@ void handleJobsMenu(SSD1306Wire &display) {
   extern int cachedJobCount;
   extern bool fetchJobs();
   
+  // Nothing else is drawn while the list is open: no light left on from an
+  // announcement it interrupted
+  digitalWrite(RGB_LED, LOW);
+
   // Show loading screen
   display.clear();
   display.setFont(ArialMT_Plain_10);

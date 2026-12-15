@@ -1865,9 +1865,14 @@
         // more, which froze its animation (it's over in about 20 s)
         bool userActive = buttonPressed || consumeButtonUntilRelease || onboardingStep > 0 ||
                           now - lastButtonPress < SYNC_QUIET_AFTER_PRESS_MS;
+        // So is an announcement playing (sats earned, a new job, good
+        // morning): a sync froze it mid-animation, with the light stuck on
+        extern bool showMorningSummary;
+        userActive = userActive || showCelebration || showNewJobNotification || showMorningSummary || showRejection;
         bool heldTooLong = now - lastUpdate >= SYNC_MAX_DEFER_MS;
         if (wifiReady() && (!userActive || heldTooLong)) {
           syncPending = false;
+          digitalWrite(RGB_LED, LOW);  // the sync blocks: never leave the light on through it
           runConfigSync();
           if (!isPaired) return;  // Device was reset to pairing mode
         } else if (wifiReady()) {
@@ -1899,6 +1904,12 @@
           if (warning == 3) playDeathSound();
           else playSadSound();
         }
+      }
+
+      // Check if the sats celebration should end (its light off with it)
+      if (showCelebration && (millis() - celebrationStart >= celebrationDuration)) {
+        showCelebration = false;
+        digitalWrite(RGB_LED, LOW);
       }
 
       // Check if the morning summary should end
