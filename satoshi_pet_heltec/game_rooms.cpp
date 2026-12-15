@@ -473,6 +473,70 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
 // Lobby: wait for friends; the host starts
 // ============================================================================
 
+// Pickleball's how-to, shown in turns with the lobby while players wait:
+// three pages, each a mini court acting a rule out (the ball flies over, lands
+// in a box, the presses pop up) beside the rule in words.
+static const unsigned long PB_HOWTO_PAGE_MS = 3000;
+static const int PB_HOWTO_PAGES = 3;
+
+static void drawPbLobbyHowTo(SSD1306Wire &d, int page, unsigned long t) {
+  d.clear();
+  // Mini court on the left: net down the middle, two boxes a side
+  const int cx = 1, cy = 13, cw = 62, ch = 50, net = cx + cw / 2, mid = cy + ch / 2;
+  d.drawRect(cx, cy, cw, ch);
+  for (int y = cy; y < cy + ch; y += 4) d.drawVerticalLine(net, y, 2);
+  d.drawHorizontalLine(cx, mid, cw);
+  d.setFont(ArialMT_Plain_10);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.drawString(0, 0, "HOW TO PLAY");
+  d.setTextAlignment(TEXT_ALIGN_RIGHT);
+  d.drawString(127, 0, String(page + 1) + "/" + String(PB_HOWTO_PAGES));
+
+  // Who's where on our (left) side, and where the ball lands
+  const int leftX = cx + cw / 4, topY = cy + ch / 4, botY = mid + ch / 4;
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  bool landsBottom = page == 1;
+  d.drawString(leftX, topY - 9, "YOU");
+  if (page != 1) d.drawString(leftX, botY - 9 + 4, "PAL");
+  int landY = landsBottom ? botY + 5 : topY + 6;
+  int presses = page == 1 ? 2 : 1;
+
+  // The ball: in from the right with an arc, lands, the presses pop, back out
+  const unsigned long IN_END = 900, PRESS1 = 1250, PRESS2 = 1550;
+  unsigned long hitAt = presses == 2 ? PRESS2 + 150 : PRESS1 + 150;
+  float bx, by;
+  if (t < IN_END) {
+    float u = t / (float)IN_END;
+    bx = cx + cw * 3 / 4 + (leftX + 10 - (cx + cw * 3 / 4)) * u;
+    by = mid + (landY - mid) * u - 12 * u * (1 - u);
+  } else if (t < hitAt) {
+    bx = leftX + 10; by = landY;
+    int shown = t >= PRESS2 && presses == 2 ? 2 : t >= PRESS1 ? 1 : 0;
+    if (page == 2 && t < PRESS1) {
+      d.drawString(net + 15, landY - 6, "wait..");
+    }
+    if (shown) {
+      d.setFont(ArialMT_Plain_16);
+      d.drawString(leftX + 22, landY - 9, String(shown));
+      d.setFont(ArialMT_Plain_10);
+    }
+  } else {
+    float u = min(1.0f, (t - hitAt) / 700.0f);
+    bx = leftX + 10 + (cx + cw * 3 / 4 - (leftX + 10)) * u;
+    by = landY + (mid - landY) * u - 12 * u * (1 - u);
+  }
+  d.fillCircle((int)bx, (int)by, 2);
+
+  // The rule
+  const char *rule[3][3] = {
+    {"Ball in your", "box? Press", "once!"},
+    {"Alone on", "your side?", "Far box: 2x"},
+    {"Wait till it", "lands. First", "to 6 wins!"},
+  };
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  for (int i = 0; i < 3; i++) d.drawString(67, 16 + i * 15, rule[page][i]);
+}
+
 enum LobbyResult { LOBBY_STARTED, LOBBY_LEFT, LOBBY_ENDED };
 
 static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
@@ -480,6 +544,10 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   unsigned long lastPoll = millis();
   int choice = 0;  // host: 0 = Start, 1 = Leave
   bool couldStart = false;
+  // Pickleball: the lobby takes turns with how to play (5 s lobby, then the
+  // three how-to pages). A press brings the lobby back for a while.
+  const unsigned long LOBBY_SHOW_MS = 5000;
+  unsigned long cycleStart = millis();
   holdPressSwallow();
   while (true) {
     esp_task_wdt_reset();
@@ -534,9 +602,21 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     } else {
       foot = room.bet ? String("Hold: leave, sats back") : String("Hold: leave");
     }
-    drawScreen(d, title, names[0].c_str(), names[1].length() ? names[1].c_str() : nullptr, status.c_str(), foot.c_str());
+    unsigned long cycleT = (millis() - cycleStart) % (LOBBY_SHOW_MS + PB_HOWTO_PAGES * PB_HOWTO_PAGE_MS);
+    bool showHowTo = room.game == GAME_PICKLEBALL && !canStart && cycleT >= LOBBY_SHOW_MS &&
+                     !holdPressActive();
+    if (showHowTo) {
+      unsigned long ht = cycleT - LOBBY_SHOW_MS;
+      drawPbLobbyHowTo(d, (int)(ht / PB_HOWTO_PAGE_MS), ht % PB_HOWTO_PAGE_MS);
+    } else {
+      drawScreen(d, title, names[0].c_str(), names[1].length() ? names[1].c_str() : nullptr, status.c_str(), foot.c_str());
+    }
 
     PressEvent ev = holdPressUpdate(anyButtonDown());
+    if (ev != PRESS_NONE || holdPressActive()) {
+      // Back to the lobby (and its choices) on any press
+      if (showHowTo || cycleT >= LOBBY_SHOW_MS) cycleStart = millis();
+    }
     holdPressDrawBar(d, false);
     d.display();
 
