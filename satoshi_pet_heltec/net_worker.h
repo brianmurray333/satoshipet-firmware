@@ -23,6 +23,8 @@ static const int NET_MAX_HEADERS = 7;
 enum NetKind : uint8_t {
   NET_KIND_SYNC = 1,   // the periodic config sync and uploads
   NET_KIND_SCORE = 2,  // a game score someone is waiting to see
+  NET_KIND_WAIT = 4,   // netRunAndWait()
+  NET_KIND_ROOMS = 8,  // a game room's background poll
 };
 
 // Request tags (NetRequest::tag), so each module finds its own results
@@ -32,6 +34,7 @@ enum NetTag : uint8_t {
   NET_TAG_SCORE_UPLOAD,
   NET_TAG_GAME_TIME,
   NET_TAG_SCORE_SUBMIT,
+  NET_TAG_OTHER,
 };
 
 // Codes the worker sets besides HTTP status codes and HTTPClient's own
@@ -55,6 +58,7 @@ struct NetRequest {
   bool retryTransportOnce = false;  // no response at all: try once more on a fresh connection
   bool stopUnlessOk = false;        // anything but a 200 skips the rest of the batch
   bool stopOnBusy = false;          // a 429 or 5xx skips the rest (try again next sync)
+  bool freshConnection = false;     // not on a kept-open connection (a request that mustn't be retried)
 
   // Filled in by the worker
   int code = NET_SKIPPED;
@@ -81,6 +85,7 @@ struct NetBatch {
   bool stopOnTransportError = true;  // no connection: skip the rest
   NetDoneFn onDone = nullptr;        // runs on the main loop, then the batch is deleted
   uint32_t token = 0;                // the caller's own
+  bool keepOpen = false;             // keep the connection for a request expected within seconds
 
   // nullptr when full
   NetRequest *add(const String &path, bool post, const String &body = String()) {
@@ -115,5 +120,17 @@ void netWorkerCancel();
 // what's running and waits (calling idle() if given) until the worker is idle,
 // at most maxMs. True when idle.
 bool netWorkerStopAndWait(unsigned long maxMs, void (*idle)() = nullptr);
+
+// Main loop only: runs one request on the worker and waits for its answer
+// while the screen carries on. idle(ctx, ms) is called about every 10 ms
+// (draw a frame, play sound, read buttons); returning false gives up. A
+// background sync is asked to stop first. True when an answer came (in
+// req.code / req.response); false after maxMs, on giving up, or with no worker
+// (req.code is then a negative transport error).
+typedef bool (*NetIdleFn)(void *ctx, unsigned long elapsedMs);
+bool netRunAndWait(NetRequest &req, unsigned long maxMs, NetIdleFn idle = nullptr, void *ctx = nullptr);
+
+// The radio went off: the next request starts on a fresh connection.
+void netWorkerResetConnection();
 
 #endif

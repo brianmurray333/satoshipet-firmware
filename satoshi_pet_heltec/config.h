@@ -14,7 +14,9 @@ String generatePairingCode();
 
 bool saveDeviceConfig();
 bool loadDeviceConfig();
-bool markJobComplete(String jobId);
+// Sent by the background worker; idle(ctx, ms) keeps the caller's screen
+// animating meanwhile (see netRunAndWait)
+bool markJobComplete(String jobId, NetIdleFn idle = nullptr, void *ctx = nullptr);
 void clearDeviceConfig();
 
 struct GanamosConfig {
@@ -119,7 +121,7 @@ extern Job cachedJobs[MAX_JOBS];
 extern int cachedJobCount;
 
 // Fetch jobs from server - returns true if successful
-bool fetchJobs();
+bool fetchJobs(NetIdleFn idle = nullptr, void *ctx = nullptr);  // the same, while "Finding jobs..." animates
 
 // Format sats with k/M suffix (e.g., 1500 -> "1.5k", 2000000 -> "2M")
 String formatSatsShort(int sats);

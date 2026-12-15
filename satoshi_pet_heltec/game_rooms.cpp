@@ -8,7 +8,6 @@
 #include "pickleball.h"
 #include "pet_blob.h"
 #include "espnow_comm.h"
-#include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
@@ -145,51 +144,116 @@ static void parseRoom(JsonVariantConst r, Room &room) {
 }
 
 // ============================================================================
-// HTTP (shared TLS connection; X-Device-Id comes from ganamosHttpBegin)
+// HTTP: sent by the background worker (net_worker.h), so the screen, sound
+// and buttons keep going while a request is out
 // ============================================================================
 
-static HTTPClient &roomsHttp() {
-  // Static: HTTPClient's destructor would close the shared keep-alive socket
-  static HTTPClient http;
-  return http;
+// Bumped by every request that waits for its answer: a background poll sent
+// before it carries an older view of the room and is dropped
+static uint32_t s_roomSeq = 0;
+
+static NetRequest roomsBuild(const String &path, const JsonDocument *body) {
+  NetRequest r;
+  r.path = path;
+  r.tag = NET_TAG_OTHER;
+  r.timeoutMs = 8000;
+  r.maxResponse = 6144;
+  netAddIdentity(r);
+  r.header("X-Device-Secret", gameSecret());
+  if (body) {
+    r.post = true;
+    serializeJson(*body, r.body);
+  } else {
+    r.retryTransportOnce = true;  // reading only: safe to repeat
+  }
+  return r;
 }
 
-// GET (body == nullptr) or POST JSON. Parses the reply (success or error) into
-// out. Returns the HTTP code, negative on transport failure.
-static int roomsRequest(const String &path, const JsonDocument *body, JsonDocument &out) {
-  // The request blocks for up to 8 s without servicing the sound sequencer:
-  // finish any tone first so the buzzer isn't left holding a note
-  soundFinish();
+// Reads a reply (success or error) into out and sets lastError.
+static int roomsFinish(const char *method, const String &path, int code, const String &reply, JsonDocument &out) {
   lastError[0] = 0;
-  HTTPClient &http = roomsHttp();
-  if (!ganamosHttpBegin(http, path)) {
-    copyStr(lastError, sizeof(lastError), "No connection");
-    return -1;
-  }
-  http.setTimeout(8000);
-  http.addHeader("X-Device-Secret", gameSecret());
-  int code;
-  if (body) {
-    http.addHeader("Content-Type", "application/json");
-    String payload;
-    serializeJson(*body, payload);
-    code = http.POST(payload);
-  } else {
-    code = http.GET();
-  }
-  if (code > 0) {
-    String reply = http.getString();
-    deserializeJson(out, reply);
-  }
-  http.end();
+  if (code > 0) deserializeJson(out, reply);
   if (code < 0) {
-    ganamosHttpReset();
     copyStr(lastError, sizeof(lastError), "No connection");
   } else if (code != 200) {
     copyStr(lastError, sizeof(lastError), out["message"] | "Something went wrong");
   }
-  Serial.printf("Rooms %s %s -> %d %s\n", body ? "POST" : "GET", path.c_str(), code, lastError);
+  Serial.printf("Rooms %s %s -> %d %s\n", method, path.c_str(), code, lastError);
   return code;
+}
+
+static bool roomsWaitIdle(void *, unsigned long) {
+  soundUpdate();
+  return true;
+}
+
+// GET (body == nullptr) or POST JSON, waiting for the answer (sound keeps
+// playing meanwhile). Parses the reply into out. Returns the HTTP code,
+// negative on transport failure.
+static int roomsRequest(const String &path, const JsonDocument *body, JsonDocument &out) {
+  s_roomSeq++;
+  if (!wifiReady()) {
+    copyStr(lastError, sizeof(lastError), "No connection");
+    return -1;
+  }
+  NetRequest r = roomsBuild(path, body);
+  netRunAndWait(r, 20000, roomsWaitIdle, nullptr);
+  return roomsFinish(body ? "POST" : "GET", path, r.code, r.response, out);
+}
+
+// ----- The background poll of the room someone is waiting in -----
+static bool s_pollOut = false;        // with the worker
+static bool s_pollReady = false;      // answered, not yet read
+static int s_pollCode = 0;
+static String s_pollReply;
+static uint32_t s_pollSeq = 0;
+static char s_pollRoom[40] = {0};
+
+static void roomPollAnswered(NetBatch *b) {
+  s_pollOut = false;
+  if (b->count == 0) return;
+  s_pollReady = true;
+  s_pollCode = b->req[0].code;
+  s_pollReply = b->req[0].response;
+  s_pollSeq = b->token;
+  copyStr(s_pollRoom, sizeof(s_pollRoom), b->req[0].ref);
+}
+
+// Sends a poll without waiting; false if one is out already or the worker is busy.
+static bool roomPollStart(const Room &room) {
+  if (s_pollOut || !wifiReady()) return false;
+  NetBatch *b = new NetBatch();
+  b->kind = NET_KIND_ROOMS;
+  b->keepOpen = true;  // the next poll follows in about 2 s
+  b->token = s_roomSeq;
+  b->onDone = roomPollAnswered;
+  b->req[0] = roomsBuild(String("/api/game/rooms/") + room.id, nullptr);
+  copyStr(b->req[0].ref, sizeof(b->req[0].ref), room.id);
+  b->count = 1;
+  if (!netWorkerSubmit(b)) {
+    delete b;
+    return false;
+  }
+  s_pollOut = true;
+  return true;
+}
+
+// Takes a poll's answer if one came: true when `room` was updated from it.
+static bool roomPollCollect(Room &room) {
+  netWorkerPoll(NET_KIND_ROOMS);
+  if (!s_pollReady) return false;
+  s_pollReady = false;
+  String reply = s_pollReply;
+  s_pollReply = String();
+  // Sent before a request that changed the room, or about another room: stale
+  if (s_pollSeq != s_roomSeq || strcmp(s_pollRoom, room.id) != 0) return false;
+  JsonDocument out;
+  roomsFinish("GET", String("/api/game/rooms/") + room.id, s_pollCode, reply, out);
+  if (s_pollCode == 200 && out["room"].is<JsonObjectConst>()) {
+    parseRoom(out["room"], room);
+    return true;
+  }
+  return false;
 }
 
 // POST an action to a room; on success the reply's room view replaces `room`.
@@ -570,7 +634,8 @@ enum LobbyResult { LOBBY_STARTED, LOBBY_LEFT, LOBBY_ENDED };
 
 static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   const unsigned long POLL_MS = 2500;
-  unsigned long lastPoll = millis();
+  unsigned long lastPoll = millis();      // when the room view was last refreshed
+  unsigned long lastPollSent = millis();
   int choice = 0;  // host: 0 = Start, 1 = Leave
   bool couldStart = false;
   // Pickleball: the lobby takes turns with how to play (5 s lobby, then the
@@ -583,10 +648,9 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     soundUpdate();
     unsigned long now = millis();
 
-    if (now - lastPoll >= POLL_MS) {
-      roomPoll(room);
-      lastPoll = millis();
-    }
+    // In the background: the lobby keeps drawing and reading presses
+    if (now - lastPollSent >= POLL_MS && roomPollStart(room)) lastPollSent = now;
+    if (roomPollCollect(room)) lastPoll = millis();
     if (isStatus(room, "playing")) return LOBBY_STARTED;
     if (isStatus(room, "void") || isStatus(room, "finished")) {
       showVoid(d, room);
@@ -675,7 +739,7 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
         }
         showMessage(d, "Couldn't leave", lastError, 1800);
       }
-      lastPoll = 0;  // refresh right away
+      lastPollSent = 0;  // refresh right away
     }
     delay(25);
   }
@@ -882,10 +946,9 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
     esp_task_wdt_reset();
     soundUpdate();
     if (liveSession.on) liveReceive(room, live);
-    if (millis() - lastPoll >= POLL_MS) {
-      roomPoll(room);
-      lastPoll = millis();
-    }
+    // In the background (lastPoll = 0 asks for one now)
+    if ((lastPoll == 0 || millis() - lastPoll >= POLL_MS) && roomPollStart(room)) lastPoll = millis();
+    roomPollCollect(room);
     if (isStatus(room, "finished")) return showTurnResults(d, room, again);
     if (isStatus(room, "void")) { showVoid(d, room); return 0; }
 

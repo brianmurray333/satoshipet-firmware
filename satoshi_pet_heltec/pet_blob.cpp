@@ -1724,14 +1724,29 @@ void renderJobsList(SSD1306Wire &display, int selectedJob, int scrollOffset) {
 }
 
 // While the list loads (the request blocks): the ₿ coin and "Finding jobs..."
-static void renderJobsLoading(SSD1306Wire &display) {
+// "Finding jobs...": the coin spins and the dots count up while the list
+// loads (in the background, so this keeps moving)
+static void renderJobsLoading(SSD1306Wire &display, unsigned long t = 0) {
   display.clear();
-  display.drawXbm(4, 12, CELEB_COIN_SIZE, CELEB_COIN_SIZE, CELEB_COIN_SPIN[0]);
+  display.drawXbm(4, 12, CELEB_COIN_SIZE, CELEB_COIN_SIZE,
+                  CELEB_COIN_SPIN[(t / 90) % CELEB_COIN_SPIN_FRAMES]);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
   display.setFont(ArialMT_Plain_16);
   display.drawString(50, 14, "Finding");
-  display.drawString(50, 32, "jobs...");
+  String dots = "jobs";
+  for (unsigned long i = 0; i < 1 + (t / 350) % 3; i++) dots += '.';
+  display.drawString(50, 32, dots);
   display.display();
+}
+
+static bool jobsLoadingIdle(void *ctx, unsigned long t) {
+  static unsigned long drawnAt = 0;
+  if (t < drawnAt || t - drawnAt >= 60) {
+    renderJobsLoading(*(SSD1306Wire *)ctx, t);
+    drawnAt = t;
+  }
+  soundUpdate();
+  return true;
 }
 
 // No open jobs: a bobbing trophy with twinkles
@@ -1934,6 +1949,17 @@ static void renderDoneSending(SSD1306Wire &d, unsigned long t, const String &not
   d.display();
 }
 
+static bool doneSendingIdle(void *ctx, unsigned long t) {
+  static unsigned long drawnAt = 0;
+  if (t < drawnAt || t - drawnAt >= 40) {
+    // One flight takes 0.7 s, then a short rest at the far side, again
+    renderDoneSending(*(SSD1306Wire *)ctx, t % 1000, "To the poster");
+    drawnAt = t;
+  }
+  soundUpdate();
+  return true;
+}
+
 // Success: a ring draws itself, a tick strokes in, confetti bursts out;
 // "Nice work!" and the reward waiting for the poster's check
 static const unsigned long DONE_SUCCESS_MS = 4200;
@@ -2018,16 +2044,15 @@ static void renderDoneFailed(SSD1306Wire &d) {
 void handleJobsMenu(SSD1306Wire &display) {
   extern Job cachedJobs[];
   extern int cachedJobCount;
-  extern bool fetchJobs();
   
   // Nothing else is drawn while the list is open: no light left on from an
   // announcement it interrupted
   digitalWrite(RGB_LED, LOW);
 
   renderJobsLoading(display);
-  
-  // Fetch jobs from server
-  bool success = fetchJobs();
+
+  // Fetch jobs from server (the screen keeps animating meanwhile)
+  bool success = fetchJobs(jobsLoadingIdle, &display);
   
   if (!success || cachedJobCount == 0) {
     uiAnimate(display, 2600, success ? jobsEmptyFrame : jobsFailedFrame, nullptr);
@@ -2174,9 +2199,9 @@ void handleJobsMenu(SSD1306Wire &display) {
                     esp_task_wdt_reset();
 
                     // Call the API
-                    extern bool markJobComplete(String jobId);
+                    // The plane keeps flying round while the server answers
                     Job doneJob = cachedJobs[selectedJob];
-                    bool success = markJobComplete(doneJob.id);
+                    bool success = markJobComplete(doneJob.id, doneSendingIdle, &display);
                     
                     // Show result: a tick with confetti and a jingle, or a sad face
                     if (success) {

@@ -167,34 +167,33 @@ static DeserializationError parseJsonResponse(HTTPClient& http, JsonDocument& do
   return deserializeJson(doc, body, DeserializationOption::Filter(filter));
 }
 
-bool fetchJobs() {
+bool fetchJobs(NetIdleFn idle, void *ctx) {
   if (ganamosConfig.deviceId.length() == 0) {
     Serial.println("fetchJobs: No deviceId");
     return false;
   }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("fetchJobs: WiFi not connected");
+    return false;
+  }
 
-  // Someone is looking at "Loading jobs...": give the server longer than a
+  // Someone is looking at "Finding jobs...": give the server longer than a
   // background poll gets (a cold start runs several queries), and if no
   // answer comes at all (a timeout, or a kept-alive connection the server had
   // already closed), try once more on a fresh connection before giving up.
-  HTTPClient& http = ganamosHttp;
-  int httpCode = 0;
-  for (int attempt = 0; attempt < 2; attempt++) {
-    if (!ganamosHttpBegin(http, "/api/device/jobs?deviceId=" + ganamosConfig.deviceId)) {
-      Serial.println("fetchJobs: WiFi not connected");
-      return false;
-    }
-    http.setTimeout(JOBS_HTTP_TIMEOUT_MS);
-    esp_task_wdt_reset();
-    httpCode = http.GET();
-    if (httpCode == 200) break;
-    Serial.println("fetchJobs: HTTP error " + String(httpCode));
-    http.end();
-    if (httpCode >= 0) return false;   // the server answered: don't repeat
-    ganamosHttpReset();
-    if (WiFi.status() != WL_CONNECTED) return false;
+  // Sent by the background worker, so that screen keeps animating meanwhile.
+  NetRequest req;
+  req.path = "/api/device/jobs?deviceId=" + ganamosConfig.deviceId;
+  req.tag = NET_TAG_OTHER;
+  req.timeoutMs = JOBS_HTTP_TIMEOUT_MS;
+  req.maxResponse = 16384;
+  req.retryTransportOnce = true;
+  netAddIdentity(req);
+  netRunAndWait(req, 2UL * JOBS_HTTP_TIMEOUT_MS + 10000, idle, ctx);
+  if (req.code != 200) {
+    Serial.println("fetchJobs: HTTP error " + String(req.code));
+    return false;
   }
-  if (httpCode != 200) return false;
 
   JsonDocument filter;
   filter["success"] = true;
@@ -207,8 +206,7 @@ bool fetchJobs() {
   jobFilter["groupName"] = true;
 
   JsonDocument doc;
-  DeserializationError error = parseJsonResponse(http, doc, filter, 16384);
-  http.end();
+  DeserializationError error = deserializeJson(doc, req.response, DeserializationOption::Filter(filter));
 
   if (error) {
     Serial.println("fetchJobs: JSON parse error");
@@ -1015,7 +1013,7 @@ int getLastHttpCode() {
 }
 
 // Mark a job as complete - sends request to server which emails the poster
-bool markJobComplete(String jobId) {
+bool markJobComplete(String jobId, NetIdleFn idle, void *ctx) {
   if (ganamosConfig.deviceId.length() == 0) {
     Serial.println("markJobComplete: No deviceId");
     return false;
@@ -1025,17 +1023,10 @@ bool markJobComplete(String jobId) {
     Serial.println("markJobComplete: No jobId");
     return false;
   }
-
-  HTTPClient& http = ganamosHttp;
-  // Not repeated if it fails (a lost answer would make a retry look like a
-  // failure: "already claimed"), so start on a fresh connection, not a
-  // kept-alive one the server may have closed, and give a slow server time
-  ganamosHttpReset();
-  if (!ganamosHttpBegin(http, "/api/device/job-complete?deviceId=" + ganamosConfig.deviceId)) {
+  if (WiFi.status() != WL_CONNECTED) {
     Serial.println("markJobComplete: WiFi not connected");
     return false;
   }
-  http.setTimeout(JOBS_HTTP_TIMEOUT_MS);
 
   JsonDocument doc;
   doc["jobId"] = jobId;
@@ -1044,15 +1035,27 @@ bool markJobComplete(String jobId) {
 
   Serial.println("📋 Marking job complete: " + jobId);
 
-  int httpCode = http.POST(payload);
-  bool success = false;
+  // Not repeated if it fails (a lost answer would make a retry look like a
+  // failure: "already claimed"), so on a fresh connection, not a kept-alive
+  // one the server may have closed, and with time for a slow server. Sent by
+  // the background worker while the "Sending..." plane keeps flying.
+  NetRequest req;
+  req.path = "/api/device/job-complete?deviceId=" + ganamosConfig.deviceId;
+  req.post = true;
+  req.body = payload;
+  req.tag = NET_TAG_OTHER;
+  req.timeoutMs = JOBS_HTTP_TIMEOUT_MS;
+  req.maxResponse = 2048;
+  req.freshConnection = true;
+  netAddIdentity(req);
+  netRunAndWait(req, JOBS_HTTP_TIMEOUT_MS + 10000, idle, ctx);
 
-  if (httpCode == 200) {
+  bool success = false;
+  if (req.code == 200) {
     JsonDocument filter;
     filter["success"] = true;
     JsonDocument responseDoc;
-    DeserializationError error = parseJsonResponse(http, responseDoc, filter, 2048);
-
+    DeserializationError error = deserializeJson(responseDoc, req.response, DeserializationOption::Filter(filter));
     if (!error && (responseDoc["success"] | false)) {
       success = true;
       Serial.println("✅ Job marked complete - notification sent to poster");
@@ -1060,11 +1063,9 @@ bool markJobComplete(String jobId) {
       Serial.println("❌ Server returned error for job completion");
     }
   } else {
-    Serial.println("❌ Job complete request failed (HTTP " + String(httpCode) + ")");
+    Serial.println("❌ Job complete request failed (HTTP " + String(req.code) + ")");
   }
-
-  http.end();
-  if (httpCode < 0) ganamosHttpReset();
   return success;
 }
+
 

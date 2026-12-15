@@ -618,6 +618,7 @@
     // Never pull the radio out from under a background request: it stops
     // after the one in progress (a few seconds at most)
     netWorkerStopAndWait(12000, soundUpdate);
+    netWorkerResetConnection();  // its kept-open connection dies with the radio
     ganamosHttpReset();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);

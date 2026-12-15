@@ -70,15 +70,26 @@ static void runOne(HTTPClient &http, WiFiClientSecure &client, NetRequest &r) {
   r.tookMs = millis() - started;
 }
 
+// Created once, on this task: one TLS connection used only here
+static WiFiClientSecure *s_client = nullptr;
+static HTTPClient s_http;
+static unsigned long s_lastUsed = 0;
+static volatile bool s_resetConnection = false;
+// A kept-open connection (keepOpen batches, e.g. a game room's 2 s polls)
+// is closed after this long unused: the server has likely dropped it, and
+// TLS holds about 40 KB meanwhile.
+static const unsigned long NET_KEEPALIVE_MS = 10000;
+
 static void runBatch(NetBatch &b) {
-  // Created once, on this task: one TLS connection used only here
-  static WiFiClientSecure *client = nullptr;
-  static HTTPClient http;
-  if (!client) {
-    client = new WiFiClientSecure();
-    client->setCACert(ganamosRootCAs());
-    client->setHandshakeTimeout(5);
+  if (!s_client) {
+    s_client = new WiFiClientSecure();
+    s_client->setCACert(ganamosRootCAs());
+    s_client->setHandshakeTimeout(5);
   }
+  WiFiClientSecure *client = s_client;
+  HTTPClient &http = s_http;
+  if (s_resetConnection || millis() - s_lastUsed > NET_KEEPALIVE_MS) client->stop();
+  s_resetConnection = false;
   bool skipRest = false;
   for (uint8_t i = 0; i < b.count; i++) {
     NetRequest &r = b.req[i];
@@ -86,6 +97,7 @@ static void runBatch(NetBatch &b) {
       r.code = NET_SKIPPED;
       continue;
     }
+    if (r.freshConnection) client->stop();
     runOne(http, *client, r);
     if (r.code < 0 && r.code != NET_NO_WIFI && r.code != NET_LOW_MEMORY && r.retryTransportOnce &&
         !s_cancel && WiFi.status() == WL_CONNECTED) {
@@ -96,14 +108,20 @@ static void runBatch(NetBatch &b) {
     if (r.code != 200 && r.stopUnlessOk) skipRest = true;
     if (r.stopOnBusy && (r.code == 429 || r.code >= 500)) skipRest = true;
   }
-  // Frees the TLS buffers until the next batch (a minute or more away)
-  client->stop();
+  // Frees the TLS buffers until the next batch, unless another one is
+  // expected within seconds (then the idle timeout in workerTask closes it)
+  if (!b.keepOpen) client->stop();
+  s_lastUsed = millis();
 }
 
 static void workerTask(void *) {
   for (;;) {
     NetBatch *b = nullptr;
-    if (xQueueReceive(s_inbox, &b, portMAX_DELAY) != pdTRUE || !b) continue;
+    if (xQueueReceive(s_inbox, &b, pdMS_TO_TICKS(NET_KEEPALIVE_MS)) != pdTRUE || !b) {
+      // Nothing for a while: close a kept-open connection to free its memory
+      if (s_client && (s_resetConnection || millis() - s_lastUsed > NET_KEEPALIVE_MS)) s_client->stop();
+      continue;
+    }
     runBatch(*b);
     // Hand it back; netWorkerPoll() on the main loop applies it
     bool stored = false;
@@ -186,4 +204,54 @@ bool netWorkerStopAndWait(unsigned long maxMs, void (*idle)()) {
     delay(10);
   }
   return !s_running;
+}
+
+void netWorkerResetConnection() { s_resetConnection = true; }
+
+// ===== One request someone is waiting on =====
+static uint32_t s_waitToken = 0;
+static bool s_waitDone = false;
+static NetRequest *s_waitOut = nullptr;
+
+static void waitAnswered(NetBatch *b) {
+  // An answer that comes after the caller gave up changes nothing
+  if (b->token != s_waitToken || !s_waitOut || b->count == 0) return;
+  *s_waitOut = b->req[0];
+  s_waitDone = true;
+}
+
+bool netRunAndWait(NetRequest &req, unsigned long maxMs, NetIdleFn idle, void *ctx) {
+  NetBatch *b = new NetBatch();
+  b->kind = NET_KIND_WAIT;
+  b->req[0] = req;
+  b->count = 1;
+  b->keepOpen = true;  // a game room's next request usually follows within seconds
+  b->token = ++s_waitToken;
+  b->onDone = waitAnswered;
+  s_waitOut = &req;
+  s_waitDone = false;
+  netWorkerCancel();  // a background sync stops after its current request
+  bool submitted = false;
+  unsigned long start = millis();
+  while (true) {
+    unsigned long t = millis() - start;
+    if (!submitted) {
+      if (netWorkerSubmit(b)) submitted = true;
+      else if (!s_running) break;  // no worker
+    }
+    if (submitted) netWorkerPoll(NET_KIND_WAIT);
+    if (s_waitDone || t >= maxMs) break;
+    if (idle && !idle(ctx, t)) break;  // the caller gave up (e.g. a tap to cancel)
+    esp_task_wdt_reset();
+    delay(10);
+  }
+  if (!submitted) delete b;
+  bool answered = s_waitDone;
+  s_waitOut = nullptr;
+  s_waitToken++;  // a late answer is ignored
+  if (!answered) {
+    req.code = submitted ? HTTPC_ERROR_READ_TIMEOUT : HTTPC_ERROR_CONNECTION_REFUSED;
+    req.response = String();
+  }
+  return answered;
 }
