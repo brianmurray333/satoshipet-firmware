@@ -200,13 +200,13 @@ static void drawRadar(SSD1306Wire &d, unsigned long t, const char *w1, const cha
     d.drawLine(cx, cy, cx + (int)(21 * cosf(b)), cy + (int)(21 * sinf(b)));
   }
   // Blips light up as the sweep passes them, then fade
-  static const float BA[3] = {0.9f, 2.6f, 4.6f};
-  static const int BR[3] = {17, 9, 15};
+  static const float BLIP_ANGLE[3] = {0.9f, 2.6f, 4.6f};
+  static const int BLIP_RADIUS[3] = {17, 9, 15};
   for (int i = 0; i < 3; i++) {
-    float since = a - BA[i];
+    float since = a - BLIP_ANGLE[i];
     if (since < 0) since += 6.2832f;
     if (since < 2.2f) {
-      int x = cx + (int)(BR[i] * cosf(BA[i])), y = cy + (int)(BR[i] * sinf(BA[i]));
+      int x = cx + (int)(BLIP_RADIUS[i] * cosf(BLIP_ANGLE[i])), y = cy + (int)(BLIP_RADIUS[i] * sinf(BLIP_ANGLE[i]));
       int r = since < 0.6f ? 2 : 1;
       d.fillRect(x - r, y - r, 2 * r + 1, 2 * r + 1);
     }
