@@ -88,7 +88,8 @@ void saveLastKnownCoins(int coins);
 
 // Economy config parameters
 struct EconomyConfig {
-  // Decay rates (points per 24 hours, awake hours only: none in quiet hours)
+  // Decay rates (points per day; none during quiet hours, so a little
+  // faster while awake to the same daily total)
   float hungerDecayPer24h;
   float happinessDecayPer24h;
   // Food prices (coins) for the snack, meal and feast of every pet; set by

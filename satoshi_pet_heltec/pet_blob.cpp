@@ -1238,8 +1238,8 @@ PetStats petStats = {50, 50, 0, 0}; // happiness, fullness, lastUpdate, lastActi
 static float hungerDecayRemainder = 0.0f;
 static float happinessDecayRemainder = 0.0f;
 
-// The pet sleeps through quiet hours: no decay then. awakeFraction scales a
-// span of time to its awake part (1 = all awake).
+// The pet sleeps through quiet hours: no decay then. The rates are per
+// calendar day, so awake time decays at rate / awake share (scale).
 static float quietFractionOfDay() {
   int qs, qe;
   quietHoursRange(qs, qe);
@@ -1255,9 +1255,9 @@ static bool quietNow() {
   return isQuietHourNow(t.tm_hour);
 }
 
-static void applyDecayForMilliseconds(unsigned long elapsedMs, float awakeFraction = 1.0f) {
+static void applyDecayForMilliseconds(unsigned long elapsedMs, float scale = 1.0f) {
   if (elapsedMs == 0) return;
-  const float days = (float)elapsedMs / 86400000.0f * awakeFraction;
+  const float days = (float)elapsedMs / 86400000.0f * scale;
   hungerDecayRemainder += economyConfig.hungerDecayPer24h * days;
   happinessDecayRemainder += economyConfig.happinessDecayPer24h * days;
 
@@ -1319,8 +1319,8 @@ static bool tryApplyOfflineDecay() {
   // More than 30 days already takes both meters to zero at current rates;
   // cap the conversion so seconds-to-milliseconds cannot overflow uint32_t.
   const unsigned long cappedSeconds = min((unsigned long)elapsedSeconds, 30UL * 86400UL);
-  // Only the awake part of that time counts (no decay in quiet hours)
-  applyDecayForMilliseconds(cappedSeconds * 1000UL, 1.0f - quietFractionOfDay());
+  // Whole days of it: the daily rates already allow for the quiet hours
+  applyDecayForMilliseconds(cappedSeconds * 1000UL);
   // Switched off for a long time (a holiday): the pet comes back hungry and a
   // bit sad, not at zero
   const int OFFLINE_FLOOR = 15;
@@ -1349,7 +1349,9 @@ void updatePetStats(int newBalance, int oldBalance) {
     int oldHappiness = petStats.happiness;
 
     bool dirty = tryApplyOfflineDecay();
-    if (!quietNow()) applyDecayForMilliseconds(elapsedMs);  // asleep in quiet hours
+    // The daily rates are per calendar day: none while asleep in quiet hours,
+    // so a little faster while awake, to the same total a day
+    if (!quietNow()) applyDecayForMilliseconds(elapsedMs, 1.0f / (1.0f - quietFractionOfDay()));
     
     petStats.lastUpdate = now;
     
