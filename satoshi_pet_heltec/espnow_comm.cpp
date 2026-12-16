@@ -11,6 +11,8 @@ static bool _espnowInitialized = false;
 static QueueHandle_t _rxQueue = nullptr;
 static volatile uint32_t _rxDropped = 0;
 static volatile uint32_t _txFailed = 0;
+static volatile uint32_t _rxAccepted = 0;      // packets queued (right type and size)
+static volatile uint32_t _rxOtherVersion = 0;  // from a pet on another multiplayer version
 
 // Expected wire size for each message type; 0 = unknown type.
 static size_t _expectedLen(uint8_t type) {
@@ -37,6 +39,9 @@ static void _enqueuePacket(const uint8_t *mac, const uint8_t *data, int len) {
     return;
   }
   size_t expected = _expectedLen(data[0]);
+  if (expected == 0 && ESPNOW_MSG_VERSION(data[0]) != ESPNOW_PROTOCOL_VERSION) {
+    _rxOtherVersion = _rxOtherVersion + 1;  // an older (or newer) pet: it needs the same firmware
+  }
   if (expected == 0 || (size_t)len < expected) {
     _rxDropped = _rxDropped + 1;   // unknown type / other protocol version / short
     return;
@@ -47,6 +52,8 @@ static void _enqueuePacket(const uint8_t *mac, const uint8_t *data, int len) {
   memcpy(pkt.data, data, len);
   if (xQueueSend(_rxQueue, &pkt, 0) != pdTRUE) {
     _rxDropped = _rxDropped + 1;
+  } else {
+    _rxAccepted = _rxAccepted + 1;
   }
 }
 
@@ -208,6 +215,8 @@ bool espnowReceive(ESPNowRxPacket &out) {
 
 uint32_t espnowRxDroppedCount() { return _rxDropped; }
 uint32_t espnowTxFailedCount() { return _txFailed; }
+uint32_t espnowRxAcceptedCount() { return _rxAccepted; }
+uint32_t espnowRxOtherVersionCount() { return _rxOtherVersion; }
 
 String espnowGetMacString() {
   uint8_t mac[6];

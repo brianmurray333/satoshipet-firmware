@@ -194,6 +194,8 @@ bool espnowReceive(ESPNowRxPacket &out);
 // Diagnostics counters (incremented from WiFi-task callbacks)
 uint32_t espnowRxDroppedCount();   // queue full / malformed packets
 uint32_t espnowTxFailedCount();    // send callback reported failure
+uint32_t espnowRxAcceptedCount();  // packets received and queued (any sender)
+uint32_t espnowRxOtherVersionCount();  // packets from a pet on another multiplayer version
 
 // Get this device's MAC address as a string "AA:BB:CC:DD:EE:FF"
 String espnowGetMacString();

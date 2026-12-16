@@ -752,30 +752,41 @@ bool roomInviteService() {
 void roomInviteDismiss() { s_inviteReady = false; }
 
 // "Skippy opened a Pickleball room": hold joins, a tap (or 20 s) says no.
+// In a room with a bet this is also the bet's confirmation (the same long
+// hold as "BET 50 sats?"), so joining never asks twice.
 bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen) {
   s_inviteReady = false;
   game = s_inviteGame;
   copyStr(roomId, roomIdLen, s_inviteListing.id);
+  const uint16_t bet = s_inviteListing.bet;
+  const unsigned long HOLD_MS = bet ? 1500 : HOLD_SELECT_MS;
   char line1[32], line2[32];
-  snprintf(line1, sizeof(line1), "%s opened a", s_inviteListing.host);
-  snprintf(line2, sizeof(line2), "%s room", gameTitle(game));
-  String bet = s_inviteListing.bet ? "Bet: " + satsText(s_inviteListing.bet) : String("Free game");
+  snprintf(line1, sizeof(line1), "%s: %s", s_inviteListing.host, gameTitle(game));
+  String line2s = bet ? "Bet " + satsText(bet) + ", win the pot" : String("Free game");
+  copyStr(line2, sizeof(line2), line2s.c_str());
+  const char *line3 = !s_inviteListing.canAfford ? "Not enough sats to join" : bet ? "Lose: the bet is gone" : nullptr;
+  const char *foot = !s_inviteListing.canAfford ? "Tap: OK" : bet ? "Hold to bet  Tap: no" : "Hold: join  Tap: no";
   soundPlay(SND_TURN, NOTES(SND_TURN), false);
-  holdPressSwallow();
-  unsigned long start = millis();
-  bool join = false;
+  while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+  unsigned long start = millis(), pressStart = 0;
+  bool wasDown = false, join = false;
   while (millis() - start < 20000) {
     esp_task_wdt_reset();
     soundUpdate();
-    unsigned long t = millis() - start;
+    unsigned long now = millis(), t = now - start;
     digitalWrite(RGB_LED, t < 3000 && (t / 250) % 2 ? HIGH : LOW);
-    drawScreen(d, "COME PLAY!", line1, line2, bet.c_str(), "Hold: join   Tap: no");
-    PressEvent ev = holdPressUpdate(anyButtonDown());
-    holdPressDrawBar(d, false);
+    bool down = anyButtonDown();
+    if (down && !wasDown) pressStart = now;
+    if (!down && wasDown && now - pressStart >= 40) break;  // a tap: no
+    wasDown = down;
+    drawScreen(d, "COME PLAY!", line1, line2, line3, foot);
+    if (down && s_inviteListing.canAfford) {
+      unsigned long held = now - pressStart;
+      if (held >= HOLD_MS) { join = true; d.display(); break; }
+      drawHoldBar(d, held * HOLD_SELECT_MS / HOLD_MS, false);
+    }
     d.display();
-    if (ev == PRESS_HOLD) { join = true; break; }
-    if (ev == PRESS_TAP) break;
-    delay(25);
+    delay(20);
   }
   digitalWrite(RGB_LED, LOW);
   holdPressSwallow();
@@ -1421,37 +1432,32 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
 
   int bonus = 0;
   for (int round = 0; round < 20; round++) {
-    showMessage(d, "Looking for rooms...", nullptr, 10);
     static RoomListing rooms[ROOM_LIST_MAX];
     int n = 0;
     int32_t balance = 0;
     Room room;
     bool inRoom = false;
-    if (!roomsList(game, rooms, n, balance, room, inRoom)) {
-      showMessage(d, "Can't reach Ganamos", lastError[0] ? lastError : "Try again later");
-      return bonus;
-    }
-    // The game we just finished isn't one to go back to
-    if (inRoom && finishedId[0] && strcmp(room.id, finishedId) == 0) inRoom = false;
-
-    if (!inRoom && joinRoomId && joinRoomId[0]) {
-      // Straight in from an invite: that room, if it's still open
-      const char *wanted = joinRoomId;
+    bool joinedDirect = false;
+    if (joinRoomId && joinRoomId[0]) {
+      // From an invite the player already said yes (and to the bet): straight
+      // in, no room list and no second "join". The server checks the rest.
+      RoomListing invited;
+      copyStr(invited.id, sizeof(invited.id), joinRoomId);
       joinRoomId = nullptr;  // later rounds use the menu as usual
-      int idx = -1;
-      for (int i = 0; i < n; i++) {
-        if (strcmp(rooms[i].id, wanted) == 0) idx = i;
+      if (!joinRoom(d, invited, room)) continue;
+      joinedDirect = true;
+    } else {
+      showMessage(d, "Looking for rooms...", nullptr, 10);
+      if (!roomsList(game, rooms, n, balance, room, inRoom)) {
+        showMessage(d, "Can't reach Ganamos", lastError[0] ? lastError : "Try again later");
+        return bonus;
       }
-      if (idx < 0) {
-        showMessage(d, "That room is gone", "Start one or join another", 1800);
-        continue;
-      }
-      if (!rooms[idx].canAfford) {
-        showMessage(d, "Not enough sats", "for this room", 1800);
-        continue;
-      }
-      if (rooms[idx].bet > 0 && !confirmBet(d, rooms[idx].bet, balance)) continue;
-      if (!joinRoom(d, rooms[idx], room)) continue;
+      // The game we just finished isn't one to go back to
+      if (inRoom && finishedId[0] && strcmp(room.id, finishedId) == 0) inRoom = false;
+    }
+
+    if (joinedDirect) {
+      // in the room from the invite
     } else if (!inRoom && rematch != REMATCH_NONE) {
       bool asHost = rematch == REMATCH_HOST;
       rematch = REMATCH_NONE;
@@ -1474,20 +1480,25 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
         if (!joinRoom(d, rooms[idx], room)) continue;
       }
     } else if (!inRoom) {
+      // One room open: the menu item joins it ("Join Skippy"); several: a
+      // list to pick from. Either way picking the room is the "join"; a bet
+      // room then asks about the bet (that's money) and nothing else.
       char joinLabel[24];
-      snprintf(joinLabel, sizeof(joinLabel), n > 0 ? "Join a room (%d)" : "Join a room", n);
-      // With rooms open, joining one is the likely choice: list it first
+      if (n == 1) snprintf(joinLabel, sizeof(joinLabel), "Join %s", rooms[0].host);
+      else snprintf(joinLabel, sizeof(joinLabel), n > 0 ? "Join a room (%d)" : "Join a room", n);
+      // With rooms open, joining one is the likely choice: list it first.
+      // None open: no "Join" item leading to "No open rooms".
       const bool joinFirst = n > 0;
-      const char *options[] = {joinFirst ? joinLabel : "Start a room",
-                               joinFirst ? "Start a room" : joinLabel, "Back"};
-      int pick = runListMenu("MULTIPLAYER", options, 3);
+      const char *withRooms[] = {joinLabel, "Start a room", "Back"};
+      const char *noRooms[] = {"Start a room", "Back"};
+      int pick = joinFirst ? runListMenu("MULTIPLAYER", withRooms, 3) : runListMenu("MULTIPLAYER", noRooms, 2);
       if (pick < 0) {
         // Back: up to the Solo / Multiplayer list. A timeout goes home.
         if (exitTo && pick == LIST_BACK) *exitTo = FRIENDS_EXIT_BACK;
         return bonus;
       }
 
-      if (pick == (joinFirst ? 1 : 0)) {
+      if (pick == (joinFirst ? 1 : 0)) {  // Start a room
         int bet = pickBet(d, balance);
         if (bet == LIST_TIMEOUT) return bonus;
         if (bet < 0) continue;  // Back: this menu again
@@ -1499,7 +1510,14 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
         }
         // "No" on the bet goes back to the room list, Back there to this menu
         int idx;
-        while (true) {
+        if (n == 1) {
+          idx = 0;
+          if (!rooms[0].canAfford) {
+            showMessage(d, "Not enough sats", "for this room", 1800);
+            continue;
+          }
+          if (rooms[0].bet > 0 && !confirmBet(d, rooms[0].bet, balance)) continue;
+        } else while (true) {
           idx = browseRooms(d, game, rooms, n);
           if (idx < 0) break;
           if (rooms[idx].bet == 0 || confirmBet(d, rooms[idx].bet, balance)) break;

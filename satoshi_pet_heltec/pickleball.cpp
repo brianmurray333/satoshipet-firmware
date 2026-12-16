@@ -872,6 +872,31 @@ static uint32_t pbRenderSignature(unsigned long now) {
   return h;
 }
 
+static uint32_t pbRxAtStart = 0, pbOtherVersionAtStart = 0;
+
+// Why the pets never connected, in words a kid can act on: a pet on other
+// firmware (its packets are ignored), or nothing heard at all (another Wi-Fi
+// channel: on a mesh network two pets can sit on different ones; or too far)
+static void pbSyncFailText(const char *&l1, const char *&l2) {
+  if (espnowRxOtherVersionCount() != pbOtherVersionAtStart) {
+    l1 = "Other pet needs";
+    l2 = "a firmware update";
+  } else if (espnowRxAcceptedCount() == pbRxAtStart) {
+    l1 = "Can't hear your friend";
+    l2 = "Same Wi-Fi? Move closer";
+  } else {
+    l1 = "Couldn't connect";
+    l2 = "Move closer, try again";
+  }
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  esp_wifi_get_channel(&primary, &second);
+  Serial.printf("ESP-NOW sync failed: heard %lu packets, %lu from other firmware, channel %u, tx failed %lu\n",
+                (unsigned long)(espnowRxAcceptedCount() - pbRxAtStart),
+                (unsigned long)(espnowRxOtherVersionCount() - pbOtherVersionAtStart), (unsigned)primary,
+                (unsigned long)espnowTxFailedCount());
+}
+
 static void pbLogChannel() {
   uint8_t primary = 0;
   wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
@@ -904,6 +929,9 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
   radio.espnowActive = true;
   WiFi.setSleep(false);  // modem sleep adds 100ms+ latency to ESP-NOW
   pbLogChannel();
+  // To say why, if the other pets are never heard (see pbSyncFailText)
+  pbRxAtStart = espnowRxAcceptedCount();
+  pbOtherVersionAtStart = espnowRxOtherVersionCount();
 
   // Roster from the room, in seat order: the host (seat 0) is players[0]
   for (uint8_t i = 0; i < count; i++) {
@@ -1009,9 +1037,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
           }
           if (pbState.phase == PB_PHASE_ESPNOW_SYNC && now - pbState.phaseStartTime > 15000) {
             Serial.println(F("ESP-NOW sync failed: missing ready/start acknowledgement"));
-            pbLogChannel();
-            exitLine1 = "Couldn't connect";
-            exitLine2 = "Move closer, try again";
+            pbSyncFailText(exitLine1, exitLine2);
             gameRunning = false;
           }
         } else {
@@ -1029,9 +1055,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
           // Timeout waiting for game start
           if (now - pbState.phaseStartTime > 15000) {
             Serial.println(F("ESP-NOW sync timeout (no GAME_START from host)"));
-            pbLogChannel();
-            exitLine1 = "Couldn't connect";
-            exitLine2 = "Move closer, try again";
+            pbSyncFailText(exitLine1, exitLine2);
             gameRunning = false;
           }
         }
