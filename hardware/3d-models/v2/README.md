@@ -79,7 +79,8 @@ All parts are already oriented for printing (outside face down, no supports need
    On each long side two 20 mm stretches of the back half's lip are beams (freed from the ledge
    above by a thin slot) that bow inward as the halves close; a bump in the middle of each clicks
    into a groove in the front. Four catches in all, each at full lip thickness (the old short, thin
-   beam by the keyring snapped). Try
+   beam by the keyring was the weakest). The corner locating post at the keyring corner is a
+   short, thick block (1.5 mm tall; the old 3 mm crescent snapped off). Try
    `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.7); too soft: raise it.
 
 To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.

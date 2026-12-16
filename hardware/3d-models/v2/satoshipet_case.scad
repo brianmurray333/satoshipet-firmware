@@ -208,10 +208,13 @@ tun_seam_gap = 0.15; // the back half's sleeve stops this far above the seam
 // Corner locating post: a thick crescent on the back half that drops into a
 // matching slot in the front half, between the keyring tube and the corner
 // wall. (It replaces the thin sliver of lip that was left there and kept breaking.)
-post_r_in = 3.55;        // post's inner face, from the keyring centre
+// It snapped off at 3 mm tall and ~2 mm thick (it prints standing, so it breaks
+// between layers): now half as tall, reaching further into the keyring column
+// and wider around it, so ~3x the area at its root and half the lever arm.
+post_r_in = 2.0;         // post's inner face, from the keyring centre (was 3.55)
 post_clr  = 0.3;         // clearance per side in the slot
-post_a    = [195, 262];  // angular span around the keyring centre (229 = the corner)
-post_h    = 3.0;         // how far it reaches below the split
+post_a    = [180, 275];  // angular span around the keyring centre (229 = the corner; was 195-262)
+post_h    = 1.5;         // how far it reaches below the split (was 3.0)
 post_slot = post_h + 0.5;
 buz_c   = [16.8, wall + 12.4/2]; buz_d = 12.4; buz_h = 4.8;  // ring hole touches the end wall, clear of the keyring tube;  // buzzer ring (top stays under the back half's lip at 6.5), sound grille in front
 buz_body_h = 9.5;   // 12 mm active buzzer is ~9.5 mm tall: it stands ~1.6 mm above the split
