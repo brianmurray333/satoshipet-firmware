@@ -24,6 +24,7 @@
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
+  #include <esp_system.h>  // esp_reset_reason()
   #include <esp_wifi.h>
   #include <driver/gpio.h>
   #include <esp_timer.h>
@@ -1126,11 +1127,44 @@
     }
   }
 
+  // Why the pet restarted, printed at boot, with a count of unplanned
+  // restarts kept in flash: a pet that keeps rebooting says why on its next
+  // start (the crash message itself goes to a serial port USB doesn't show).
+  void logResetReason() {
+    esp_reset_reason_t r = esp_reset_reason();
+    const char *why = "unknown";
+    bool unplanned = true;
+    switch (r) {
+      case ESP_RST_POWERON:   why = "power on"; unplanned = false; break;
+      case ESP_RST_SW:        why = "restart by the firmware"; unplanned = false; break;
+      case ESP_RST_DEEPSLEEP: why = "wake from deep sleep"; unplanned = false; break;
+      case ESP_RST_EXT:       why = "reset pin"; unplanned = false; break;
+      case ESP_RST_PANIC:     why = "CRASH (panic)"; break;
+      case ESP_RST_INT_WDT:   why = "FREEZE (interrupt watchdog)"; break;
+      case ESP_RST_TASK_WDT:  why = "FREEZE (task watchdog, loop stuck 15 s)"; break;
+      case ESP_RST_WDT:       why = "FREEZE (watchdog)"; break;
+      case ESP_RST_BROWNOUT:  why = "LOW POWER (brownout: battery too weak for a Wi-Fi burst)"; break;
+      default: break;
+    }
+    Preferences p;
+    uint32_t count = 0;
+    if (p.begin("resets", false)) {
+      count = p.getUInt("unplanned", 0);
+      if (unplanned) {
+        p.putUInt("unplanned", ++count);
+        p.putUChar("last", (uint8_t)r);
+      }
+      p.end();
+    }
+    Serial.printf("Last restart: %s (code %d); unplanned restarts so far: %lu\n", why, (int)r, (unsigned long)count);
+  }
+
   void setup() {
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
     Serial.begin(115200);
     Serial.println(F("Satoshi Pet boot, firmware " FIRMWARE_VERSION));
+    logResetReason();  // why the last run ended (crash, watchdog, low battery...)
     otaBegin();  // a new firmware that keeps failing goes back to the old one here
 
     // Track WiFi link state from driver events (non-blocking connect logic).
