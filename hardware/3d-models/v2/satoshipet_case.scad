@@ -61,10 +61,14 @@ beam_lead = 1.0;   // lead-in ramp height below the peak
 beam_back = 0.4;   // back face height above the peak: a ~60-degree catch that pulls the halves together
 beam_preload = 0.15; // groove's catch face sits this much below the bump's: the beam stays a hair bent, so no play
 beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
+// Beam centres along the case, on each long side. Two per side: the halves
+// hold twice as hard, and the keyring end gets a full-strength beam instead of
+// the short thin one (KEY_BEAM), which bent hardest of all and snapped.
+beam_cys  = [22.0, 48.0];
 // Extra catch by the keyring: a short beam on the keyring-side long wall, so
 // the seam holds right where tugs on the ring land. Shorter than the main
 // beams, so it is thinner and its bump lower, to bend no harder than they do.
-KEY_BEAM = true;
+KEY_BEAM = false;  // replaced by the first of beam_cys (it was 1.0 mm thick and snapped)
 kb_y0  = 11.0;     // beam start (clear of the keyring tube); ends 2 mm before the main beam
 kb_len = 12;
 kb_t   = 1.0;      // beam thickness (the lip is 1.4)
@@ -186,13 +190,19 @@ ring_r   = 10;     // curve radius: a 20 mm ring
 tun_d    = 3.6;    // channel (1.5 mm wire + room to wind)
 tun_wall = 1.1;    // wall around the channel where it crosses the cavity
 tun_x    = 7.8;    // across: the channel's plane
-TUN_END  = true;   // both openings on the end wall (false: one on the back face)
+// TUN_MODE: "front": in through the front face (screen side), out of the end
+//   wall above the seam, so the back lies flat with a keyring on.
+//   "end": both openings on the end wall, one each side of the seam.
+//   "back": in through the back face, out of the end wall below the seam.
+TUN_MODE = "front";
+TUN_END  = TUN_MODE == "end";
 tun_lo_z = 3.8;    // TUN_END: the openings' centres on the end wall, from the front face.
 tun_hi_z = 20.2;   // As far apart as the face allows (pebble edges round off 3 mm), so
                    // the ring's curve reaches ~4.3 mm in, leaving ~2.5 mm of wall in
                    // front of the channel where a tug on the ring pulls
-tun_in_y = 5.0;    // !TUN_END: where it enters the back face, from the keyring end
-tun_out_z = 6.5;   // !TUN_END: where it leaves the end wall, from the front face (seam at split)
+tun_in_y = 5.0;    // "back"/"front": where it enters that face, from the keyring end
+tun_out_z = 6.5;   // "back": where it leaves the end wall, from the front face (seam at split);
+                   // "front": the same distance from the back face
 tun_seam_gap = 0.15; // the back half's sleeve stops this far above the seam
                                                  // (hole 5.5 -> 4.5 to make room for the corner post; still takes a split ring)
 // Corner locating post: a thick crescent on the back half that drops into a
@@ -370,19 +380,19 @@ module beam_profile_2d(grow = 0, bump = beam_bump) {
 }
 // Bumps on the beams (back half)
 module snap_beams() {
-  if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
-    translate([wall + clr, L/2 - beam_bump_len/2, 0]) rotate([90, 0, 0]) translate([0, 0, -beam_bump_len])
+  if (SNAP_BEAMS) for (side = [0, 1], cy = beam_cys) mirror_x_if(side)
+    translate([wall + clr, cy - beam_bump_len/2, 0]) rotate([90, 0, 0]) translate([0, 0, -beam_bump_len])
       linear_extrude(beam_bump_len) mirror([1, 0]) beam_profile_2d();
 }
 // The slot that frees each beam from the ledge above (back half)
 module snap_beam_clear() {
-  if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
-    translate([wall + eps, L/2 - beam_len/2, split - beam_slot]) cube([clr + lip_t + 0.5, beam_len, beam_slot + 0.02]);
+  if (SNAP_BEAMS) for (side = [0, 1], cy = beam_cys) mirror_x_if(side)
+    translate([wall + eps, cy - beam_len/2, split - beam_slot]) cube([clr + lip_t + 0.5, beam_len, beam_slot + 0.02]);
 }
 // Grooves in the front half's inner wall for the bumps
 module snap_beam_grooves() {
-  if (SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
-    translate([wall + clr, L/2 - beam_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(beam_bump_len + 1)])
+  if (SNAP_BEAMS) for (side = [0, 1], cy = beam_cys) mirror_x_if(side)
+    translate([wall + clr, cy - beam_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(beam_bump_len + 1)])
       linear_extrude(beam_bump_len + 1) mirror([1, 0]) translate([0, -beam_preload]) beam_profile_2d(0.1);
 }
 // Extra catch by the keyring (side 0 only): bump, the cuts that free and thin
@@ -407,8 +417,9 @@ module key_beam_groove() {
 // Keyring tunnel: an arc of radius ring_r in the plane x = tun_x, between two
 // points on the end wall (TUN_END), or from the back face (y = tun_in_y) to the
 // end wall (z = tun_out_z). Points are [y, z].
-tun_p1 = TUN_END ? [0, tun_hi_z] : [tun_in_y, T];
-tun_p2 = TUN_END ? [0, tun_lo_z] : [0, tun_out_z];
+// Ordered so the ring's centre lands outside the case.
+tun_p1 = TUN_MODE == "end" ? [0, tun_hi_z] : TUN_MODE == "front" ? [0, T - tun_out_z] : [tun_in_y, T];
+tun_p2 = TUN_MODE == "end" ? [0, tun_lo_z] : TUN_MODE == "front" ? [tun_in_y, 0] : [0, tun_out_z];
 tun_ch = norm(tun_p2 - tun_p1);
 tun_u  = (tun_p2 - tun_p1) / tun_ch;
 tun_c  = (tun_p1 + tun_p2) / 2 + sqrt(ring_r * ring_r - tun_ch * tun_ch / 4) * [tun_u[1], -tun_u[0]];  // ring centre, outside the corner

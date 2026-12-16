@@ -27,6 +27,7 @@ what didn't work in v1.
 | `stl/classic-front.stl`, `stl/classic-back.stl` | Box shape like v1 with small edge chamfers |
 | `stl/pebble-front.stl`, `stl/pebble-back.stl` | Same internals, rounded front/back edges and corners |
 | `stl/pebble-front-prg-key.stl` | Pebble front with a flexing key over the Heltec's own PRG button instead of a wired button (use with `stl/pebble-back.stl`). **Recommended.** |
+| `stl/pebble-front-prg-key-keyring-end.stl`, `stl/pebble-back-keyring-end.stl` | The same pair with both keyring openings on the end wall |
 | `stl/classic-front-prg-key.stl` | Same, in the classic box shape (use with `stl/classic-back.stl`) |
 | `stl/prg-test-A.stl`, `-B`, `-C` | The USB-C end of that front (~12 min each), with the key's nub 0.3 / 0.6 / 0.9 mm above the button. Pick the one that clicks when pressed and not at rest |
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |
@@ -71,11 +72,14 @@ All parts are already oriented for printing (outside face down, no supports need
 4. Put the battery in the back half with its **wire end toward the keyring** (the end with the single
    centre stop); the leads leave through either open corner. A thin foam pad on top keeps it from
    rattling. Plug it in.
-5. Snap the halves together and wind a 20–25 mm split ring through the keyring tunnel: both of its
-   openings are on the keyring end wall, one in each half, so the ring also holds the halves
-   together at that corner. On each long side a
-   20 mm stretch of the back half's lip is a beam (freed from the ledge above by a thin slot) that
-   bows inward as the halves close; a bump in its middle clicks into a groove in the front. Try
+5. Snap the halves together and wind a 20–25 mm split ring through the keyring tunnel: it goes in
+   through the front face (screen side) at the keyring corner and comes out of the end wall above
+   the seam, so the back lies flat with a keyring on and the ring also holds the halves together at
+   that corner (`TUN_MODE`; the `-keyring-end` files have both openings on the end wall instead).
+   On each long side two 20 mm stretches of the back half's lip are beams (freed from the ledge
+   above by a thin slot) that bow inward as the halves close; a bump in the middle of each clicks
+   into a groove in the front. Four catches in all, each at full lip thickness (the old short, thin
+   beam by the keyring snapped). Try
    `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.7); too soft: raise it.
 
 To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.
