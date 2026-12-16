@@ -182,8 +182,64 @@ static int roomsFinish(const char *method, const String &path, int code, const S
   return code;
 }
 
+// ----- "Finding rooms...": a radar sweeps while a request is out -----
+static SSD1306Wire *s_loadDisplay = nullptr;
+static const char *s_loadWord1 = nullptr, *s_loadWord2 = nullptr;
+static unsigned long s_loadStart = 0, s_loadDrawn = 0;
+
+static void drawRadar(SSD1306Wire &d, unsigned long t, const char *w1, const char *w2) {
+  d.clear();
+  const int cx = 25, cy = 32;
+  d.drawCircle(cx, cy, 22);
+  d.drawCircle(cx, cy, 13);
+  d.setPixel(cx, cy);
+  // The sweep (one turn in 1.4 s) with a short fading tail
+  float a = (t % 1400) / 1400.0f * 6.2832f;
+  for (int k = 0; k < 4; k++) {
+    float b = a - k * 0.12f;
+    d.drawLine(cx, cy, cx + (int)(21 * cosf(b)), cy + (int)(21 * sinf(b)));
+  }
+  // Blips light up as the sweep passes them, then fade
+  static const float BA[3] = {0.9f, 2.6f, 4.6f};
+  static const int BR[3] = {17, 9, 15};
+  for (int i = 0; i < 3; i++) {
+    float since = a - BA[i];
+    if (since < 0) since += 6.2832f;
+    if (since < 2.2f) {
+      int x = cx + (int)(BR[i] * cosf(BA[i])), y = cy + (int)(BR[i] * sinf(BA[i]));
+      int r = since < 0.6f ? 2 : 1;
+      d.fillRect(x - r, y - r, 2 * r + 1, 2 * r + 1);
+    }
+  }
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(54, 12, w1);
+  String second = w2;
+  for (unsigned long i = 0; i < 1 + (t / 350) % 3; i++) second += '.';
+  d.drawString(54, 30, second);
+  d.display();
+}
+
+// Shows the radar with two words ("Finding" / "rooms") for as long as it's
+// in scope; requests made meanwhile keep it moving.
+struct RadarScreen {
+  RadarScreen(SSD1306Wire &d, const char *w1, const char *w2) {
+    s_loadDisplay = &d;
+    s_loadWord1 = w1;
+    s_loadWord2 = w2;
+    s_loadStart = millis();
+    s_loadDrawn = s_loadStart;
+    drawRadar(d, 0, w1, w2);
+  }
+  ~RadarScreen() { s_loadDisplay = nullptr; }
+};
+
 static bool roomsWaitIdle(void *, unsigned long) {
   soundUpdate();
+  if (s_loadDisplay && millis() - s_loadDrawn >= 50) {
+    s_loadDrawn = millis();
+    drawRadar(*s_loadDisplay, s_loadDrawn - s_loadStart, s_loadWord1, s_loadWord2);
+  }
   return true;
 }
 
@@ -1347,7 +1403,7 @@ static bool linkPetForBets(SSD1306Wire &d) {
 
 // Open a room for this game with this bet. Fills room; false on failure.
 static bool openRoom(SSD1306Wire &d, uint8_t game, uint16_t bet, Room &room) {
-  showMessage(d, "Opening room...", nullptr, 10);
+  RadarScreen radar(d, "Opening", "room");
   JsonDocument body;
   body["game"] = petGameApiName(game);
   body["bet"] = bet;
@@ -1363,7 +1419,7 @@ static bool openRoom(SSD1306Wire &d, uint8_t game, uint16_t bet, Room &room) {
 
 // Join a listed room. Fills room; false on failure.
 static bool joinRoom(SSD1306Wire &d, const RoomListing &listing, Room &room) {
-  showMessage(d, "Joining...", nullptr, 10);
+  RadarScreen radar(d, "Joining", "room");
   copyStr(room.id, sizeof(room.id), listing.id);
   if (!roomAction(room, "join") || !room.youAreIn) {
     showMessage(d, "Couldn't join", lastError);
@@ -1447,8 +1503,12 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
       if (!joinRoom(d, invited, room)) continue;
       joinedDirect = true;
     } else {
-      showMessage(d, "Looking for rooms...", nullptr, 10);
-      if (!roomsList(game, rooms, n, balance, room, inRoom)) {
+      bool listed;
+      {
+        RadarScreen radar(d, "Finding", "rooms");
+        listed = roomsList(game, rooms, n, balance, room, inRoom);
+      }
+      if (!listed) {
         showMessage(d, "Can't reach Ganamos", lastError[0] ? lastError : "Try again later");
         return bonus;
       }

@@ -1,4 +1,6 @@
   #include <Wire.h>
+  #include <algorithm>
+  #include <Preferences.h>
   #include <WiFi.h>
   #include "HT_SSD1306Wire.h"
   #include <HTTPClient.h>
@@ -40,6 +42,7 @@
   void playSadSound();
   void wifiRadioOff();
   float getBatteryVoltage();
+  bool isBatteryCharging();
   void wifiStartConnect();
   void wifiService();
   bool wifiReady();
@@ -191,6 +194,8 @@
   float cachedBatteryVoltage = 0.0f;
   unsigned long lastBatteryVoltageSample = 0;
   bool batteryVoltageSampled = false;  // a 0 V reading (USB, no battery) is a valid cached value too
+  float batteryScale = 0;            // divider scale, 0 until loaded (see getBatteryVoltage)
+  bool batteryCharging = false;      // worked out from the voltage (see getBatteryVoltage)
   uint8_t NORMAL_BRIGHTNESS = 255;  // Full brightness (non-const so it can be extern)
   uint8_t DIM_BRIGHTNESS = 10;      // Dimmed brightness (much lower for V2.0+ boards that don't respond well to contrast)
   bool isScreensaverActive = false;
@@ -228,59 +233,42 @@
     setOLEDContrast(NORMAL_BRIGHTNESS);
   }
 
-  int getBatteryPercentage() {
-    float voltage = getBatteryVoltage();
-    
-    // Non-linear LiPo discharge curve (more accurate than simple linear mapping)
-    // Based on typical single-cell LiPo discharge characteristics
+  // LiPo voltage -> charge, for a cell at rest or under the pet's light load
+  static int percentFromVoltage(float voltage) {
     int percentage;
-    
-    if (voltage >= 4.15) {
-      percentage = 100;  // 4.15V+ = 100%
-    } else if (voltage >= 4.0) {
-      // 4.0-4.15V = 85-100% (top 15% is rapid)
-      percentage = 85 + (int)((voltage - 4.0) / 0.15 * 15);
-    } else if (voltage >= 3.85) {
-      // 3.85-4.0V = 60-85% (gradual decline)
-      percentage = 60 + (int)((voltage - 3.85) / 0.15 * 25);
-    } else if (voltage >= 3.7) {
-      // 3.7-3.85V = 40-60% (mid range, flatter curve)
-      percentage = 40 + (int)((voltage - 3.7) / 0.15 * 20);
-    } else if (voltage >= 3.5) {
-      // 3.5-3.7V = 15-40% (steeper drop)
-      percentage = 15 + (int)((voltage - 3.5) / 0.2 * 25);
-    } else if (voltage >= 3.2) {
-      // 3.2-3.5V = 5-15% (getting low)
-      percentage = 5 + (int)((voltage - 3.2) / 0.3 * 10);
-    } else if (voltage >= 3.0) {
-      // 3.0-3.2V = 0-5% (critical low)
-      percentage = (int)((voltage - 3.0) / 0.2 * 5);
-    } else {
-      percentage = 0;  // Below 3.0V = dead
-    }
-    
-    // Clamp between 0-100
-    if (percentage > 100) percentage = 100;
-    if (percentage < 0) percentage = 0;
-    
-    // Log if voltage seems inconsistent
-    if (voltage > 4.3) {
-      Serial.println("⚠️  Warning: Voltage > 4.3V - may be charging or ADC issue");
-    }
-    if (voltage < 3.0 && voltage > 0.1) {
-      Serial.println("⚠️  Warning: Voltage < 3.0V - battery critically low");
-    }
-    
-    return percentage;
+    if (voltage >= 4.15) percentage = 100;
+    else if (voltage >= 4.0) percentage = 85 + (int)((voltage - 4.0) / 0.15 * 15);
+    else if (voltage >= 3.85) percentage = 60 + (int)((voltage - 3.85) / 0.15 * 25);
+    else if (voltage >= 3.7) percentage = 40 + (int)((voltage - 3.7) / 0.15 * 20);
+    else if (voltage >= 3.5) percentage = 15 + (int)((voltage - 3.5) / 0.2 * 25);
+    else if (voltage >= 3.2) percentage = 5 + (int)((voltage - 3.2) / 0.3 * 10);
+    else if (voltage >= 3.0) percentage = (int)((voltage - 3.0) / 0.2 * 5);
+    else percentage = 0;
+    return constrain(percentage, 0, 100);
   }
 
-  // Returns battery level 0-3 for icon display
+  // The charge shown. While discharging it never creeps back up by a few
+  // points (noise, or the cell recovering after a game): only a real rise of
+  // 5+ points, or charging, moves it up.
+  int getBatteryPercentage() {
+    static int shown = -1;
+    int pct = percentFromVoltage(getBatteryVoltage());
+    if (shown < 0 || isBatteryCharging() || pct < shown || pct >= shown + 5) shown = pct;
+    return shown;
+  }
+
+  // Battery icon bars 0-3, from the same charge as the percentage (they used
+  // to disagree: full bars at 68%), with a little hysteresis between bars.
   int getBatteryLevel() {
-    float voltage = getBatteryVoltage();
-    if (voltage >= 3.9) return 3;      // Full
-    else if (voltage >= 3.7) return 2; // Medium  
-    else if (voltage >= 3.5) return 1; // Low
-    else return 0;                     // Critical
+    static int level = -1;
+    int pct = getBatteryPercentage();
+    int target = pct >= 67 ? 3 : pct >= 34 ? 2 : pct >= 10 ? 1 : 0;
+    if (level < 0 || target < level) {
+      level = target;
+    } else if (target > level && pct >= (target == 3 ? 70 : target == 2 ? 37 : 13)) {
+      level = target;  // up only a few points past the line, so it doesn't flicker
+    }
+    return level;
   }
 
   // Charging detection requires a hardware status signal, not a voltage guess.
@@ -327,46 +315,59 @@
                   v, getBatteryPercentage(),
                   mins > 0.1f ? (v - lastV) * 1000.0f / mins : 0.0f,
                   (v - firstV) * 1000.0f, totalMins,
-                  v >= 3.0f ? "on battery or charging" : "too low to run on: USB power");
+                  batteryCharging ? "charging" : v >= 3.0f ? "on battery" : "too low to run on: USB power");
     lastV = v; lastAt = now;
   }
 
-  bool isBatteryCharging() {
-    // Voltage alone cannot distinguish a full battery from active charging.
-    return false;
-  }
+  // ===== Battery measurement =====
+  // The cell is read through a 390k/100k divider (x4.9) that ADC_CTRL switches
+  // on only while sampling. The board can't tell us it's charging, so that's
+  // worked out from the voltage: plugging in makes it jump up (and keep
+  // rising), unplugging makes it drop. The divider's resistors are only
+  // nominally x4.9 (a few % off is a few % to 20% of charge); while charging
+  // the charger holds the cell at exactly 4.20 V, so when the reading sits
+  // still near the top while charging, the pet corrects its own scale from it
+  // (kept in flash, a little at a time, within +-6%).
+  static const float BATT_DIVIDER_NOMINAL = 4.9f;
+  static const float BATT_CHARGE_VOLTS = 4.20f;
+  static float battHistory[6];       // the last samples (about one a minute)
+  static unsigned long battHistoryAt[6];
+  static uint8_t battHistoryN = 0;
+  static bool battCalibratedThisCharge = false;
 
-  // Helper function to read battery once
-  float readVbatOnce() {
-    // Use calibrated analogReadMilliVolts for better accuracy
-    float v_meas = analogReadMilliVolts(VBAT_PIN) / 1000.0;
-    return v_meas * 4.9;  // 100kΩ/(100kΩ+390kΩ) divider = multiply by 4.9
-  }
-
-  float getBatteryVoltage() {
-    unsigned long now = millis();
-    if (batteryVoltageSampled &&
-        now - lastBatteryVoltageSample < BATTERY_CHECK_INTERVAL) {
-      return cachedBatteryVoltage;
+  static void loadBatteryScale() {
+    if (batteryScale > 0) return;
+    batteryScale = BATT_DIVIDER_NOMINAL;
+    Preferences p;
+    if (p.begin("battery", true)) {
+      float saved = p.getFloat("scale", 0);
+      p.end();
+      if (saved > BATT_DIVIDER_NOMINAL * 0.94f && saved < BATT_DIVIDER_NOMINAL * 1.06f) batteryScale = saved;
     }
+    if (batteryScale != BATT_DIVIDER_NOMINAL) Serial.printf("Battery: calibrated scale x%.4f\n", batteryScale);
+  }
 
-    // Brief wait for voltage to settle after any WiFi transmission
-    delay(10);
-    
-    // Re-initialize ADC config (can reset after WiFi init or deep sleep)
+  bool isBatteryCharging() {
+    return batteryCharging;
+  }
+
+  // One careful reading of the cell: settle, discard the first conversion,
+  // take 32 and average the middle 16 (drops spikes from the radio).
+  static int adcOnLevel = -1;  // divider enable polarity, found on first read
+  static float readBatteryVoltsNow() {
     analogReadResolution(12);
-    analogSetAttenuation(ADC_11db);
-    
-    // ADC_CTRL switches the battery divider on. Its polarity differs between
-    // Heltec V3 board revisions, so if the first level reads nothing, try the
-    // other one and remember whichever shows a battery.
-    static int adcOnLevel = -1;  // unknown until a battery has been read
+    // 6 dB: up to ~1.75 V at the pin (4.2 V / 4.9 = 0.86 V), more accurate
+    // there than the 11 dB range
+    analogSetPinAttenuation(VBAT_PIN, ADC_6db);
     pinMode(ADC_CTRL, OUTPUT);
+    // ADC_CTRL's polarity differs between Heltec V3 board revisions: if the
+    // first level reads nothing, try the other one and remember the right one
     if (adcOnLevel < 0) {
       int found = -1;
       for (int level : {HIGH, LOW}) {
         digitalWrite(ADC_CTRL, level);
-        delay(5);
+        delay(20);
+        analogReadMilliVolts(VBAT_PIN);
         if (analogReadMilliVolts(VBAT_PIN) > 100) { found = level; break; }
       }
       if (found >= 0) {
@@ -375,79 +376,126 @@
       }
     }
     digitalWrite(ADC_CTRL, adcOnLevel == LOW ? LOW : HIGH);
-    delay(5);
-    
-    // Debug: Read raw ADC values
-    int rawADC = analogRead(VBAT_PIN);
-    int rawMillivolts = analogReadMilliVolts(VBAT_PIN);
-    
-  #ifdef DEBUG_LOGGING
-    Serial.println("🔋 ADC Debug: pin=" + String(VBAT_PIN) + " ctrl=" + String(ADC_CTRL));
-    Serial.println("   Raw ADC value: " + String(rawADC) + " (0-4095 range)");
-    Serial.println("   Raw millivolts: " + String(rawMillivolts) + " mV");
-    Serial.println("   After 4.9x multiplier: " + String(rawMillivolts / 1000.0 * 4.9, 2) + " V");
-  #else
-    (void)rawADC;
-    (void)rawMillivolts;
-  #endif
-    
-    // Average 4 samples for stable reading (reduced from 8 for faster response)
-    float sum = 0;
-    for (int i = 0; i < 4; i++) {
-      sum += readVbatOnce();
-      delay(1);
+    delay(20);                      // the 100k divider needs time to settle
+    analogReadMilliVolts(VBAT_PIN); // first conversion after switching: discarded
+    uint16_t mv[32];
+    for (int i = 0; i < 32; i++) mv[i] = analogReadMilliVolts(VBAT_PIN);
+    // Off between samples so the divider doesn't drain the battery
+    digitalWrite(ADC_CTRL, adcOnLevel == LOW ? HIGH : LOW);
+    std::sort(mv, mv + 32);
+    uint32_t sum = 0;
+    for (int i = 8; i < 24; i++) sum += mv[i];
+    return (sum / 16.0f) / 1000.0f * batteryScale;
+  }
+
+  static void noteBatteryHistory(float v, unsigned long now) {
+    if (battHistoryN == 6) {
+      memmove(battHistory, battHistory + 1, 5 * sizeof(float));
+      memmove(battHistoryAt, battHistoryAt + 1, 5 * sizeof(unsigned long));
+      battHistoryN = 5;
     }
-    float rawVoltage = sum / 4.0;
-    
-    // Apply Exponential Moving Average (EMA) filter for stable readings
-    static float smoothedVoltage = 0;
-    // A cell can't lose a third of a volt between samples a minute apart, but
-    // a misread can (seen: 2.84 V read on a 3.7 V cell right after a sleep
-    // with the display off). One such dip is ignored; it only counts once it
-    // repeats, so a real drop still shows after a few samples.
-    static uint8_t suspectDips = 0;
-    if (smoothedVoltage >= 3.0f && rawVoltage < smoothedVoltage - 0.35f && suspectDips < 2) {
-      suspectDips++;
-      Serial.printf("Battery: ignoring a %.2f V reading (%.2f V before)\n", rawVoltage, smoothedVoltage);
-      digitalWrite(ADC_CTRL, adcOnLevel == LOW ? HIGH : LOW);
-      lastBatteryVoltageSample = now;
-      return cachedBatteryVoltage;
+    battHistory[battHistoryN] = v;
+    battHistoryAt[battHistoryN] = now;
+    battHistoryN++;
+  }
+
+  // Charging steady near the top: the charger is holding the cell at 4.20 V.
+  // Nudge the scale halfway toward what makes the reading say so.
+  static void maybeCalibrateBattery(float smoothed) {
+    if (!batteryCharging || battCalibratedThisCharge || battHistoryN < 6) return;
+    if (battHistoryAt[5] - battHistoryAt[0] < 4UL * 60000UL) return;
+    float lo = battHistory[0], hi = battHistory[0];
+    for (int i = 1; i < 6; i++) { lo = min(lo, battHistory[i]); hi = max(hi, battHistory[i]); }
+    if (hi - lo > 0.015f || smoothed < 4.0f || smoothed > 4.45f) return;
+    float wanted = batteryScale * BATT_CHARGE_VOLTS / smoothed;
+    float next = constrain((batteryScale + wanted) / 2, BATT_DIVIDER_NOMINAL * 0.94f, BATT_DIVIDER_NOMINAL * 1.06f);
+    battCalibratedThisCharge = true;
+    if (fabsf(next - batteryScale) < batteryScale * 0.002f) return;  // already right
+    Serial.printf("Battery: charge plateau at %.3f V; scale x%.4f -> x%.4f\n", smoothed, batteryScale, next);
+    float ratio = next / batteryScale;
+    batteryScale = next;
+    for (int i = 0; i < battHistoryN; i++) battHistory[i] *= ratio;
+    cachedBatteryVoltage *= ratio;
+    Preferences p;
+    if (p.begin("battery", false)) { p.putFloat("scale", batteryScale); p.end(); }
+  }
+
+  float getBatteryVoltage() {
+    unsigned long now = millis();
+    loadBatteryScale();
+    if (batteryVoltageSampled) {
+      unsigned long age = now - lastBatteryVoltageSample;
+      if (age < BATTERY_CHECK_INTERVAL) return cachedBatteryVoltage;
+      // Not mid-transmission or mid-tune (they sag the cell), unless overdue.
+      // Not while asleep with the display off either: readings then come out
+      // far too low; on USB (charging) that doesn't apply, see loop().
+      extern bool soundBusy();
+      bool busy = netWorkerBusy() || wifiConnecting || soundBusy();
+      if ((busy && age < 5 * BATTERY_CHECK_INTERVAL) || (isDisplayOff && !batteryCharging)) {
+        return cachedBatteryVoltage;
+      }
     }
-    suspectDips = 0;
-    if (smoothedVoltage == 0) {
-      // First reading - initialize with current value
-      smoothedVoltage = rawVoltage;
-    } else {
-      // EMA: 85% old value + 15% new value (smooth but responsive)
-      smoothedVoltage = (0.85 * smoothedVoltage) + (0.15 * rawVoltage);
-    }
-    
-    float voltage = smoothedVoltage;
-    cachedBatteryVoltage = voltage;
+
+    float rawVoltage = readBatteryVoltsNow();
     lastBatteryVoltageSample = now;
+
+    static float smoothedVoltage = 0;
+    static uint8_t suspectDips = 0;
+    if (smoothedVoltage == 0) {
+      smoothedVoltage = rawVoltage;  // first reading
+    } else {
+      float jump = rawVoltage - smoothedVoltage;
+      if (!batteryCharging && jump >= 0.07f && rawVoltage >= 3.0f) {
+        // Plugged in: the charger lifts the cell at once. Start from here.
+        batteryCharging = true;
+        battCalibratedThisCharge = false;
+        battHistoryN = 0;
+        smoothedVoltage = rawVoltage;
+        Serial.printf("🔌 Battery: charging (%.2f V -> %.2f V)\n", rawVoltage - jump, rawVoltage);
+      } else if (batteryCharging && jump <= -0.07f) {
+        // Unplugged: start from the new reading instead of easing down to it
+        batteryCharging = false;
+        battHistoryN = 0;
+        smoothedVoltage = rawVoltage;
+        Serial.printf("🔋 Battery: unplugged (%.2f V)\n", rawVoltage);
+      } else if (smoothedVoltage >= 3.0f && jump < -0.35f && suspectDips < 2) {
+        // A cell can't lose a third of a volt in a minute, but a misread can
+        // (seen: 2.84 V on a 3.7 V cell): one or two are ignored, more count
+        suspectDips++;
+        Serial.printf("Battery: ignoring a %.2f V reading (%.2f V before)\n", rawVoltage, smoothedVoltage);
+        return cachedBatteryVoltage;
+      } else {
+        smoothedVoltage = 0.7f * smoothedVoltage + 0.3f * rawVoltage;
+      }
+      if (jump >= -0.35f) suspectDips = 0;
+    }
+    noteBatteryHistory(smoothedVoltage, now);
+
+    // Slow trends: charging keeps rising; on battery it never rises 30 mV in
+    // 4+ minutes. A fall while "charging" means it was unplugged at the top.
+    if (battHistoryN >= 5 && battHistoryAt[battHistoryN - 1] - battHistoryAt[0] >= 4UL * 60000UL) {
+      float trend = battHistory[battHistoryN - 1] - battHistory[0];
+      if (!batteryCharging && trend >= 0.03f) {
+        batteryCharging = true;
+        battCalibratedThisCharge = false;
+        Serial.println(F("🔌 Battery: charging (rising)"));
+      } else if (batteryCharging && trend <= -0.02f) {
+        batteryCharging = false;
+        Serial.println(F("🔋 Battery: on battery (falling)"));
+      }
+    }
+    maybeCalibrateBattery(smoothedVoltage);
+
+    cachedBatteryVoltage = smoothedVoltage;
     batteryVoltageSampled = true;
 
-    // Disable the divider between samples so its resistor
-    // path does not continuously drain the battery.
-    digitalWrite(ADC_CTRL, adcOnLevel == LOW ? HIGH : LOW);
-    
-    // Log only when the reading moves noticeably, not on every sample
     static float loggedVoltage = -1.0f;
-    if (loggedVoltage < 0.0f || fabsf(voltage - loggedVoltage) >= 0.05f) {
-      loggedVoltage = voltage;
-      if (voltage < 0.1) {
-        Serial.println(F("🔋 No battery voltage (running on USB, or check the battery lead)"));
-      } else if (voltage < 3.0) {
-        Serial.println(F("⚠️  Warning: Voltage < 3.0V - battery critically low"));
-      }
-      Serial.println("Battery: Raw=" + String(rawVoltage, 2) + "V Smoothed=" + String(voltage, 2) + "V");
+    if (loggedVoltage < 0.0f || fabsf(smoothedVoltage - loggedVoltage) >= 0.05f) {
+      loggedVoltage = smoothedVoltage;
+      if (smoothedVoltage < 0.1) Serial.println(F("🔋 No battery voltage (running on USB, or check the battery lead)"));
+      Serial.println("Battery: Raw=" + String(rawVoltage, 2) + "V Smoothed=" + String(smoothedVoltage, 2) + "V");
     }
-    
-    if (voltage > 4.15) {
-      Serial.println("ℹ️  Battery appears nearly full - charging LED may be off due to charge complete");
-    }
-    
-    return voltage;
+    return smoothedVoltage;
   }
 
   // Melodies are static so the non-blocking sound player can keep pointers.
@@ -1679,13 +1727,13 @@
     // Initialize battery on first loop, then sample at the target-specific cadence.
     // Not while the display is off: readings then (between light sleeps) come
     // out far too low; the next sample after waking catches up.
-    if (cachedBatteryPct < 0 || (!isDisplayOff && now - lastBatteryCheck >= BATTERY_CHECK_INTERVAL)) {
+    if (cachedBatteryPct < 0 || ((!isDisplayOff || batteryCharging) && now - lastBatteryCheck >= BATTERY_CHECK_INTERVAL)) {
       cachedBatteryPct = getBatteryPercentage();
       lastBatteryCheck = now;
       logBatteryTrend(now);
       
       // Trigger low battery warning at 10% (only once per charge cycle)
-      if (cachedBatteryPct <= 10 && batteryPresent() && !lowBatteryAlertPlayed && !isLowBatteryWarningActive) {
+      if (cachedBatteryPct <= 10 && batteryPresent() && !batteryCharging && !lowBatteryAlertPlayed && !isLowBatteryWarningActive) {
         Serial.println("🔋 LOW BATTERY WARNING - waking display to show warning");
         
         wakeForNotification();
@@ -1711,7 +1759,7 @@
     // This ensures button press always wakes device for full timeout period
     // Not when no battery reads at all: that's USB power with no battery, and
     // shutting the radio off there only breaks syncing and multiplayer.
-    if (cachedBatteryPct <= 5 && batteryPresent() && !isDisplayOff && !isLowBatteryWarningActive) {
+    if (cachedBatteryPct <= 5 && batteryPresent() && !batteryCharging && !isDisplayOff && !isLowBatteryWarningActive) {
       // Only force low-power if we've already gone through the screensaver timeout
       // (i.e., user hasn't pressed a button recently)
       if (!notificationActive && !inMenuMode && now - lastButtonPress > SCREENSAVER_DISPLAY_OFF_TIMEOUT) {
@@ -2473,7 +2521,9 @@
     // scheduled job (poll / decay tick / battery sample). Buttons wake via
     // GPIO. RAM is retained. Wokwi cannot validate current draw.
 #ifndef WOKWI_SIMULATOR
-    if (isDisplayOff && WiFi.getMode() == WIFI_OFF && !soundBusy() && !netWorkerBusy()) {
+    // On USB (charging) there's no battery to save: stay awake, so the
+    // battery keeps being measured and the charge shows when it's woken.
+    if (isDisplayOff && WiFi.getMode() == WIFI_OFF && !soundBusy() && !netWorkerBusy() && !batteryCharging) {
       unsigned long sleepMs = msUntilNextScheduledJob(millis());
       esp_sleep_enable_timer_wakeup((uint64_t)sleepMs * 1000ULL);
       // An intentional sleep can exceed the 15 s task-watchdog timeout:
