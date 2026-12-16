@@ -10,9 +10,17 @@
 #include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <mbedtls/base64.h>
+// Crypto: the legacy mbedtls API where the core still has it (arduino-esp32
+// 3.x); PSA Crypto where it doesn't (4.x, mbedtls 4 made the legacy headers
+// private). Either way: SHA-256 and an ECDSA P-256 signature check.
+#if __has_include(<mbedtls/sha256.h>)
+#define OTA_LEGACY_MBEDTLS 1
 #include <mbedtls/pk.h>
 #include <mbedtls/sha256.h>
+#else
+#define OTA_LEGACY_MBEDTLS 0
+#include <psa/crypto.h>
+#endif
 
 // config.cpp
 const char *ganamosBaseUrl();
@@ -60,24 +68,124 @@ static bool hexEquals(const uint8_t *hash, const String &hex) {
   return hex.equalsIgnoreCase(buf);
 }
 
+// Base64 (standard alphabet, padding optional); false on anything else
+static bool base64Decode(const char *in, size_t inLen, uint8_t *out, size_t outCap, size_t &outLen) {
+  uint32_t acc = 0;
+  int bits = 0;
+  outLen = 0;
+  for (size_t i = 0; i < inLen; i++) {
+    char c = in[i];
+    int v;
+    if (c >= 'A' && c <= 'Z') v = c - 'A';
+    else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') v = c - '0' + 52;
+    else if (c == '+') v = 62;
+    else if (c == '/') v = 63;
+    else if (c == '=' || c == '\n' || c == '\r') continue;
+    else return false;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (outLen >= outCap) return false;
+      out[outLen++] = (uint8_t)(acc >> bits);
+    }
+  }
+  return true;
+}
+
+// ----- SHA-256, streamed -----
+struct OtaHash {
+#if OTA_LEGACY_MBEDTLS
+  mbedtls_sha256_context ctx;
+  bool begin() { mbedtls_sha256_init(&ctx); return mbedtls_sha256_starts(&ctx, 0) == 0; }
+  bool update(const uint8_t *d, size_t n) { return mbedtls_sha256_update(&ctx, d, n) == 0; }
+  bool finish(uint8_t out[32]) { bool ok = mbedtls_sha256_finish(&ctx, out) == 0; mbedtls_sha256_free(&ctx); return ok; }
+  void abort() { mbedtls_sha256_free(&ctx); }
+#else
+  psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+  bool begin() { return psa_crypto_init() == PSA_SUCCESS && psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS; }
+  bool update(const uint8_t *d, size_t n) { return psa_hash_update(&op, d, n) == PSA_SUCCESS; }
+  bool finish(uint8_t out[32]) { size_t len = 0; return psa_hash_finish(&op, out, 32, &len) == PSA_SUCCESS && len == 32; }
+  void abort() { psa_hash_abort(&op); }
+#endif
+};
+
+#if !OTA_LEGACY_MBEDTLS
+// DER ECDSA signature -> raw r||s (32 bytes each), as PSA wants it
+static bool derSignatureToRaw(const uint8_t *der, size_t len, uint8_t raw[64]) {
+  size_t i = 0;
+  if (len < 8 || der[i++] != 0x30) return false;
+  size_t seqLen = der[i++];
+  if (seqLen & 0x80) {  // long form (only 0x81 can occur here)
+    if (seqLen != 0x81 || i >= len) return false;
+    seqLen = der[i++];
+  }
+  if (i + seqLen != len) return false;
+  for (int part = 0; part < 2; part++) {
+    if (i + 2 > len || der[i++] != 0x02) return false;
+    size_t n = der[i++];
+    if (n == 0 || i + n > len) return false;
+    const uint8_t *v = der + i;
+    i += n;
+    while (n > 32 && *v == 0) { v++; n--; }  // drop sign padding
+    if (n > 32) return false;
+    memset(raw + part * 32, 0, 32 - n);
+    memcpy(raw + part * 32 + (32 - n), v, n);
+  }
+  return i == len;
+}
+
+// PEM public key (SubjectPublicKeyInfo, P-256) -> the 65-byte uncompressed point
+static bool pemToPoint(const char *pem, uint8_t point[65]) {
+  const char *begin = strstr(pem, "-----BEGIN PUBLIC KEY-----");
+  const char *end = strstr(pem, "-----END PUBLIC KEY-----");
+  if (!begin || !end || end <= begin) return false;
+  begin += strlen("-----BEGIN PUBLIC KEY-----");
+  uint8_t der[128];
+  size_t derLen = 0;
+  if (!base64Decode(begin, end - begin, der, sizeof(der), derLen) || derLen < 65) return false;
+  // A P-256 key ends with its point: 0x04 then X and Y
+  if (der[derLen - 65] != 0x04) return false;
+  memcpy(point, der + derLen - 65, 65);
+  return true;
+}
+#endif
+
 // The owner's signature over the manifest, checked with the built-in key
 static bool signatureOk(const OtaOffer &o) {
   if (!OTA_PUBLIC_KEY_PEM[0]) return false;
   String manifest = "satoshipet-fw|" + o.version + "|" + String(o.code) + "|" + String(o.size) + "|" + o.sha256;
   manifest.toLowerCase();
-  uint8_t hash[32];
-  if (mbedtls_sha256((const uint8_t *)manifest.c_str(), manifest.length(), hash, 0) != 0) return false;
   uint8_t sig[160];
   size_t sigLen = 0;
-  if (mbedtls_base64_decode(sig, sizeof(sig), &sigLen, (const uint8_t *)o.signature.c_str(), o.signature.length()) != 0) {
-    return false;
-  }
+  if (!base64Decode(o.signature.c_str(), o.signature.length(), sig, sizeof(sig), sigLen) || sigLen < 8) return false;
+#if OTA_LEGACY_MBEDTLS
+  uint8_t hash[32];
+  OtaHash h;
+  if (!h.begin() || !h.update((const uint8_t *)manifest.c_str(), manifest.length()) || !h.finish(hash)) return false;
   mbedtls_pk_context pk;
   mbedtls_pk_init(&pk);
   bool ok = mbedtls_pk_parse_public_key(&pk, (const uint8_t *)OTA_PUBLIC_KEY_PEM, sizeof(OTA_PUBLIC_KEY_PEM)) == 0 &&
             mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof(hash), sig, sigLen) == 0;
   mbedtls_pk_free(&pk);
   return ok;
+#else
+  uint8_t point[65], raw[64];
+  if (!pemToPoint(OTA_PUBLIC_KEY_PEM, point) || !derSignatureToRaw(sig, sigLen, raw)) return false;
+  if (psa_crypto_init() != PSA_SUCCESS) return false;
+  psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_bits(&attr, 256);
+  psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
+  psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+  psa_key_id_t key = 0;
+  if (psa_import_key(&attr, point, sizeof(point), &key) != PSA_SUCCESS) return false;
+  bool ok = psa_verify_message(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), (const uint8_t *)manifest.c_str(),
+                               manifest.length(), raw, sizeof(raw)) == PSA_SUCCESS;
+  psa_destroy_key(key);
+  return ok;
+#endif
 }
 
 static void downloadTask(void *) {
@@ -87,14 +195,13 @@ static void downloadTask(void *) {
   uint8_t *buf = (uint8_t *)malloc(4096);
   WiFiClientSecure *client = new WiFiClientSecure();
   HTTPClient *http = new HTTPClient();
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  mbedtls_sha256_starts(&sha, 0);
+  OtaHash sha;
+  bool hashing = sha.begin();
   uint32_t got = 0;
   unsigned long started = millis();
 
   do {
-    if (!buf || !client || !http || !s_target) break;
+    if (!buf || !client || !http || !s_target || !hashing) break;
     client->setCACert(ganamosRootCAs());
     client->setHandshakeTimeout(10);
     if (!http->begin(*client, String(ganamosBaseUrl()) + s_job.path)) break;
@@ -125,7 +232,7 @@ static void downloadTask(void *) {
       int n = stream->readBytes(buf, min(avail, want));
       if (n <= 0) continue;
       lastData = millis();
-      mbedtls_sha256_update(&sha, buf, n);
+      if (!sha.update(buf, n)) break;
       if (esp_ota_write(handle, buf, n) != ESP_OK) break;
       got += n;
     }
@@ -135,8 +242,8 @@ static void downloadTask(void *) {
       break;
     }
     uint8_t hash[32];
-    mbedtls_sha256_finish(&sha, hash);
-    if (!hexEquals(hash, s_job.sha256)) {
+    hashing = false;
+    if (!sha.finish(hash) || !hexEquals(hash, s_job.sha256)) {
       Serial.println(F("OTA: the file doesn't match its checksum; thrown away"));
       break;
     }
@@ -153,7 +260,7 @@ static void downloadTask(void *) {
   } while (false);
 
   if (began) esp_ota_abort(handle);
-  mbedtls_sha256_free(&sha);
+  if (hashing) sha.abort();
   if (http) { http->end(); delete http; }
   if (client) { client->stop(); delete client; }
   free(buf);
