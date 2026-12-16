@@ -17,7 +17,7 @@
 #include <Arduino.h>
 
 static const int NET_MAX_REQUESTS = 12;
-static const int NET_MAX_HEADERS = 7;
+static const int NET_MAX_HEADERS = 12;  // the config request can send 9
 
 // What a batch is for; netWorkerPoll() can be limited to some kinds.
 enum NetKind : uint8_t {

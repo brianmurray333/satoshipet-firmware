@@ -19,6 +19,8 @@
 #include "fact_art.h"
 #include "menu_icons.h"
 #include "net_worker.h"
+#include "ota_update.h"
+#include "version.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -667,6 +669,7 @@
     // Never pull the radio out from under a background request: it stops
     // after the one in progress (a few seconds at most)
     netWorkerStopAndWait(12000, soundUpdate);
+    otaCancel();                 // a firmware download starts over later
     netWorkerResetConnection();  // its kept-open connection dies with the radio
     ganamosHttpReset();
     WiFi.disconnect(true);
@@ -1127,7 +1130,8 @@
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
     Serial.begin(115200);
-    Serial.println(F("Satoshi Pet boot"));
+    Serial.println(F("Satoshi Pet boot, firmware " FIRMWARE_VERSION));
+    otaBegin();  // a new firmware that keeps failing goes back to the old one here
 
     // Track WiFi link state from driver events (non-blocking connect logic).
     WiFi.onEvent(onWifiEvent);
@@ -1147,6 +1151,19 @@
     
     // Splash: the logo with twinkles, "Fix your community", a spinning coin
     playBootSplash(display);
+    {
+      String updatedTo;
+      if (otaJustUpdated(updatedTo)) {
+        display.clear();
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.setFont(ArialMT_Plain_16);
+        display.drawString(64, 14, "Updated!");
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 36, "Firmware " + updatedTo);
+        display.display();
+        delay(1800);
+      }
+    }
     
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
@@ -1359,6 +1376,7 @@
   // Hands a sync to the worker. False if it can't go now (try again later).
   bool startConfigSync() {
     if (syncInFlight) return true;
+    if (otaBusy()) return false;  // a firmware download is using the connection
     NetBatch *batch = new NetBatch();
     batch->kind = NET_KIND_SYNC;
     batch->onDone = syncApply;
@@ -1392,7 +1410,7 @@
     struct IdleRadioCleanup {
       bool wasSleeping;
       ~IdleRadioCleanup() {
-        if (wasSleeping) {
+        if (wasSleeping && !otaBusy()) {  // a firmware download keeps it (see loop)
           wifiRadioOff();
         }
       }
@@ -1469,6 +1487,7 @@
     }
 
     consecutiveConfig404s = 0;
+    otaMarkHealthy();  // after an update: this firmware reaches the server, it's good
     static int lastBalance = ganamosConfig.balance;
 
     // Sync economy: update local balance from server and sync pending spends
@@ -1816,7 +1835,7 @@
       
       // Disconnect WiFi to save significant power. A sync that is still
       // connecting or running turns the radio off itself when it finishes.
-      if (!syncPending && !syncInFlight) {
+      if (!syncPending && !syncInFlight && !otaBusy()) {
         wifiRadioOff();
       }
   #ifdef DEBUG_LOGGING
@@ -2517,6 +2536,17 @@
       }
     }
     
+    // Firmware updates: download while the pet sleeps, install when idle
+    if (isPaired) {
+      otaService(isDisplayOff, millis() - lastButtonPress, isQuietHours(), cachedBatteryPct, batteryCharging);
+    }
+    // Asleep with the radio still on and nothing using it (e.g. a firmware
+    // download just finished): off, so the CPU can light-sleep
+    if (isDisplayOff && WiFi.getMode() != WIFI_OFF && !syncPending && !syncInFlight && !wifiConnecting &&
+        !otaBusy() && !netWorkerBusy()) {
+      wifiRadioOff();
+    }
+
     // When both OLED and radio are off, light-sleep the CPU until the next
     // scheduled job (poll / decay tick / battery sample). Buttons wake via
     // GPIO. RAM is retained. Wokwi cannot validate current draw.

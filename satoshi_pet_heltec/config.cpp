@@ -1,4 +1,6 @@
 #include "config.h"
+#include "version.h"
+#include "ota_update.h"
 #include "game_time.h"
 #include "ca_roots.h"
 #include "economy.h"
@@ -515,6 +517,9 @@ static void configRequestHeaders(AddHeader add) {
   }
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) add("X-Game-Secret-Claim", gameSecret());
+  // Our version: the server offers a newer signed release (ota_update.h)
+  add("X-Firmware-Version", String(FIRMWARE_VERSION));
+  add("X-Firmware-Code", String(FIRMWARE_VERSION_CODE));
 }
 
 static bool requestConfigOnce(HTTPClient& http, const String& path) {
@@ -564,7 +569,7 @@ static void configFilter(JsonDocument &filter) {
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms",
     // Read below too: a field missing here is dropped before parsing
-    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor"
+    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -650,6 +655,8 @@ static bool applyConfigDoc(JsonDocument &doc) {
   if (config["gameSecretAccepted"].is<bool>()) {
     markGameSecretClaimed(config["gameSecretAccepted"].as<bool>());
   }
+  // A newer signed firmware release for this pet (downloaded while it sleeps)
+  if (config["firmware"].is<JsonObjectConst>()) otaOffer(config["firmware"].as<JsonObjectConst>());
 
   // Apply coins earned from server
   int coinsEarned = config["coinsEarnedSinceLastSync"] | 0;

@@ -32,8 +32,20 @@ jobs:
       - name: Compile
         run: |
           arduino-cli compile --fqbn esp32:esp32:heltec_wifi_kit_32_V3 \
-            --warnings default satoshi_pet_heltec 2>&1 | tee build.log
+            --warnings default --output-dir build satoshi_pet_heltec 2>&1 | tee build.log
           grep -E "Sketch uses|Global variables" build.log
+      # The app image for an over-the-air release (tools/ota/publish.py); the
+      # merged .bin is for USB flashing
+      - name: Keep the firmware file
+        if: matrix.core == '4.0.0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ github.sha }}
+          path: |
+            build/satoshi_pet_heltec.ino.bin
+            build/satoshi_pet_heltec.ino.merged.bin
+          if-no-files-found: warn
+          retention-days: 30
 
   tls-roots:
     # The firmware pins root CAs (satoshi_pet_heltec/ca_roots.h). Fail if the

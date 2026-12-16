@@ -48,3 +48,6 @@ tmp/
 temp/
 auto-push.sh
 __pycache__/
+
+# Release signing key: never commit it (tools/ota/keygen.sh keeps it in ~/.satoshipet)
+*private*.pem
