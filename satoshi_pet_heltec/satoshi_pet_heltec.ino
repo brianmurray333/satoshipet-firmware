@@ -1159,6 +1159,49 @@
     Serial.printf("Last restart: %s (code %d); unplanned restarts so far: %lu\n", why, (int)r, (unsigned long)count);
   }
 
+  // ===== An empty battery =====
+  // Below this a Wi-Fi burst (or the boot animation) can pull the cell under
+  // the board's brown-out level: it resets, boots, turns Wi-Fi on and resets
+  // again, over and over. So an empty pet says so and sleeps instead.
+  const float BATTERY_EMPTY_V = 3.30f;
+  const unsigned long EMPTY_RECHECK_MIN = 30;
+
+  // "Battery empty, plug me in", then deep sleep until a button press or the
+  // next check (a charging battery is back above the line by then).
+  void sleepUntilCharged(float volts, bool displayOn) {
+    Serial.printf("🔋 Battery empty (%.2f V): sleeping until charged\n", volts);
+    savePetStats();
+    if (WiFi.getMode() != WIFI_OFF) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+    if (!displayOn) {
+      VextON();
+      delay(50);
+      display.init();
+    }
+    setOLEDContrast(NORMAL_BRIGHTNESS);
+    display.clear();
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawRect(44, 4, 36, 18);      // an empty battery
+    display.fillRect(80, 9, 4, 8);
+    display.drawLine(49, 18, 75, 8);      // crossed out
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(64, 26, "Battery empty");
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 46, "Plug me in to charge");
+    display.display();
+    delay(3500);
+    display.clear();
+    display.display();
+    VextOFF();
+    Serial.flush();
+    // Either button wakes it (both are pulled up, pressed = low)
+    esp_sleep_enable_ext1_wakeup((1ULL << BUTTON_PIN_PRG) | (1ULL << BUTTON_PIN_EXTERNAL), ESP_EXT1_WAKEUP_ANY_LOW);
+    esp_sleep_enable_timer_wakeup((uint64_t)EMPTY_RECHECK_MIN * 60ULL * 1000000ULL);
+    esp_deep_sleep_start();
+  }
+
   void setup() {
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
@@ -1166,6 +1209,19 @@
     Serial.println(F("Satoshi Pet boot, firmware " FIRMWARE_VERSION));
     logResetReason();  // why the last run ended (crash, watchdog, low battery...)
     otaBegin();  // a new firmware that keeps failing goes back to the old one here
+
+    // An empty battery: no boot animation, no Wi-Fi (they'd brown it out and
+    // restart it in a loop); say so and sleep. Two readings, so one misread
+    // can't put a good pet to sleep. ~0 V is USB power with no battery.
+    {
+      loadBatteryScale();
+      float v1 = readBatteryVoltsNow();
+      delay(150);
+      float v2 = readBatteryVoltsNow();
+      if (v1 >= 2.5f && v2 >= 2.5f && v1 < BATTERY_EMPTY_V && v2 < BATTERY_EMPTY_V) {
+        sleepUntilCharged(max(v1, v2), false);
+      }
+    }
 
     // Track WiFi link state from driver events (non-blocking connect logic).
     WiFi.onEvent(onWifiEvent);
@@ -1807,25 +1863,13 @@
       }
     }
     
-    // Enter ultra-low-power mode only at 5% (critical battery)
-    // BUT only if user hasn't interacted recently - let normal screensaver flow handle sleep
-    // This ensures button press always wakes device for full timeout period
-    // Not when no battery reads at all: that's USB power with no battery, and
-    // shutting the radio off there only breaks syncing and multiplayer.
-    if (cachedBatteryPct <= 5 && batteryPresent() && !batteryCharging && !isDisplayOff && !isLowBatteryWarningActive) {
-      // Only force low-power if we've already gone through the screensaver timeout
-      // (i.e., user hasn't pressed a button recently)
-      if (!notificationActive && !inMenuMode && now - lastButtonPress > SCREENSAVER_DISPLAY_OFF_TIMEOUT) {
-        Serial.println("🔋 CRITICAL BATTERY (5%) - entering ultra-low-power mode");
-        isScreensaverActive = true;
-        isDisplayOff = true;
-        VextOFF();
-        syncPending = false;
-        if (!syncInFlight) wifiRadioOff();
-        // Will only wake for button press or the idle poll
-      }
+    // Empty: sleep before the battery browns the board out (which would
+    // restart it, and Wi-Fi at boot would do it again). Not on USB power with
+    // no battery (reads ~0 V), and not while charging.
+    if (cachedBatteryVoltage >= 2.5f && cachedBatteryVoltage < BATTERY_EMPTY_V && !batteryCharging) {
+      sleepUntilCharged(cachedBatteryVoltage, !isDisplayOff);
     }
-    
+
     // Reset low battery alert flag when battery charged above 20%
     if (cachedBatteryPct > 20) {
       lowBatteryAlertPlayed = false;
