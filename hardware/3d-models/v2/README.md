@@ -71,7 +71,9 @@ All parts are already oriented for printing (outside face down, no supports need
 4. Put the battery in the back half with its **wire end toward the keyring** (the end with the single
    centre stop); the leads leave through either open corner. A thin foam pad on top keeps it from
    rattling. Plug it in.
-5. Snap the halves together and thread the keyring through the corner tube. On each long side a
+5. Snap the halves together and wind a 20–25 mm split ring through the keyring tunnel: both of its
+   openings are on the keyring end wall, one in each half, so the ring also holds the halves
+   together at that corner. On each long side a
    20 mm stretch of the back half's lip is a beam (freed from the ledge above by a thin slot) that
    bows inward as the halves close; a bump in its middle clicks into a groove in the front. Try
    `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.7); too soft: raise it.

@@ -173,9 +173,11 @@ win_chamfer = true;            // 45 deg bevel out to the front face
 
 /* ---------- other parts ---------- */
 key_c   = [6, 6.6];  key_d = 4.5; key_od = 9;    // keyring column through both halves (solid with RING_TUNNEL)
-// Keyring tunnel: a curved channel for a split ring that goes in through the
-// back face and comes out of the keyring end wall below the seam, so the ring
-// holds both halves together at that corner (a tug can't peel them apart).
+// Keyring tunnel: a curved channel for a split ring. With TUN_END both of its
+// openings are on the keyring end wall, one below the seam and one above it;
+// without, it goes in through the back face and comes out of the end wall
+// below the seam. Either way the ring holds both halves together at that
+// corner (a tug can't peel them apart).
 // It follows the ring's own curve (a split ring is a rigid circle), so a
 // 20-25 mm ring with ~1.5 mm wire winds through it. It runs beside the
 // corner post, clear of it and of the buzzer.
@@ -184,8 +186,13 @@ ring_r   = 10;     // curve radius: a 20 mm ring
 tun_d    = 3.6;    // channel (1.5 mm wire + room to wind)
 tun_wall = 1.1;    // wall around the channel where it crosses the cavity
 tun_x    = 7.8;    // across: the channel's plane
-tun_in_y = 5.0;    // where it enters the back face, from the keyring end
-tun_out_z = 6.5;   // where it leaves the end wall, from the front face (seam at split)
+TUN_END  = true;   // both openings on the end wall (false: one on the back face)
+tun_lo_z = 3.8;    // TUN_END: the openings' centres on the end wall, from the front face.
+tun_hi_z = 20.2;   // As far apart as the face allows (pebble edges round off 3 mm), so
+                   // the ring's curve reaches ~4.3 mm in, leaving ~2.5 mm of wall in
+                   // front of the channel where a tug on the ring pulls
+tun_in_y = 5.0;    // !TUN_END: where it enters the back face, from the keyring end
+tun_out_z = 6.5;   // !TUN_END: where it leaves the end wall, from the front face (seam at split)
 tun_seam_gap = 0.15; // the back half's sleeve stops this far above the seam
                                                  // (hole 5.5 -> 4.5 to make room for the corner post; still takes a split ring)
 // Corner locating post: a thick crescent on the back half that drops into a
@@ -397,10 +404,11 @@ module key_beam_groove() {
       linear_extrude(kb_bump_len + 1) mirror([1, 0]) translate([0, -beam_preload]) beam_profile_2d(0.1, kb_bump);
 }
 
-// Keyring tunnel: an arc of radius ring_r in the plane x = tun_x, from the
-// back face (y = tun_in_y) to the end wall (z = tun_out_z)
-tun_p1 = [tun_in_y, T];
-tun_p2 = [0, tun_out_z];
+// Keyring tunnel: an arc of radius ring_r in the plane x = tun_x, between two
+// points on the end wall (TUN_END), or from the back face (y = tun_in_y) to the
+// end wall (z = tun_out_z). Points are [y, z].
+tun_p1 = TUN_END ? [0, tun_hi_z] : [tun_in_y, T];
+tun_p2 = TUN_END ? [0, tun_lo_z] : [0, tun_out_z];
 tun_ch = norm(tun_p2 - tun_p1);
 tun_u  = (tun_p2 - tun_p1) / tun_ch;
 tun_c  = (tun_p1 + tun_p2) / 2 + sqrt(ring_r * ring_r - tun_ch * tun_ch / 4) * [tun_u[1], -tun_u[0]];  // ring centre, outside the corner
