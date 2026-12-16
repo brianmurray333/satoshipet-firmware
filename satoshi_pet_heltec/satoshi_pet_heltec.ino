@@ -2410,9 +2410,18 @@
                     bool played;
                     char title[24];
                     if (game == 1) {
-                      int streak = 0;
-                      handlePickleballPractice(display, firstRound, &streak, &played);
-                      snprintf(title, sizeof(title), "Rally over: %d", streak);
+                      // Costs coins like every game; charged once the rally
+                      // has started (nobody pressing Ready costs nothing)
+                      extern void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available);
+                      if (getLocalCoins() < ganamosConfig.gameCost) {
+                        renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, getLocalCoins());
+                        played = false;
+                      } else {
+                        int streak = 0;
+                        handlePickleballPractice(display, firstRound, &streak, &played);
+                        if (played) spendCoinsLocal(ganamosConfig.gameCost, "pickleball");
+                        snprintf(title, sizeof(title), "Rally over: %d", streak);
+                      }
                     } else {
                       // 0: not enough coins (that screen was shown)
                       played = (game == 0 ? handleLightningGame(display) : handleSatCatcherGame(display)) > 0;

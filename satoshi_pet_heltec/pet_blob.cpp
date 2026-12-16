@@ -10,6 +10,10 @@
 #include <esp_task_wdt.h>
 #include "pet_blob.h"
 #include "config.h"
+#include <time.h>
+// config.cpp: quiet hours (the pet sleeps through them: no decay)
+bool isQuietHourNow(int hour);
+void quietHoursRange(int &start, int &end);
 #include <WiFi.h>
 #include "economy.h"
 extern void wakeForNotification();
@@ -328,8 +332,37 @@ static void drawEatenFood(SSD1306Wire &display, int x, int y) {
   }
 }
 
+// The price of a food (server-set, else built in)...
+static int foodPrice(int foodIndex) {
+  int i = clampFoodIndex(foodIndex);
+  int c = economyConfig.foodCost[i];
+  return c > 0 ? c : getFoodOption(i).coinCost;
+}
+
+// ...charged only for the fullness it actually adds: a feast at 75 full adds
+// 25 and costs a quarter (rounded up to 10 coins). 0 when already full.
+static int foodCharge(int foodIndex) {
+  const FoodOption &o = getFoodOption(foodIndex);
+  int gain = min(o.fullnessPercent, 100 - petStats.fullness);
+  if (gain <= 0 || o.fullnessPercent <= 0) return 0;
+  long c = ((long)foodPrice(foodIndex) * gain + o.fullnessPercent - 1) / o.fullnessPercent;
+  return (int)(((c + 9) / 10) * 10);
+}
+
+static int lastFeedCharge = 0;
+
+// A paid job: happiness up (the payment celebration plays as well)
+void petJobDone() {
+  int before = petStats.happiness;
+  petStats.happiness = min(100, petStats.happiness + economyConfig.jobHappiness);
+  if (petStats.happiness != before) {
+    Serial.printf("Job done: happiness %d -> %d\n", before, petStats.happiness);
+    savePetStats();
+  }
+}
+
 int getFoodCostByIndex(int foodIndex) {
-  return getFoodOption(foodIndex).coinCost;
+  return foodCharge(foodIndex);
 }
 
 int getFoodFullnessPercent(int foodIndex) {
@@ -1205,9 +1238,26 @@ PetStats petStats = {50, 50, 0, 0}; // happiness, fullness, lastUpdate, lastActi
 static float hungerDecayRemainder = 0.0f;
 static float happinessDecayRemainder = 0.0f;
 
-static void applyDecayForMilliseconds(unsigned long elapsedMs) {
+// The pet sleeps through quiet hours: no decay then. awakeFraction scales a
+// span of time to its awake part (1 = all awake).
+static float quietFractionOfDay() {
+  int qs, qe;
+  quietHoursRange(qs, qe);
+  int hours = qe >= qs ? qe - qs : 24 - qs + qe;
+  return constrain(hours, 0, 20) / 24.0f;
+}
+
+static bool quietNow() {
+  time_t now = time(nullptr);
+  if (now < 1600000000) return false;  // clock not set: decay as usual
+  struct tm t;
+  localtime_r(&now, &t);
+  return isQuietHourNow(t.tm_hour);
+}
+
+static void applyDecayForMilliseconds(unsigned long elapsedMs, float awakeFraction = 1.0f) {
   if (elapsedMs == 0) return;
-  const float days = (float)elapsedMs / 86400000.0f;
+  const float days = (float)elapsedMs / 86400000.0f * awakeFraction;
   hungerDecayRemainder += economyConfig.hungerDecayPer24h * days;
   happinessDecayRemainder += economyConfig.happinessDecayPer24h * days;
 
@@ -1269,7 +1319,13 @@ static bool tryApplyOfflineDecay() {
   // More than 30 days already takes both meters to zero at current rates;
   // cap the conversion so seconds-to-milliseconds cannot overflow uint32_t.
   const unsigned long cappedSeconds = min((unsigned long)elapsedSeconds, 30UL * 86400UL);
-  applyDecayForMilliseconds(cappedSeconds * 1000UL);
+  // Only the awake part of that time counts (no decay in quiet hours)
+  applyDecayForMilliseconds(cappedSeconds * 1000UL, 1.0f - quietFractionOfDay());
+  // Switched off for a long time (a holiday): the pet comes back hungry and a
+  // bit sad, not at zero
+  const int OFFLINE_FLOOR = 15;
+  if (oldFullness > OFFLINE_FLOOR) petStats.fullness = max(petStats.fullness, OFFLINE_FLOOR);
+  if (oldHappiness > OFFLINE_FLOOR) petStats.happiness = max(petStats.happiness, OFFLINE_FLOOR);
   Serial.printf("Pet stats: offline %ld min; fullness %d -> %d, happiness %d -> %d\n",
                 elapsedSeconds / 60, oldFullness, petStats.fullness, oldHappiness, petStats.happiness);
   return true;
@@ -1293,7 +1349,7 @@ void updatePetStats(int newBalance, int oldBalance) {
     int oldHappiness = petStats.happiness;
 
     bool dirty = tryApplyOfflineDecay();
-    applyDecayForMilliseconds(elapsedMs);
+    if (!quietNow()) applyDecayForMilliseconds(elapsedMs);  // asleep in quiet hours
     
     petStats.lastUpdate = now;
     
@@ -2369,12 +2425,24 @@ static void fedFrame(SSD1306Wire &display, unsigned long t, void *ctx) {
   }
   if (t > 1400) {
     uiCoin(display, 81, 55);
-    display.drawString(89, 49, "-" + uiCommas(option.coinCost));
+    display.drawString(89, 49, "-" + uiCommas(lastFeedCharge));
   }
   display.display();
 }
 
 // Couldn't feed for another reason (the coins couldn't be spent): a sad face
+static void alreadyFullFrame(SSD1306Wire &display, unsigned long t, void *) {
+  display.clear();
+  uiFace(display, 22, 30 + (int)(2 * sinf(t / 250.0f)), 17, true);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(48, 6, "So full!");
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(48, 28, "No room for more.");
+  display.drawString(48, 40, "Nothing spent");
+  display.display();
+}
+
 static void feedFailedFrame(SSD1306Wire &display, unsigned long t, void *) {
   (void)t;
   display.clear();
@@ -2396,7 +2464,11 @@ void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool ha
     soundPlay(YUM_TUNE, sizeof(YUM_TUNE) / sizeof(YUM_TUNE[0]));
     uiAnimate(display, 3600, fedFrame, &c);
   } else if (!hadEnoughCoins) {
-    showNotEnoughCoins(display, getFoodOption(foodIndex).coinCost, getLocalCoins());
+    showNotEnoughCoins(display, foodCharge(foodIndex), getLocalCoins());
+  } else if (petStats.fullness >= 100) {
+    // Nothing to eat for: nothing was spent
+    soundPlay(AWW_TUNE, sizeof(AWW_TUNE) / sizeof(AWW_TUNE[0]));
+    uiAnimate(display, 2200, alreadyFullFrame, nullptr);
   } else {
     soundPlay(AWW_TUNE, sizeof(AWW_TUNE) / sizeof(AWW_TUNE[0]));
     uiAnimate(display, 2500, feedFailedFrame, nullptr);
@@ -2442,7 +2514,8 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned lo
     int hop = t < 300 ? (int)(-8 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
     display.drawXbm(72, hop, 48, 48, option.bitmap);
     uiCoin(display, 74, 57);
-    display.drawString(81, 51, uiCommas(option.coinCost));
+    int charge = foodCharge(clampFoodIndex(selectedFood));
+    display.drawString(81, 51, charge ? uiCommas(charge) : String("Full"));
     int pips = option.fullnessPercent >= 100 ? 4 : option.fullnessPercent >= 50 ? 3
              : option.fullnessPercent >= 25 ? 2 : 1;
     for (int k = 0; k < 4; k++) {
@@ -2530,7 +2603,11 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
 
 bool handleFeedPet(int foodIndex) {
   const FoodOption& option = getFoodOption(foodIndex);
-  int foodCost = option.coinCost;
+  int foodCost = foodCharge(foodIndex);
+  if (foodCost <= 0) {
+    Serial.println("Already full: not fed, nothing spent");
+    return false;
+  }
   
   // Check if we have enough coins (use local balance for offline support)
   extern int getLocalCoins();
@@ -2545,6 +2622,7 @@ bool handleFeedPet(int foodIndex) {
   bool success = spendCoinsLocal(foodCost, "feed");
   
   if (success) {
+    lastFeedCharge = foodCost;
     int oldFullness = petStats.fullness;
     lastFeedFullnessBefore = oldFullness;
     int fullnessIncrease = option.fullnessPercent;

@@ -1471,6 +1471,14 @@ static int waitForRematchRoom(SSD1306Wire &d, uint8_t game, const char *host, ui
 
 int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *joinRoomId) {
   if (exitTo) *exitTo = FRIENDS_EXIT_HOME;
+  // Every game costs coins (the pet's happiness), multiplayer too; a bet is
+  // real sats on top. Charged when a game starts.
+  extern int getLocalCoins();
+  extern void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available);
+  if (getLocalCoins() < ganamosConfig.gameCost) {
+    renderInsufficientCoinsForGame(d, ganamosConfig.gameCost, getLocalCoins());
+    return 0;
+  }
   bool startedWifi = false;
   if (!wifiReady()) {
     showMessage(d, "Connecting WiFi...", nullptr, 10);
@@ -1635,6 +1643,8 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
     }
     bool again = false;
     if (isStatus(room, "playing")) {
+      extern bool spendCoinsLocal(int amount, const char *action);
+      spendCoinsLocal(ganamosConfig.gameCost, room.game == GAME_PICKLEBALL ? "pickleball" : "game");
       bonus += room.game == GAME_PICKLEBALL ? playPickleball(d, room, again) : playTurns(d, room, again);
     } else if (isStatus(room, "finished")) {
       if (room.game != GAME_PICKLEBALL) bonus += showTurnResults(d, room, again);

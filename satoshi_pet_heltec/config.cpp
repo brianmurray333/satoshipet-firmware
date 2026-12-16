@@ -25,7 +25,7 @@ GanamosConfig ganamosConfig = {
   "",          // lastMessageType
   "",          // lastPostTitle
   "",          // lastSenderName
-  100,         // gameCost (default: 100 coins per game)
+  150,         // gameCost (coins per game, every game; the server sets it)
   15,          // gameReward (default: 15 happiness per game)
   "",          // lastRejectionId
   "",          // rejectionMessage
@@ -128,8 +128,10 @@ static void assignIfChanged(String& dst, JsonVariantConst value) {
 
 // Safe offline defaults match the live server configuration.
 EconomyConfig economyConfig = {
-  40.0,        // hungerDecayPer24h
-  25.0         // happinessDecayPer24h
+  40.0,               // hungerDecayPer24h
+  25.0,               // happinessDecayPer24h
+  {200, 500, 1800},   // foodCost: snack +10, meal +25, feast +100
+  10                  // jobHappiness
 };
 
 // Jobs data - cached from server
@@ -569,7 +571,7 @@ static void configFilter(JsonDocument &filter) {
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms",
     // Read below too: a field missing here is dropped before parsing
-    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware"
+    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -620,7 +622,16 @@ static bool applyConfigDoc(JsonDocument &doc) {
   assignIfChanged(ganamosConfig.lastPostTitle, config["lastPostTitle"]);
   assignIfChanged(ganamosConfig.lastSenderName, config["lastSenderName"]);
   // Pet care costs (with defaults)
-  ganamosConfig.gameCost = config["gameCost"] | 100;
+  ganamosConfig.gameCost = constrain((int)(config["gameCost"] | 150), 0, 100000);
+  // Food prices: snack, meal, feast (absent on older servers: keep ours)
+  JsonArrayConst foodCosts = config["foodCosts"].as<JsonArrayConst>();
+  if (!foodCosts.isNull() && foodCosts.size() == 3) {
+    for (int i = 0; i < 3; i++) {
+      int c = foodCosts[i] | 0;
+      if (c > 0 && c <= 100000) economyConfig.foodCost[i] = c;
+    }
+  }
+  if (config["jobHappiness"].is<int>()) economyConfig.jobHappiness = constrain(config["jobHappiness"].as<int>(), 0, 100);
   ganamosConfig.gameReward = config["gameReward"] | 15;
 
   // Parse fix rejection data
@@ -676,7 +687,11 @@ static bool applyConfigDoc(JsonDocument &doc) {
       String kind = c["kind"] | "";
       String title = c["title"] | "";
       if (amount <= 0) continue;
-      if (kind == "fix") queueCreditCelebration(amount, title.length() ? "fix: " + title : String());
+      if (kind == "fix") {
+        queueCreditCelebration(amount, title.length() ? "fix: " + title : String());
+        extern void petJobDone();
+        petJobDone();  // a job done cheers the pet up
+      }
       else if (kind == "transfer") queueCreditCelebration(amount, title.length() ? "sent from " + title : String());
       else if (kind == "other") queueCreditCelebration(amount, title);
     }
