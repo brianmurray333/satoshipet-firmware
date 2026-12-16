@@ -25,7 +25,7 @@ GanamosConfig ganamosConfig = {
   "",          // lastMessageType
   "",          // lastPostTitle
   "",          // lastSenderName
-  150,         // gameCost (coins per game, every game; the server sets it)
+  150,         // gameCost (coins per solo game; multiplayer is free; the server sets it)
   15,          // gameReward (default: 15 happiness per game)
   "",          // lastRejectionId
   "",          // rejectionMessage
