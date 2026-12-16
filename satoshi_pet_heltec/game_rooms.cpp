@@ -501,10 +501,11 @@ static bool confirmBet(SSD1306Wire &d, uint16_t bet, int32_t balance) {
 
 // Bet for a new room. Returns LIST_BACK for Back, LIST_TIMEOUT when nothing
 // was picked in 30 s.
+// The bet for a new room (10 to 500 sats; a free room needs no picking).
 static int pickBet(SSD1306Wire &d, int32_t balance) {
   static const uint16_t BETS[] = {0, 10, 50, 100, 500};
   const int N = 5;  // plus Back
-  int idx = 0;
+  int idx = 1;      // Free isn't offered: "Start a room" is the free game
   unsigned long lastInput = millis(), pickedAt = millis();
   holdPressSwallow();
   while (millis() - lastInput < 30000) {
@@ -558,7 +559,7 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
     d.display();
     if (ev == PRESS_TAP) {
       lastInput = pickedAt = millis();
-      idx = (idx + 1) % (N + 1);
+      idx = idx >= N ? 1 : idx + 1;  // 10 .. 500, Back, round again
       playButtonChirp();
     } else if (ev == PRESS_HOLD) {
       if (idx == N) return LIST_BACK;
@@ -851,13 +852,33 @@ bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen
   return join;
 }
 
+// "Leave the room?": hold leaves, a tap (or 10 s) stays. Leaving is never a
+// hold on the lobby itself: players hold expecting to start or get ready.
+static bool confirmLeave(SSD1306Wire &d, const Room &room) {
+  holdPressSwallow();
+  String back = room.bet ? "Your " + satsText(room.bet) + " come back" : String();
+  unsigned long start = millis();
+  while (millis() - start < 10000) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    drawScreen(d, "LEAVE THE ROOM?", room.youAreHost ? "The room closes" : "You can join again",
+               back.length() ? back.c_str() : nullptr, nullptr, "Hold: leave  Tap: stay");
+    PressEvent ev = holdPressUpdate(anyButtonDown());
+    holdPressDrawBar(d, false);
+    d.display();
+    if (ev == PRESS_HOLD) return true;
+    if (ev == PRESS_TAP) { playButtonChirp(); return false; }
+    delay(25);
+  }
+  return false;
+}
+
 enum LobbyResult { LOBBY_STARTED, LOBBY_LEFT, LOBBY_ENDED };
 
 static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   const unsigned long POLL_MS = 2500;
   unsigned long lastPoll = millis();      // when the room view was last refreshed
   unsigned long lastPollSent = millis();
-  int choice = 0;  // host: 0 = Start, 1 = Leave
   bool couldStart = false;
   // Pickleball: the lobby takes turns with how to play (5 s lobby, then the
   // three how-to pages). A press brings the lobby back for a while.
@@ -883,8 +904,7 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     }
 
     bool canStart = room.youAreHost && room.count >= 2;
-    if (!canStart) choice = 1;               // Leave is the only action
-    else if (!couldStart) choice = 0;        // a friend just joined: Start first
+    if (canStart && !couldStart) soundPlay(SND_TURN, NOTES(SND_TURN), false);  // a friend just joined
     couldStart = canStart;
 
     // Screen
@@ -913,13 +933,8 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     } else {
       status = room.bet ? "Pot: " + satsText(room.pot) : String("Waiting for host");
     }
-    String foot;
-    if (room.youAreHost) {
-      foot = canStart ? (choice == 0 ? String("> Start    Leave") : String("  Start  > Leave"))
-                      : String("Hold: leave");
-    } else {
-      foot = room.bet ? String("Hold: leave, sats back") : String("Hold: leave");
-    }
+    // Hold is always "go" (start), tap is "leave" (which asks first)
+    String foot = canStart ? String("Hold: start  Tap: leave") : String("Tap: leave");
     unsigned long cycleT = (millis() - cycleStart) % (LOBBY_SHOW_MS + PB_HOWTO_PAGES * PB_HOWTO_PAGE_MS);
     bool showHowTo = room.game == GAME_PICKLEBALL && !canStart && cycleT >= LOBBY_SHOW_MS &&
                      !holdPressActive();
@@ -938,19 +953,22 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     holdPressDrawBar(d, false);
     d.display();
 
-    if (ev == PRESS_TAP && canStart) {
-      choice = 1 - choice;
-      playButtonChirp();
+    if (ev == PRESS_HOLD && canStart) {
+      drawScreen(d, title, "Starting...", nullptr, nullptr, nullptr);
+      d.display();
+      if (roomAction(room, "start") && isStatus(room, "playing")) {
+        playMenuSelectTone();
+        return LOBBY_STARTED;
+      }
+      showMessage(d, "Couldn't start", lastError, 1800);
+      lastPollSent = 0;  // refresh right away
     } else if (ev == PRESS_HOLD) {
-      if (canStart && choice == 0) {
-        drawScreen(d, title, "Starting...", nullptr, nullptr, nullptr);
-        d.display();
-        if (roomAction(room, "start") && isStatus(room, "playing")) {
-          playMenuSelectTone();
-          return LOBBY_STARTED;
-        }
-        showMessage(d, "Couldn't start", lastError, 1800);
-      } else {
+      // Nothing to start yet: say what's happening instead of leaving
+      showMessage(d, room.youAreHost ? "Waiting for a friend" : "Waiting for the host",
+                  room.youAreHost ? "to join your room" : "to start the game", 1400);
+    } else if (ev == PRESS_TAP) {
+      playButtonChirp();
+      if (confirmLeave(d, room)) {
         drawScreen(d, title, "Leaving...", nullptr, nullptr, nullptr);
         d.display();
         uint16_t bet = room.bet;
@@ -1549,19 +1567,31 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
       // With rooms open, joining one is the likely choice: list it first.
       // None open: no "Join" item leading to "No open rooms".
       const bool joinFirst = n > 0;
-      const char *withRooms[] = {joinLabel, "Start a room", "Back"};
-      const char *noRooms[] = {"Start a room", "Back"};
-      int pick = joinFirst ? runListMenu("MULTIPLAYER", withRooms, 3) : runListMenu("MULTIPLAYER", noRooms, 2);
+      // "Start a room" opens a free room at once (one step); a game with a
+      // bet is its own item, only offered when there are sats to bet.
+      const bool canBet = balance >= 10;
+      const char *options[4];
+      int count = 0;
+      if (joinFirst) options[count++] = joinLabel;
+      const int startIdx = count;
+      options[count++] = "Start a room";
+      const int betIdx = canBet ? count : -1;
+      if (canBet) options[count++] = "Start a bet game";
+      options[count++] = "Back";
+      int pick = runListMenu("MULTIPLAYER", options, count);
       if (pick < 0) {
         // Back: up to the Solo / Multiplayer list. A timeout goes home.
         if (exitTo && pick == LIST_BACK) *exitTo = FRIENDS_EXIT_BACK;
         return bonus;
       }
 
-      if (pick == (joinFirst ? 1 : 0)) {  // Start a room
+      if (pick == startIdx) {
+        if (!openRoom(d, game, 0, room)) continue;  // free: straight to the lobby
+      } else if (pick == betIdx) {
         int bet = pickBet(d, balance);
         if (bet == LIST_TIMEOUT) return bonus;
         if (bet < 0) continue;  // Back: this menu again
+        // Holding on the amount is the yes (it says "sats each, winner gets all")
         if (!openRoom(d, game, (uint16_t)bet, room)) continue;
       } else {
         if (n == 0) {
