@@ -30,6 +30,20 @@
 // FRIENDS_EXIT_GAME_LIST after a game (Leave), FRIENDS_EXIT_HOME otherwise
 // (a timeout or no connection).
 enum : uint8_t { FRIENDS_EXIT_HOME = 0, FRIENDS_EXIT_BACK, FRIENDS_EXIT_GAME_LIST };
-int runFriendsGame(SSD1306Wire &display, uint8_t game, uint8_t *exitTo = nullptr);  // game: PetGame
+// joinRoomId: go straight into that room (from an invite), if it's still open.
+int runFriendsGame(SSD1306Wire &display, uint8_t game, uint8_t *exitTo = nullptr,
+                   const char *joinRoomId = nullptr);  // game: PetGame
+
+// Invites from pets nearby: a host waiting in its open room says so over
+// ESP-NOW about once a second (runLobby). The main loop passes each
+// MSG_ROOM_INVITE packet to roomInviteHeard(), calls roomInviteService() each
+// pass (it looks the room up on the server in the background: only a room
+// this pet may join counts, with the name and bet from the server), and when
+// that returns true and the pet is free, roomInviteAsk() shows "Skippy opened
+// a Pickleball room": true means join (game and roomId are filled in).
+void roomInviteHeard(const uint8_t *data, size_t len);
+bool roomInviteService();
+bool roomInviteAsk(SSD1306Wire &display, uint8_t &game, char *roomId, size_t roomIdLen);
+void roomInviteDismiss();  // a checked invite that can't be shown now
 
 #endif

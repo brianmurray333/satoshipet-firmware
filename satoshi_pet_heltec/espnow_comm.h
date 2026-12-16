@@ -33,6 +33,7 @@ enum ESPNowMessageType : uint8_t {
   MSG_LOBBY_READY    = ESPNOW_MSG_TYPE(0x08),  // Player -> Host: player is connected via ESP-NOW
   MSG_GAME_START_ACK = ESPNOW_MSG_TYPE(0x09),  // Player -> Host: GAME_START generation received
   MSG_LIVE_SCORE     = ESPNOW_MSG_TYPE(0x0A),  // Turn games: player -> room, running score
+  MSG_ROOM_INVITE    = ESPNOW_MSG_TYPE(0x0B),  // Host -> anyone nearby: "I opened a room"
 };
 
 // Player info for ESP-NOW game
@@ -140,6 +141,16 @@ struct __attribute__((packed)) LiveScoreMessage {
   uint8_t flags;
 };
 
+// A host waiting in its open room says so to pets nearby, about once a second.
+// Only a hint: the pet that hears it looks the room up on the server (which
+// lists only rooms that pet may join) and takes the host's name and bet from
+// there, never from this packet. Older firmware drops it (unknown type).
+struct __attribute__((packed)) RoomInviteMessage {
+  uint8_t type;           // MSG_ROOM_INVITE
+  uint8_t game;           // PetGame
+  uint8_t room[16];       // the room id (a UUID)
+};
+
 // ---- Receive queue ----
 // The ESP-NOW receive callback runs in the WiFi task (core 0). It only checks
 // the packet's type/length and copies it into a FreeRTOS queue; game code
@@ -161,6 +172,9 @@ bool espnowInit();
 
 // Shut down ESP-NOW, clean up peers and discard queued packets
 void espnowDeinit();
+bool espnowIsInitialized();
+// Send to every pet in range on this channel (no peer needed)
+bool espnowSendToAll(const uint8_t *data, size_t len);
 
 // Add a peer by raw MAC bytes (uses the current WiFi channel)
 bool espnowAddPeer(const uint8_t mac[6]);

@@ -615,6 +615,7 @@
 
   // Turn the radio fully off and drop the shared TLS connection.
   void wifiRadioOff() {
+    if (espnowIsInitialized()) espnowDeinit();  // the room-invite listener (or a game's)
     // Never pull the radio out from under a background request: it stops
     // after the one in progress (a few seconds at most)
     netWorkerStopAndWait(12000, soundUpdate);
@@ -1562,6 +1563,56 @@
     }
   }
 
+  // ===== Room invites from pets nearby (game_rooms.h) =====
+  // ESP-NOW listens only while the screen is on and WiFi is up: a dozing
+  // radio misses most packets, so the radio's power save is kept light then.
+  bool inviteListening = false;
+  void serviceRoomInvites() {
+    unsigned long now = millis();
+    bool want = isPaired && !isDisplayOff && onboardingStep == 0 && wifiReady() && hasGameSecret();
+    if (want && !espnowIsInitialized()) {
+      if (espnowInit()) Serial.println(F("Listening for room invites nearby"));
+    } else if (!want && inviteListening && espnowIsInitialized()) {
+      espnowDeinit();
+    }
+    inviteListening = want && espnowIsInitialized();
+    if (!inviteListening) return;
+    static unsigned long sleepSetAt = 0;
+    if (!isScreensaverActive && now - sleepSetAt > 3000) {
+      WiFi.setSleep(WIFI_PS_MIN_MODEM);  // re-applied: a sync sets the deeper one when done
+      sleepSetAt = now;
+    }
+    ESPNowRxPacket pkt;
+    uint8_t budget = ESPNOW_RX_QUEUE_LEN;
+    while (budget-- && espnowReceive(pkt)) {
+      if (pkt.data[0] == MSG_ROOM_INVITE) roomInviteHeard(pkt.data, pkt.len);
+    }
+    if (!roomInviteService()) return;
+    // Checked and real: ask once the pet isn't busy with something else
+    extern bool showMorningSummary;
+    bool busy = inMenuMode || buttonPressed || consumeButtonUntilRelease || notificationActive ||
+                isLowBatteryWarningActive || petWarning || showCelebration || showNewJobNotification ||
+                showMorningSummary || showRejection;
+    if (busy) return;
+    isScreensaverActive = isBitcoinFactsActive = false;  // wakes a dimmed pet
+    setOLEDContrast(NORMAL_BRIGHTNESS);
+    uint8_t game = 0;
+    char roomId[40];
+    bool join = roomInviteAsk(display, game, roomId, sizeof(roomId));
+    lastButtonPress = millis();
+    if (join && gameTimeGate(display)) {
+      // As if picked from Games > Multiplayer > Join a room
+      gameTimeSessionStart();
+      uint8_t exitTo = FRIENDS_EXIT_HOME;
+      applyGameHappinessBonus(runFriendsGame(display, game, &exitTo, roomId));
+      gameTimeSessionEnd();
+      if (gameTimeUp()) gameTimeAfterSession(display);
+      lastButtonPress = millis();
+    }
+    invalidateRender();
+    renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+  }
+
   void loop() {
     esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
     serialCommands();
@@ -2001,6 +2052,8 @@
       Serial.println(F("ms"));
     }
     
+    serviceRoomInvites();
+
     // Handle button presses (debounced levels; long-press timing unchanged)
     bool prgButtonState, externalButtonState;
     readButtons(prgButtonState, externalButtonState);

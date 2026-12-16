@@ -284,13 +284,8 @@ static bool roomPoll(Room &room) {
 }
 
 // Open rooms for this game, the spendable balance, and any room we're in.
-static bool roomsList(uint8_t game, RoomListing *rooms, int &n, int32_t &balance, Room &current, bool &hasCurrent) {
-  n = 0;
-  hasCurrent = false;
-  JsonDocument out;
-  int code = roomsRequest(String("/api/game/rooms?game=") + petGameApiName(game), nullptr, out);
-  if (code != 200) return false;
-  balance = out["balance"] | 0;
+static int parseRoomListings(const JsonDocument &out, RoomListing *rooms) {
+  int n = 0;
   for (JsonVariantConst r : out["rooms"].as<JsonArrayConst>()) {
     if (n >= ROOM_LIST_MAX) break;
     RoomListing &l = rooms[n++];
@@ -301,6 +296,17 @@ static bool roomsList(uint8_t game, RoomListing *rooms, int &n, int32_t &balance
     l.maxPlayers = r["maxPlayers"] | 0;
     l.canAfford = r["canAfford"] | true;
   }
+  return n;
+}
+
+static bool roomsList(uint8_t game, RoomListing *rooms, int &n, int32_t &balance, Room &current, bool &hasCurrent) {
+  n = 0;
+  hasCurrent = false;
+  JsonDocument out;
+  int code = roomsRequest(String("/api/game/rooms?game=") + petGameApiName(game), nullptr, out);
+  if (code != 200) return false;
+  balance = out["balance"] | 0;
+  n = parseRoomListings(out, rooms);
   if (out["current"].is<JsonObjectConst>()) {
     parseRoom(out["current"], current);
     hasCurrent = current.id[0] != 0;
@@ -630,6 +636,154 @@ static void drawPbLobbyHowTo(SSD1306Wire &d, int page, unsigned long t) {
   for (int i = 0; i < 3; i++) d.drawString(67, 16 + i * 15, rule[page][i]);
 }
 
+// ===== Room invites to pets nearby (ESP-NOW) =====
+
+// "1b4e28ba-2fa1-11d2-883f-0016d3cca427" <-> 16 bytes
+static bool uuidToBytes(const char *id, uint8_t out[16]) {
+  int n = 0;
+  for (const char *p = id; *p && n < 32; p++) {
+    if (*p == '-') continue;
+    char c = *p;
+    int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    if (v < 0) return false;
+    if (n % 2 == 0) out[n / 2] = (uint8_t)(v << 4);
+    else out[n / 2] |= (uint8_t)v;
+    n++;
+  }
+  return n == 32;
+}
+
+static void uuidFromBytes(const uint8_t in[16], char out[37]) {
+  snprintf(out, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], in[9], in[10], in[11],
+           in[12], in[13], in[14], in[15]);
+}
+
+// The host's "I opened a room", about once a second while it waits. ESP-NOW
+// is turned on for it if it wasn't on, and off again afterwards.
+struct InviteBeacon {
+  RoomInviteMessage msg = {};
+  bool valid = false;
+  bool startedEspnow = false;
+  unsigned long sentAt = 0;
+  explicit InviteBeacon(const Room &room) {
+    msg.type = MSG_ROOM_INVITE;
+    msg.game = room.game;
+    valid = uuidToBytes(room.id, msg.room);
+  }
+  void tick(unsigned long now) {
+    if (!valid || now - sentAt < 1000 || !wifiReady()) return;
+    sentAt = now;
+    if (!espnowIsInitialized()) {
+      if (!espnowInit()) { valid = false; return; }
+      startedEspnow = true;
+    }
+    espnowSendToAll((const uint8_t *)&msg, sizeof(msg));
+  }
+  ~InviteBeacon() {
+    if (startedEspnow) espnowDeinit();  // a game turns it on again with its own peers
+  }
+};
+
+// The pet hearing an invite: it checks the room on the server, then asks.
+static bool s_inviteHeard = false;      // a room id is waiting to be checked
+static bool s_inviteChecking = false;   // with the worker
+static bool s_inviteReady = false;      // checked: a room this pet may join
+static char s_inviteRoom[40] = "";
+static uint8_t s_inviteGame = 0;
+static RoomListing s_inviteListing;
+static char s_lastInviteRoom[40] = "";  // asked about (or checked) already
+static unsigned long s_lastInviteAt = 0;
+static const unsigned long INVITE_REPEAT_MS = 10UL * 60UL * 1000UL;
+
+void roomInviteHeard(const uint8_t *data, size_t len) {
+  if (len < sizeof(RoomInviteMessage) || s_inviteHeard || s_inviteChecking || s_inviteReady) return;
+  const RoomInviteMessage *m = (const RoomInviteMessage *)data;
+  if (m->game > GAME_SATCATCHER) return;
+  char id[37];
+  uuidFromBytes(m->room, id);
+  // The same room keeps calling every second: once per 10 minutes is enough
+  if (strcmp(id, s_lastInviteRoom) == 0 && millis() - s_lastInviteAt < INVITE_REPEAT_MS) return;
+  copyStr(s_inviteRoom, sizeof(s_inviteRoom), id);
+  copyStr(s_lastInviteRoom, sizeof(s_lastInviteRoom), id);
+  s_lastInviteAt = millis();
+  s_inviteGame = m->game;
+  s_inviteHeard = true;
+}
+
+static void inviteChecked(NetBatch *b) {
+  s_inviteChecking = false;
+  if (b->count == 0 || b->req[0].code != 200) return;
+  JsonDocument out;
+  if (deserializeJson(out, b->req[0].response)) return;
+  static RoomListing rooms[ROOM_LIST_MAX];  // static: off the loop task stack
+  int n = parseRoomListings(out, rooms);
+  for (int i = 0; i < n; i++) {
+    // Only a room this pet may join (the server lists no other), with space
+    if (strcmp(rooms[i].id, s_inviteRoom) == 0 && rooms[i].players < rooms[i].maxPlayers) {
+      s_inviteListing = rooms[i];
+      s_inviteReady = true;
+      Serial.printf("Invite: %s opened a %s room nearby\n", rooms[i].host, petGameApiName(s_inviteGame));
+      return;
+    }
+  }
+  Serial.println(F("Invite: heard a room this pet can't join; ignored"));
+}
+
+bool roomInviteService() {
+  if (s_inviteHeard && !s_inviteChecking && hasGameSecret() && wifiReady()) {
+    NetBatch *b = new NetBatch();
+    b->kind = NET_KIND_ROOMS;
+    b->onDone = inviteChecked;
+    b->req[0] = roomsBuild(String("/api/game/rooms?game=") + petGameApiName(s_inviteGame), nullptr);
+    b->count = 1;
+    if (netWorkerSubmit(b)) {
+      s_inviteHeard = false;
+      s_inviteChecking = true;
+    } else {
+      delete b;  // the worker is busy: next time round
+    }
+  } else if (s_inviteHeard && (!hasGameSecret() || !wifiReady())) {
+    s_inviteHeard = false;  // can't join rooms without them anyway
+  }
+  return s_inviteReady;
+}
+
+void roomInviteDismiss() { s_inviteReady = false; }
+
+// "Skippy opened a Pickleball room": hold joins, a tap (or 20 s) says no.
+bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen) {
+  s_inviteReady = false;
+  game = s_inviteGame;
+  copyStr(roomId, roomIdLen, s_inviteListing.id);
+  char line1[32], line2[32];
+  snprintf(line1, sizeof(line1), "%s opened a", s_inviteListing.host);
+  snprintf(line2, sizeof(line2), "%s room", gameTitle(game));
+  String bet = s_inviteListing.bet ? "Bet: " + satsText(s_inviteListing.bet) : String("Free game");
+  soundPlay(SND_TURN, NOTES(SND_TURN), false);
+  holdPressSwallow();
+  unsigned long start = millis();
+  bool join = false;
+  while (millis() - start < 20000) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    unsigned long t = millis() - start;
+    digitalWrite(RGB_LED, t < 3000 && (t / 250) % 2 ? HIGH : LOW);
+    drawScreen(d, "COME PLAY!", line1, line2, bet.c_str(), "Hold: join   Tap: no");
+    PressEvent ev = holdPressUpdate(anyButtonDown());
+    holdPressDrawBar(d, false);
+    d.display();
+    if (ev == PRESS_HOLD) { join = true; break; }
+    if (ev == PRESS_TAP) break;
+    delay(25);
+  }
+  digitalWrite(RGB_LED, LOW);
+  holdPressSwallow();
+  if (join) playMenuSelectToneBlocking();
+  else playButtonChirp();
+  return join;
+}
+
 enum LobbyResult { LOBBY_STARTED, LOBBY_LEFT, LOBBY_ENDED };
 
 static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
@@ -642,11 +796,15 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   // three how-to pages). A press brings the lobby back for a while.
   const unsigned long LOBBY_SHOW_MS = 5000;
   unsigned long cycleStart = millis();
+  // The host tells pets nearby (ESP-NOW) that the room is open; they look it
+  // up on the server and offer to join. Off again when the lobby ends.
+  InviteBeacon beacon(room);
   holdPressSwallow();
   while (true) {
     esp_task_wdt_reset();
     soundUpdate();
     unsigned long now = millis();
+    if (room.youAreHost && isStatus(room, "open") && room.count < ROOM_MAX_PLAYERS) beacon.tick(now);
 
     // In the background: the lobby keeps drawing and reading presses
     if (now - lastPollSent >= POLL_MS && roomPollStart(room)) lastPollSent = now;
@@ -1226,7 +1384,7 @@ static int waitForRematchRoom(SSD1306Wire &d, uint8_t game, const char *host, ui
   }
 }
 
-int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo) {
+int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *joinRoomId) {
   if (exitTo) *exitTo = FRIENDS_EXIT_HOME;
   bool startedWifi = false;
   if (!wifiReady()) {
@@ -1276,7 +1434,25 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo) {
     // The game we just finished isn't one to go back to
     if (inRoom && finishedId[0] && strcmp(room.id, finishedId) == 0) inRoom = false;
 
-    if (!inRoom && rematch != REMATCH_NONE) {
+    if (!inRoom && joinRoomId && joinRoomId[0]) {
+      // Straight in from an invite: that room, if it's still open
+      const char *wanted = joinRoomId;
+      joinRoomId = nullptr;  // later rounds use the menu as usual
+      int idx = -1;
+      for (int i = 0; i < n; i++) {
+        if (strcmp(rooms[i].id, wanted) == 0) idx = i;
+      }
+      if (idx < 0) {
+        showMessage(d, "That room is gone", "Start one or join another", 1800);
+        continue;
+      }
+      if (!rooms[idx].canAfford) {
+        showMessage(d, "Not enough sats", "for this room", 1800);
+        continue;
+      }
+      if (rooms[idx].bet > 0 && !confirmBet(d, rooms[idx].bet, balance)) continue;
+      if (!joinRoom(d, rooms[idx], room)) continue;
+    } else if (!inRoom && rematch != REMATCH_NONE) {
       bool asHost = rematch == REMATCH_HOST;
       rematch = REMATCH_NONE;
       if (asHost) {
