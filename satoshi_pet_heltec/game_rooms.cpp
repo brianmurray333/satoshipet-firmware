@@ -1558,21 +1558,30 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
         if (!joinRoom(d, rooms[idx], room)) continue;
       }
     } else if (!inRoom) {
-      // One room open: the menu item joins it ("Join Skippy"); several: a
-      // list to pick from. Either way picking the room is the "join"; a bet
-      // room then asks about the bet (that's money) and nothing else.
-      char joinLabel[24];
-      if (n == 1) snprintf(joinLabel, sizeof(joinLabel), "Join %s", rooms[0].host);
-      else snprintf(joinLabel, sizeof(joinLabel), n > 0 ? "Join a room (%d)" : "Join a room", n);
-      // With rooms open, joining one is the likely choice: list it first.
-      // None open: no "Join" item leading to "No open rooms".
-      const bool joinFirst = n > 0;
+      // Each open room is its own item, named for its host: "Join Skippy",
+      // "Join Bo 50 sats". Picking it is the "join"; a bet room then asks
+      // about the bet (that's money) and nothing else. More than three open:
+      // the first two, then "More rooms (3)" for the list.
+      const int MAX_ROOM_ITEMS = 3;
+      const int roomItems = n <= MAX_ROOM_ITEMS ? n : MAX_ROOM_ITEMS - 1;
+      const bool moreRooms = n > MAX_ROOM_ITEMS;
+      static char joinLabels[MAX_ROOM_ITEMS][28];
+      char moreLabel[24];
       // "Start a room" opens a free room at once (one step); a game with a
       // bet is its own item, only offered when there are sats to bet.
       const bool canBet = balance >= 10;
-      const char *options[4];
+      const char *options[MAX_ROOM_ITEMS + 3];
       int count = 0;
-      if (joinFirst) options[count++] = joinLabel;
+      for (int i = 0; i < roomItems; i++) {
+        if (rooms[i].bet) snprintf(joinLabels[i], sizeof(joinLabels[i]), "Join %s %u sats", rooms[i].host, (unsigned)rooms[i].bet);
+        else snprintf(joinLabels[i], sizeof(joinLabels[i]), "Join %s", rooms[i].host);
+        options[count++] = joinLabels[i];
+      }
+      const int moreIdx = moreRooms ? count : -1;
+      if (moreRooms) {
+        snprintf(moreLabel, sizeof(moreLabel), "More rooms (%d)", n - roomItems);
+        options[count++] = moreLabel;
+      }
       const int startIdx = count;
       options[count++] = "Start a room";
       const int betIdx = canBet ? count : -1;
@@ -1594,23 +1603,22 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
         // Holding on the amount is the yes (it says "sats each, winner gets all")
         if (!openRoom(d, game, (uint16_t)bet, room)) continue;
       } else {
-        if (n == 0) {
-          showMessage(d, "No open rooms", "Start one!", 1800);
-          continue;
-        }
-        // "No" on the bet goes back to the room list, Back there to this menu
         int idx;
-        if (n == 1) {
-          idx = 0;
-          if (!rooms[0].canAfford) {
+        if (pick == moreIdx) {
+          // The rest of the rooms; "No" on a bet goes back to that list
+          while (true) {
+            idx = browseRooms(d, game, rooms + roomItems, n - roomItems);
+            if (idx < 0) break;
+            idx += roomItems;
+            if (rooms[idx].bet == 0 || confirmBet(d, rooms[idx].bet, balance)) break;
+          }
+        } else {
+          idx = pick;  // a "Join ..." item
+          if (!rooms[idx].canAfford) {
             showMessage(d, "Not enough sats", "for this room", 1800);
             continue;
           }
-          if (rooms[0].bet > 0 && !confirmBet(d, rooms[0].bet, balance)) continue;
-        } else while (true) {
-          idx = browseRooms(d, game, rooms, n);
-          if (idx < 0) break;
-          if (rooms[idx].bet == 0 || confirmBet(d, rooms[idx].bet, balance)) break;
+          if (rooms[idx].bet > 0 && !confirmBet(d, rooms[idx].bet, balance)) continue;
         }
         if (idx == LIST_TIMEOUT) return bonus;
         if (idx < 0) continue;
