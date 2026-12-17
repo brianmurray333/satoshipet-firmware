@@ -359,9 +359,10 @@
   static int adcOnLevel = -1;  // divider enable polarity, found on first read
   static float readBatteryVoltsNow() {
     analogReadResolution(12);
-    // 6 dB: up to ~1.75 V at the pin (4.2 V / 4.9 = 0.86 V), more accurate
-    // there than the 11 dB range
-    analogSetPinAttenuation(VBAT_PIN, ADC_6db);
+    // 11 dB, the same range everything else reads at: analogReadMilliVolts
+    // keeps the calibration made for the pin's first range, so switching to
+    // 6 dB here read every cell ~1.85x high (3.2 V as 5.9 V, 3.9 V as 7.3 V)
+    analogSetPinAttenuation(VBAT_PIN, ADC_11db);
     pinMode(ADC_CTRL, OUTPUT);
     // ADC_CTRL's polarity differs between Heltec V3 board revisions. With the
     // divider OFF the pin isn't at 0: on some boards it floats up toward the
