@@ -1545,8 +1545,18 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   // Draw fill bars - animate if charging
   int displayLevel;
   if (charging) {
-    // Cycle through 1-2-3 every 500ms
-    displayLevel = ((millis() / 500) % 3) + 1;
+    // Fill up while charging: empty, 1, 2, 3 bars, and again. One step per
+    // redraw (at most every 600 ms): stepping by the clock instead read
+    // backwards, since the screen redraws about once a second and two
+    // 500 ms steps in a cycle of three look like one step back.
+    static uint8_t chargeStep = 0;
+    static unsigned long chargeStepAt = 0;
+    unsigned long nowMs = millis();
+    if (nowMs - chargeStepAt >= 600) {
+      chargeStep = (chargeStep + 1) % 4;
+      chargeStepAt = nowMs;
+    }
+    displayLevel = chargeStep;
   } else {
     displayLevel = batteryLvl;
   }
