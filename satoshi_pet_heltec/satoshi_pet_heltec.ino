@@ -1098,6 +1098,92 @@
 
   // Boot: the Ganamos logo with twinkles, then "Fix your community", then a
   // spinning coin with "Earn bitcoin". About 6 s, the same as before.
+  // After an over-the-air update: a refresh ring spins, closes into a circle
+  // and a check draws in, sparks burst from it, and "Updated!" slides in with
+  // the version under it, among twinkles. About 3 s, at boot.
+  void playUpdatedScreen(SSD1306Wire &d, const String &version) {
+    const int cx = 22, cy = 32, r = 15;
+    const unsigned long SPIN_MS = 900, CLOSE_MS = 250, CHECK_MS = 350, TOTAL_MS = 3200;
+    static const int8_t TEXT_SPARKS[][2] = {{46, 6}, {124, 9}, {48, 57}, {122, 55}, {84, 62}};
+    String line2 = "Version " + version;
+    unsigned long start = millis();
+    for (;;) {
+      unsigned long t = millis() - start;
+      if (t >= TOTAL_MS) break;
+      d.clear();
+
+      // The ring: a spinning arc with an arrowhead, then it closes all round
+      float head, sweep;
+      if (t < SPIN_MS) {
+        head = t * 0.9f;                          // degrees, a little over two turns
+        sweep = 270;
+      } else {
+        head = SPIN_MS * 0.9f;
+        sweep = 270 + 90 * min(1.0f, (t - SPIN_MS) / (float)CLOSE_MS);
+      }
+      for (float a = head - sweep; a <= head; a += 3) {
+        float rad = a * 0.0174533f;
+        for (int rr = r - 1; rr <= r; rr++) d.setPixel(cx + (int)lroundf(rr * cosf(rad)), cy + (int)lroundf(rr * sinf(rad)));
+      }
+      if (sweep < 330) {
+        // arrowhead at the leading end, pointing the way it turns
+        float rad = head * 0.0174533f;
+        float ex = cx + (r - 0.5f) * cosf(rad), ey = cy + (r - 0.5f) * sinf(rad);
+        float tx = -sinf(rad), ty = cosf(rad), nx = cosf(rad), ny = sinf(rad);
+        int px = (int)lroundf(ex + 4 * tx), py = (int)lroundf(ey + 4 * ty);
+        for (float k = -3.5f; k <= 3.5f; k += 0.5f) d.drawLine(px, py, (int)lroundf(ex + k * nx), (int)lroundf(ey + k * ny));
+      }
+
+      // Closed: the ring fills in with a little pop, and a bold check is
+      // cut out of it
+      unsigned long checkAt = SPIN_MS + CLOSE_MS;
+      if (t >= checkAt) {
+        unsigned long u = t - checkAt;
+        int pop = u < 80 ? 2 : u < 160 ? 1 : 0;
+        d.fillCircle(cx, cy, r + pop);
+        float f = min(1.0f, u / (float)CHECK_MS);
+        const int x0 = cx - 8, y0 = cy, x1 = cx - 3, y1 = cy + 6, x2 = cx + 8, y2 = cy - 6;
+        float f1 = min(1.0f, f * 2.2f), f2 = max(0.0f, (f - 0.45f) / 0.55f);
+        d.setColor(BLACK);
+        for (int w = -1; w <= 1; w++) {
+          d.drawLine(x0, y0 + w, x0 + (int)lroundf((x1 - x0) * f1), y0 + w + (int)lroundf((y1 - y0) * f1));
+          if (f2 > 0) d.drawLine(x1, y1 + w, x1 + (int)lroundf((x2 - x1) * f2), y1 + w + (int)lroundf((y2 - y1) * f2));
+        }
+        d.setColor(WHITE);
+      }
+
+      // Sparks burst out from the ring as the check lands
+      unsigned long burstAt = SPIN_MS + CLOSE_MS + 60;
+      if (t >= burstAt && t < burstAt + 650) {
+        unsigned long u = t - burstAt;
+        float dist = r + 5 + u / 40.0f;
+        int size = u < 200 ? 3 : u < 400 ? 2 : 1;
+        for (int k = 0; k < 8; k++) {
+          float rad = (k * 45 + 22.5f) * 0.0174533f;
+          drawTwinkle(d, cx + (int)lroundf(dist * cosf(rad)), cy + (int)lroundf(dist * sinf(rad)), size);
+        }
+      }
+
+      // "Updated!" slides in from the right, the version fades in under it
+      d.setTextAlignment(TEXT_ALIGN_CENTER);
+      if (t >= 200) {
+        unsigned long u = t - 200;
+        int x = u < 300 ? 86 + (int)(300 - u) / 6 : 86;
+        d.setFont(ArialMT_Plain_16);
+        d.drawString(x, 12, "Updated!");
+      }
+      if (t >= 650) {
+        d.setFont(ArialMT_Plain_10);
+        d.drawString(86, 36, line2);
+      }
+      if (t >= 400) drawBootTwinkles(d, t, TEXT_SPARKS, sizeof(TEXT_SPARKS) / sizeof(TEXT_SPARKS[0]));
+
+      d.display();
+      delay(30);
+      yield();
+    }
+  }
+
   void playBootSplash(SSD1306Wire &d) {
     static const int8_t LOGO_SPARKS[][2] = {
       {6, 8}, {28, 4}, {50, 12}, {74, 5}, {98, 11}, {121, 6},
@@ -1259,16 +1345,7 @@
     playBootSplash(display);
     {
       String updatedTo;
-      if (otaJustUpdated(updatedTo)) {
-        display.clear();
-        display.setTextAlignment(TEXT_ALIGN_CENTER);
-        display.setFont(ArialMT_Plain_16);
-        display.drawString(64, 14, "Updated!");
-        display.setFont(ArialMT_Plain_10);
-        display.drawString(64, 36, "Firmware " + updatedTo);
-        display.display();
-        delay(1800);
-      }
+      if (otaJustUpdated(updatedTo)) playUpdatedScreen(display, updatedTo);
     }
     
     display.setFont(ArialMT_Plain_10);
