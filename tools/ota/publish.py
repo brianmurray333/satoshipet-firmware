@@ -5,7 +5,8 @@ Run on your own computer (the signing key lives there, nowhere else):
 
     python3 tools/ota/publish.py path/to/satoshi_pet_heltec.ino.bin
 
-It reads the version from satoshi_pet_heltec/version.h, signs
+It reads the version from satoshi_pet_heltec/version.h (or, when run on its
+own outside the repo, from the firmware file itself), signs
 "satoshipet-fw|<version>|<code>|<size>|<sha256>" with
 ~/.satoshipet/satoshipet-ota-private.pem (openssl), and uploads the file and
 signature. Pets download it while they sleep, check the signature, and
@@ -26,8 +27,17 @@ import argparse, base64, hashlib, os, re, subprocess, sys, tempfile, urllib.requ
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def version_code(version):
+    major, minor, patch = (int(x) for x in version.split("."))
+    return major * 10000 + minor * 100 + patch
+
+
 def read_version():
-    text = open(os.path.join(ROOT, "satoshi_pet_heltec", "version.h")).read()
+    """version.h's version, or None when this script isn't inside the repo"""
+    path = os.path.join(ROOT, "satoshi_pet_heltec", "version.h")
+    if not os.path.exists(path):
+        return None
+    text = open(path).read()
     version = re.search(r'#define FIRMWARE_VERSION "(\d{1,2}\.\d{1,2}\.\d{1,2})"', text).group(1)
     code = int(re.search(r"#define FIRMWARE_VERSION_CODE (\d+)", text).group(1))
     major, minor, patch = (int(x) for x in version.split("."))
@@ -53,7 +63,14 @@ def main():
         built = version_in_bin.group(1).decode()
     else:
         built = None
-    version, code = read_version()
+    from_header = read_version()
+    if from_header is None:
+        # Run on its own: the firmware file says which version it is
+        if not built or not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{1,2}", built):
+            sys.exit("Can't tell this file's version: run publish.py from the firmware repo")
+        version, code = built, version_code(built)
+    else:
+        version, code = from_header
     if built and built != version:
         sys.exit(f"The file was built as {built} but version.h says {version}: rebuild, or fix version.h")
     if not 1 <= args.rollout <= 100:
