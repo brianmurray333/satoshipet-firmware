@@ -8,6 +8,10 @@
 //
 // Paste the contents of satoshipet-ota-public.pem between the quotes, one
 // "...\n" line per line of the file.
-static const char OTA_PUBLIC_KEY_PEM[] = "";
+static const char OTA_PUBLIC_KEY_PEM[] =
+  "-----BEGIN PUBLIC KEY-----\n"
+  "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEusii8EXzryoK01PvlNK1ocpuSdHO\n"
+  "C0pOeeEWJfeKUFaeh47zBK3r4NF8mZY9MX+DekVnFciwihlUhTn+NgXbfg==\n"
+  "-----END PUBLIC KEY-----\n";
 
 #endif
