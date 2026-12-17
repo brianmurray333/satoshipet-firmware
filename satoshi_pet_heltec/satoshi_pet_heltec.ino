@@ -363,20 +363,36 @@
     // there than the 11 dB range
     analogSetPinAttenuation(VBAT_PIN, ADC_6db);
     pinMode(ADC_CTRL, OUTPUT);
-    // ADC_CTRL's polarity differs between Heltec V3 board revisions: if the
-    // first level reads nothing, try the other one and remember the right one
+    // ADC_CTRL's polarity differs between Heltec V3 board revisions. With the
+    // divider OFF the pin isn't at 0: on some boards it floats up toward the
+    // cell through the 390k (one read 1.54 V at the pin, "7.5 V"), so "reads
+    // something" doesn't tell on from off. Read both levels and take the one
+    // that gives a believable cell voltage; if both do, the lower one (off
+    // floats high). Nothing believable (no cell): try again next time.
     if (adcOnLevel < 0) {
-      int found = -1;
-      for (int level : {HIGH, LOW}) {
-        digitalWrite(ADC_CTRL, level);
+      float volts[2] = {0, 0};
+      const int levels[2] = {HIGH, LOW};
+      for (int k = 0; k < 2; k++) {
+        digitalWrite(ADC_CTRL, levels[k]);
         delay(20);
         analogReadMilliVolts(VBAT_PIN);
-        if (analogReadMilliVolts(VBAT_PIN) > 100) { found = level; break; }
+        uint16_t probe[8];
+        for (int i = 0; i < 8; i++) probe[i] = analogReadMilliVolts(VBAT_PIN);
+        std::sort(probe, probe + 8);
+        volts[k] = (probe[3] + probe[4]) / 2.0f / 1000.0f * BATT_DIVIDER_NOMINAL;
       }
-      if (found >= 0) {
-        adcOnLevel = found;
-        Serial.printf("Battery divider enable level: %s\n", found == HIGH ? "HIGH" : "LOW");
+      auto believable = [](float v) { return v >= 2.5f && v <= 4.6f; };
+      int found = -1;
+      if (believable(volts[0]) && believable(volts[1])) found = volts[0] <= volts[1] ? HIGH : LOW;
+      else if (believable(volts[0])) found = HIGH;
+      else if (believable(volts[1])) found = LOW;
+      Serial.printf("Battery divider: ctrl HIGH reads %.2f V, LOW reads %.2f V -> %s\n", volts[0], volts[1],
+                    found < 0 ? "neither (no cell?)" : found == HIGH ? "HIGH" : "LOW");
+      if (found < 0) {
+        digitalWrite(ADC_CTRL, LOW);
+        return 0;
       }
+      adcOnLevel = found;
     }
     digitalWrite(ADC_CTRL, adcOnLevel == LOW ? LOW : HIGH);
     delay(20);                      // the 100k divider needs time to settle
