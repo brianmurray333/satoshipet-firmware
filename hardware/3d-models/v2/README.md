@@ -33,7 +33,7 @@ what didn't work in v1.
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |
 | `stl/screen-test.stl` | Front wall + rails + board pocket, variant A (~10 min). Drop the board in (USB-C end first) to check the pocket, screen depth and window position before printing a full case |
 | `stl/battery-test.stl` | The back wall under the battery pocket with everything that holds the battery (~25 min): tuck the battery's wire end under the ledge, press the USB-C end down past the click lips. It should stay put when shaken and lift out with a fingernail at the USB-C end |
-| `stl/snap-test.stl` | The middle 30 mm of both halves (~15 min): checks the snap click and hold before a full print |
+| `stl/snap-test.stl` | The keyring-end 30 mm of both halves (~15 min): the first beam on each side with both anchors and the brace. Checks the snap click and hold before a full print |
 | `stl/fit-test.stl` | The USB-C end of both halves (~15 min). Checks the lip/snap fit and the USB-C opening |
 | `satoshipet_case.scad`, `artwork.scad` | OpenSCAD source; every dimension is a named parameter at the top |
 
@@ -76,12 +76,13 @@ All parts are already oriented for printing (outside face down, no supports need
    through the front face (screen side) at the keyring corner and comes out of the end wall above
    the seam, so the back lies flat with a keyring on and the ring also holds the halves together at
    that corner (`TUN_MODE`; the `-keyring-end` files have both openings on the end wall instead).
-   On each long side two 20 mm stretches of the back half's lip are beams (freed from the ledge
+   On each long side two 18 mm stretches of the back half's lip are beams (freed from the ledge
    above by a thin slot) that bow inward as the halves close; a bump in the middle of each clicks
    into a groove in the front. Four catches in all, each at full lip thickness (the old short, thin
-   beam by the keyring was the weakest). The corner locating post at the keyring corner is a
+   beam by the keyring was the weakest). Each beam hangs from at least 6 mm of lip at both ends, and
+   at the keyring end a triangular brace ties that lip to the wall (it broke off there when it had ~2 mm). The corner locating post at the keyring corner is a
    short, thick block (1.5 mm tall; the old 3 mm crescent snapped off). Try
-   `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.7); too soft: raise it.
+   `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.6); too soft: raise it.
 
 To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.
 

@@ -53,18 +53,20 @@ SNAP_TABS = false;  // upright fingers: printed with the layers across them, one
 // middle (45-degree lead-in, near-square back) clicks into a groove in the
 // front half's wall.
 SNAP_BEAMS = true;
-beam_len  = 20;    // free length of the beam
+beam_len  = 18;    // free length of the beam (20 left the keyring-end anchor too short)
 beam_slot = 0.6;   // slot between the beam and the ledge above it
-beam_bump = 0.7;   // bump height off the lip (0.5 mm into the front wall)
+beam_bump = 0.6;   // bump height off the lip (0.7 at 20 mm long; lower on the shorter beam so it bends no harder)
 beam_bump_len = 8; // bump length along the case
 beam_lead = 1.0;   // lead-in ramp height below the peak
 beam_back = 0.4;   // back face height above the peak: a ~60-degree catch that pulls the halves together
 beam_preload = 0.15; // groove's catch face sits this much below the bump's: the beam stays a hair bent, so no play
 beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
 // Beam centres along the case, on each long side. Two per side: the halves
-// hold twice as hard, and the keyring end gets a full-strength beam instead of
-// the short thin one (KEY_BEAM), which bent hardest of all and snapped.
-beam_cys  = [22.0, 48.0];
+// hold about twice as hard. A beam hangs only from the lip at its two ends, so
+// every end keeps >= 6 mm of lip that is joined to the wall: on the keyring
+// side the lip only starts past the keyring column (y ~9.4), and a beam that
+// began at y = 11 hung from ~2 mm of lip there, which broke off twice.
+beam_cys  = [26.0, 50.0];   // beams 17-35 and 41-59
 // Extra catch by the keyring: a short beam on the keyring-side long wall, so
 // the seam holds right where tugs on the ring land. Shorter than the main
 // beams, so it is thinner and its bump lower, to bend no harder than they do.
@@ -397,6 +399,21 @@ module snap_beam_grooves() {
   if (SNAP_BEAMS) for (side = [0, 1], cy = beam_cys) mirror_x_if(side)
     translate([wall + clr, cy - beam_bump_len/2 - 0.5, 0]) rotate([90, 0, 0]) translate([0, 0, -(beam_bump_len + 1)])
       linear_extrude(beam_bump_len + 1) mirror([1, 0]) translate([0, -beam_preload]) beam_profile_2d(0.1);
+}
+// Braces at the keyring end of each long side: a triangular rib on the lip's
+// inner face, from just below the split up to the wall, tying the lip that the
+// first beam hangs from to the wall (that end broke off twice). It stays past
+// the front half's keyring column and before the board's end.
+ANCHOR_BRACE = true;
+brace_y = [11.8, 16.2];   // along the case
+brace_out = 1.2;          // how far it stands off the lip's inner face, at the bottom
+brace_h = 3.0;            // how far up the wall it reaches above the split
+module anchor_braces() {
+  if (ANCHOR_BRACE && SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
+    hull() {
+      translate([wall + clr + lip_t - eps, brace_y[0], split - 1.0]) cube([brace_out, brace_y[1] - brace_y[0], 1.0]);
+      translate([wall - eps, brace_y[0], split + brace_h]) cube([0.4, brace_y[1] - brace_y[0], eps]);
+    }
 }
 // Extra catch by the keyring (side 0 only): bump, the cuts that free and thin
 // the beam, and its groove in the front half
@@ -744,6 +761,7 @@ module back_half() {
       snap_tabs();
       snap_beams();
       key_beam();
+      anchor_braces();
       // corner locating post, rooted in a block that fills the corner between
       // the keyring tube and the wall; the tip is stepped in for an easy start
       translate([0, 0, split - eps]) linear_extrude(2.5) post_2d(post_clr);
@@ -822,10 +840,13 @@ module post_test() {
 
 // quick check of the snap: the middle 30 mm of both halves (~15 min).
 // Press them together: a click on both sides, and they shouldn't pull apart easily.
+// The keyring-end 30 mm (y 8-38): the first beam on each side, both its
+// anchors and the brace (print_back flips y, so its window is mirrored)
+snap_y0 = 8;
 module snap_test() {
-  translate([0, -(L/2 - 15), 0]) intersection() { front_half(); translate([-1, L/2 - 15, -1]) cube([W + 2, 30, split + 2]); }
-  translate([W + 6, -(L/2 - 15), 0])
-    intersection() { print_back(); translate([-1, L/2 - 15, -1]) cube([W + 2, 30, T + 2]); }
+  translate([0, -snap_y0, 0]) intersection() { front_half(); translate([-1, snap_y0, -1]) cube([W + 2, 30, split + 2]); }
+  translate([W + 6, -(L - snap_y0 - 30), 0])
+    intersection() { print_back(); translate([-1, L - snap_y0 - 30, -1]) cube([W + 2, 30, T + 2]); }
 }
 
 // quick check of the battery hold: the back wall under the battery pocket and
