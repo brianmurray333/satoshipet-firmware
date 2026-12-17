@@ -2810,6 +2810,10 @@
       display.setFont(ArialMT_Plain_10);
       display.drawString(26, baseY + (i * 14), prefix + String(options[i]));
     }
+    // The firmware version, tucked away here (the 10 s hold) rather than on a
+    // screen kids use
+    display.setTextAlignment(TEXT_ALIGN_RIGHT);
+    display.drawString(127, 52, "v" FIRMWARE_VERSION);
 
     display.display();
   }
