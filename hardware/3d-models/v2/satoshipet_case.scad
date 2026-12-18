@@ -809,7 +809,12 @@ module back_half() {
           translate([bat[0]/2 - bat_stop_w/2, -eps, bat_rib_h - hold_h]) ledge_lip(bat_stop_w, hook_over);
           for (cx = [0, 1])
             translate([cx * bat[0], click_y, 0]) mirror([cx, 0, 0]) {
-              translate([-1.2, 0, bat_rib_h - hold_h]) cube([1.2, click_len, hold_h + eps]);
+              // The lip's wall, solid out to the case's side wall and on into
+              // the corner rib: on its own it was a 1.2 mm fin standing 0.7 mm
+              // off the side wall and 0.2 mm short of the corner, held only
+              // along its foot, and one snapped off
+              fill = W/2 - bat[0]/2 - wall + 0.3;   // out to (and into) the side wall
+              translate([-fill, 0, bat_rib_h - hold_h]) cube([fill, bat[1] - click_y - 4.8, hold_h + eps]);
               translate([0, click_len, bat_rib_h - hold_h]) rotate([0, 0, -90]) ledge_lip(click_len, click_over);
             }
         }
