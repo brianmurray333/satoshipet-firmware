@@ -525,7 +525,7 @@ static void pbReadyFrame(SSD1306Wire &display, unsigned long t) {
   int bob = (int)((t / 120) % 8);
   bob = bob < 4 ? bob : 8 - bob;
   drawPaddle(display, 54, 46, 20.0f);
-  display.fillCircle(72, 38 - bob, 2);
+  uiDot(display, 72, 38 - bob);
   display.setFont(ArialMT_Plain_10);
   if ((t / 500) % 2 == 0) display.drawString(64, 51, "Press to start");
   display.display();
@@ -546,7 +546,7 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
       display.clear();
       drawDemoHeader(title);
       court();
-      const unsigned long IN_END = 800, PRESS1 = 1050, PRESS2 = 1350;
+      const unsigned long IN_END = 1000, PRESS1 = 1350, PRESS2 = 1750;
       unsigned long swingAt = presses == 1 ? PRESS1 + 150 : PRESS2 + 150;
       int bx, by;
       if (t < IN_END) {  // CPU's ball flies in, with an arc
@@ -572,21 +572,22 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
         unsigned long st = t - swingAt;
         float ang = st < 90 ? -60.0f + st * 0.66f : st < 300 ? min(45.0f, (st - 90) * 0.4f) : 999;
         if (ang < 900) drawPaddle(display, 29 - 11, zoneY + 9, ang);
-        float u = min(1.0f, st / 700.0f);
+        float u = min(1.0f, st / 850.0f);
         bx = 29 + (int)((99 - 29) * u);
         by = zoneY + (int)((PB_COURT_MID_Y - zoneY) * u) - (int)(10 * u * (1 - u));
-        if (st > 80 && st < 600) {
+        if (st > 80 && st < 900) {
           display.setFont(ArialMT_Plain_10);
           display.drawString(80, PB_COURT_MID_Y - 6, "Nice!");
         }
       }
-      display.fillCircle(bx, by, 2);
+      uiDot(display, bx, by);
       display.display();
     };
 
 
     // Times within the how-to: card, two acted rules, the timing rule
-    const unsigned long CARD = 1600, PAGE_A = CARD, PAGE_B = CARD + 2800, PAGE_C = CARD + 5600, END = CARD + 7600;
+    // A little longer than before (it was over before it sank in)
+    const unsigned long CARD = 2000, PAGE_A = CARD, PAGE_B = CARD + 4000, PAGE_C = CARD + 8000, END = CARD + 11000;
     unsigned long start = millis();
     bool armed = !pbRawButtonDown();
     long lastStep = -1;
@@ -613,13 +614,13 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
       } else if (t < PAGE_B) {
         unsigned long pt = t - PAGE_A;
         act(pt, 23, 1, "High ball: press 1x");
-        int snd = pt >= 1050 ? 1 : 0;
+        int snd = pt >= 1350 ? 1 : 0;
         if (snd != lastPressSound && snd) playPickleballHit();
         lastPressSound = snd;
       } else if (t < PAGE_C) {
         unsigned long pt = t - PAGE_B;
         act(pt, 48, 2, "Low ball: press 2x");
-        int snd = pt >= 1350 ? 12 : pt >= 1050 ? 11 : 10;
+        int snd = pt >= 1750 ? 12 : pt >= 1350 ? 11 : 10;
         if (snd != lastPressSound && snd > 10) playPickleballHit();
         lastPressSound = snd;
       } else {
@@ -679,7 +680,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     if (swingSide == 0) drawPaddle(display, 29 - 11, swingY + 9, swingDeg);
     if (swingSide == 1) drawPaddle(display, 99 + 11, swingY + 9, swingDeg);
     if (ballVisible) {
-      display.fillCircle(ballX, ballY, 2);
+      uiDot(display, ballX, ballY);
       if (ballAtPlayer && ballX == 29) {
         display.setTextAlignment(TEXT_ALIGN_CENTER);
         display.drawString(29, ballY - 7, requiredPresses == 1 ? "1" : "2");
@@ -1706,7 +1707,7 @@ static void renderBallTravel(SSD1306Wire &display) {
   int ballY = progress <= 0.6f ? startY + (int)((midY - startY) * (progress / 0.6f))
                                : midY + (int)((targetY - midY) * reveal);
   ballY -= (int)(5.0f * 4.0f * progress * (1.0f - progress));
-  display.fillCircle(ballX, ballY, 3);
+  uiBall(display, ballX, ballY, true);  // drawn from a pixel map: round at any spot
 }
 
 static void renderBallLanded(SSD1306Wire &display) {
@@ -1723,7 +1724,7 @@ static void renderBallLanded(SSD1306Wire &display) {
       ? PB_COURT_Y + (PB_COURT_MID_Y - PB_COURT_Y) / 2
       : PB_COURT_MID_Y + (PB_COURT_Y + PB_COURT_H - PB_COURT_MID_Y) / 2;
 
-    display.fillCircle(zoneX, zoneY, 4);
+    uiBall(display, zoneX, zoneY, true);  // a round ball, not a lumpy small circle
 
     // Show remaining time bar at bottom
     long remaining = (long)(pbState.reactionDeadline - now);

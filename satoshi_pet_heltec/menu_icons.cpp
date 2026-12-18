@@ -16,6 +16,9 @@ uint8_t menuIconFor(const char *label) {
   if (strcmp(label, "Play again") == 0) return MICON_REPLAY;
   if (strcmp(label, "Menu") == 0) return MICON_HOME;
   if (strcmp(label, "All games") == 0) return MICON_GAMES;
+  if (strcmp(label, "Easy") == 0) return MICON_EASY;
+  if (strcmp(label, "Medium") == 0) return MICON_MEDIUM;
+  if (strcmp(label, "Hard") == 0) return MICON_HARD;
   if (strncmp(label, "Join", 4) == 0) return MICON_JOIN;
   if (strncmp(label, "Start", 5) == 0) return MICON_START;
   return MICON_NONE;
@@ -100,16 +103,41 @@ void drawMenuIcon(SSD1306Wire &d, uint8_t icon, int x, int y, unsigned long t) {
       break;
     }
     case MICON_REPLAY: {
-      // A circular arrow, turning
+      // A circular arrow chasing its tail, turning: an arc with an arrowhead
+      // at its leading end pointing the way it goes round
       int a0 = (int)((t / 40) % 360);
-      for (int a = 0; a < 290; a += 6) {
+      for (int a = 0; a <= 280; a += 4) {
         float r = (a0 + a) * 0.017453f;
-        d.setPixel(cx + (int)(10 * cosf(r)), cy + (int)(10 * sinf(r)));
-        d.setPixel(cx + (int)(9 * cosf(r)), cy + (int)(9 * sinf(r)));
+        d.setPixel(cx + (int)lroundf(10 * cosf(r)), cy + (int)lroundf(10 * sinf(r)));
+        d.setPixel(cx + (int)lroundf(9 * cosf(r)), cy + (int)lroundf(9 * sinf(r)));
       }
-      float e = (a0 + 290) * 0.017453f;
-      int hx = cx + (int)(10 * cosf(e)), hy = cy + (int)(10 * sinf(e));
-      d.fillCircle(hx, hy, 2);
+      float e = (a0 + 280) * 0.017453f;
+      float ex = cx + 9.5f * cosf(e), ey = cy + 9.5f * sinf(e);   // the arc's end
+      float tx = -sinf(e), ty = cosf(e);                          // the way it turns
+      float nx = cosf(e), ny = sinf(e);                           // out from the centre
+      int px = (int)lroundf(ex + 5 * tx), py = (int)lroundf(ey + 5 * ty);  // the tip
+      for (float k = -4; k <= 4; k += 0.5f)
+        d.drawLine(px, py, (int)lroundf(ex + k * nx), (int)lroundf(ey + k * ny));
+      break;
+    }
+    case MICON_EASY:
+    case MICON_MEDIUM:
+    case MICON_HARD: {
+      // Blocks coming at you: one slow block, two at a trot, three racing
+      int n = icon == MICON_EASY ? 1 : icon == MICON_MEDIUM ? 2 : 3;
+      int period = icon == MICON_EASY ? 2600 : icon == MICON_MEDIUM ? 1500 : 800;
+      d.drawHorizontalLine(x + 1, y + 25, 26);                   // the ground
+      for (int k = 0; k < n; k++) {
+        int pos = (int)(((t + (unsigned long)k * period / n) % period) * 34 / period);  // 0..33
+        int bx = x + 28 - pos;
+        int h = 8 + (k % 2) * 4;
+        for (int c = 0; c < 4; c++) {                             // a 4-wide block, clipped to the box
+          int px = bx + c;
+          if (px >= x + 10 && px < x + 28) d.drawVerticalLine(px, y + 25 - h, h);
+        }
+      }
+      // the pet waiting on the left
+      d.drawRect(x + 2, y + 17, 6, 8);
       break;
     }
     case MICON_HOME:

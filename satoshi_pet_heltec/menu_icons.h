@@ -7,7 +7,8 @@
 // Pictures for the menu cards (runListMenu, menu_icons.cpp)
 enum MenuIcon : uint8_t {
   MICON_NONE, MICON_FLAPPY, MICON_PICKLEBALL, MICON_CATCHER, MICON_SOLO, MICON_FRIENDS,
-  MICON_JOIN, MICON_START, MICON_REPLAY, MICON_HOME, MICON_BACK, MICON_GAMES
+  MICON_JOIN, MICON_START, MICON_REPLAY, MICON_HOME, MICON_BACK, MICON_GAMES,
+  MICON_EASY, MICON_MEDIUM, MICON_HARD
 };
 
 // The picture for a menu label ("Solo", "Pickleball", "Back"...), or MICON_NONE
