@@ -311,42 +311,50 @@ static const FoodOption& getFoodOption(int index) {
 }
 
 // Where each pet's mouth is in its eating frames (found from the sprites:
-// the lowest feature near the middle of the face): x across, y its bottom.
-// In PetKind order.
-static const int8_t PET_MOUTH[PET_KIND_COUNT][2] = {
-  {30, 39},  // cat
-  {29, 35},  // dog
-  {30, 38},  // squirrel
-  {29, 36},  // turtle
-  {27, 43},  // bunny (55 px eating frames)
-  {24, 25},  // owl (held just under its beak)
-  {30, 45},  // panda
-  {30, 43},  // fox
-  {30, 44},  // bear
+// the lowest feature near the middle of the face): x across, y its bottom,
+// and how big the food it holds is drawn (16 px, or 12 for the owl, whose
+// beak sits between its eyes). In PetKind order.
+static const int8_t PET_MOUTH[PET_KIND_COUNT][3] = {
+  {30, 39, 16},  // cat
+  {29, 35, 16},  // dog
+  {30, 38, 16},  // squirrel
+  {29, 36, 16},  // turtle
+  {27, 43, 16},  // bunny (55 px eating frames)
+  {24, 19, 12},  // owl: hanging from its beak (the tip is at row 19)
+  {30, 45, 16},  // panda
+  {30, 43, 16},  // fox
+  {30, 44, 16},  // bear
 };
 
-// The food held in the pet's mouth: 16 px (the 48 px art, each pixel the OR
-// of a 3x3 block so thin lines survive), on a black patch so the face's lines
-// don't run through it, with `cols` of its 16 columns left (it gets smaller
-// from both sides with each bite). spriteX/Y/H: where the eating sprite is.
+// The food held in the pet's mouth: 16 px (or the pet's size; the 48 px art,
+// each pixel the OR of a block so thin lines survive), on a black patch so
+// the face's lines don't run through it, with `cols` of 16 columns' worth
+// left (it gets smaller from both sides with each bite). spriteX/Y/H: where
+// the eating sprite is.
 static void drawFoodInMouth(SSD1306Wire &display, int foodIndex, int spriteX, int spriteY, int spriteH, int cols) {
   if (cols <= 0) return;
   PetKind kind = currentPetKind();
+  const int size = PET_MOUTH[kind][2];     // 16 or 12 px
+  const int blk = 48 / size;               // 3 or 4 art pixels per screen pixel
+  int keep = cols * size / 16;
+  if (keep <= 0) keep = 1;
+  int half = size / 2;
   int mx = spriteX + PET_MOUTH[kind][0];
-  int my = spriteY + min((int)PET_MOUTH[kind][1] - 1, spriteH - 9);  // its middle, kept on the screen
-  int x0 = mx - 8, y0 = my - 8;
-  int first = (16 - cols) / 2;
+  int my = spriteY + min((int)PET_MOUTH[kind][1] - 1, spriteH - half - 1);  // its middle, on the screen
+  if (size < 16) my = spriteY + PET_MOUTH[kind][1] + half - 2;  // hanging from the beak's tip
+  int x0 = mx - half, y0 = my - half;
+  int first = (size - keep) / 2;
   display.setColor(BLACK);
-  display.fillRect(x0 + first - 1, y0 - 1, cols + 2, 18);
+  display.fillRect(x0 + first - 1, y0 - 1, keep + 2, size + 2);
   display.setColor(WHITE);
   const unsigned char* bmp = getFoodOption(foodIndex).bitmap;
-  for (int ty = 0; ty < 16; ty++) {
-    for (int tx = first; tx < first + cols; tx++) {
+  for (int ty = 0; ty < size; ty++) {
+    for (int tx = first; tx < first + keep; tx++) {
       bool on = false;
-      for (int dy = 0; dy < 3 && !on; dy++) {
-        const unsigned char* row = bmp + (ty * 3 + dy) * 6;  // 48 px = 6 bytes a row
-        for (int dx = 0; dx < 3 && !on; dx++) {
-          int sx = tx * 3 + dx;
+      for (int dy = 0; dy < blk && !on; dy++) {
+        const unsigned char* row = bmp + (ty * blk + dy) * 6;  // 48 px = 6 bytes a row
+        for (int dx = 0; dx < blk && !on; dx++) {
+          int sx = tx * blk + dx;
           on = (pgm_read_byte(row + (sx >> 3)) >> (sx & 7)) & 1;
         }
       }
