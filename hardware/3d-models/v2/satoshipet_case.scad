@@ -53,12 +53,14 @@ SNAP_TABS = false;  // upright fingers: printed with the layers across them, one
 // middle (45-degree lead-in, near-square back) clicks into a groove in the
 // front half's wall.
 SNAP_BEAMS = true;
-beam_len  = 18;    // free length of the beam (20 left the keyring-end anchor too short)
+beam_len  = 16;    // free length of the beam (shorter = longer anchors; 20 left the keyring end ~2 mm)
 beam_slot = 0.6;   // slot between the beam and the ledge above it
-beam_bump = 0.6;   // bump height off the lip (0.7 at 20 mm long; lower on the shorter beam so it bends no harder)
+beam_bump = 0.5;   // bump height off the lip (0.7 at 20 mm, 0.6 at 18; lower on a shorter beam so it bends no harder,
+                   // and so the case opens without forcing it)
 beam_bump_len = 8; // bump length along the case
 beam_lead = 1.0;   // lead-in ramp height below the peak
-beam_back = 0.4;   // back face height above the peak: a ~60-degree catch that pulls the halves together
+beam_back = 0.6;   // back face height above the peak: a ~40-degree catch that pulls the halves together
+                   // and lets go when pulled (0.4, near-square, had to be forced open)
 beam_preload = 0.15; // groove's catch face sits this much below the bump's: the beam stays a hair bent, so no play
 beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
 // Beam centres along the case, on each long side. Two per side: the halves
@@ -66,7 +68,7 @@ beam_z    = split - beam_slot - 1.0;  // bump peak, on the beam's lower half
 // every end keeps >= 6 mm of lip that is joined to the wall: on the keyring
 // side the lip only starts past the keyring column (y ~9.4), and a beam that
 // began at y = 11 hung from ~2 mm of lip there, which broke off twice.
-beam_cys  = [26.0, 50.0];   // beams 17-35 and 41-59
+beam_cys  = [25.0, 49.0];   // beams 17-33 and 41-57: anchors ~7.6, 8 and ~9 mm
 // Extra catch by the keyring: a short beam on the keyring-side long wall, so
 // the seam holds right where tugs on the ring land. Shorter than the main
 // beams, so it is thinner and its bump lower, to bend no harder than they do.
@@ -405,15 +407,23 @@ module snap_beam_grooves() {
 // first beam hangs from to the wall (that end broke off twice). It stays past
 // the front half's keyring column and before the board's end.
 ANCHOR_BRACE = true;
-brace_y = [11.8, 16.2];   // along the case
-brace_out = 1.2;          // how far it stands off the lip's inner face, at the bottom
+// One per anchor on each side: [y start, y end, how far below the split it
+// starts]. The lip sits on the wall along one layer line, which peels when
+// the case is pried open (a whole strip came away from the USB-C end and
+// the middle); each brace is a rib across that line. Over the board (y from
+// board_y0) its top is 1.1 mm under the split, so those start 0.8 mm under
+// (0.3 mm above the board) and stand out only 1.0 mm.
+brace_ys = [[11.8, 16.2, 1.0], [34.0, 40.0, 0.8], [58.0, 64.0, 0.8]];
+brace_out = 1.2;          // how far it stands off the lip's inner face, at the bottom (1.0 over the board)
 brace_h = 3.0;            // how far up the wall it reaches above the split
 module anchor_braces() {
-  if (ANCHOR_BRACE && SNAP_BEAMS) for (side = [0, 1]) mirror_x_if(side)
+  if (ANCHOR_BRACE && SNAP_BEAMS) for (side = [0, 1], b = brace_ys) mirror_x_if(side) {
+    out = b[0] >= board_y0 ? 1.0 : brace_out;
     hull() {
-      translate([wall + clr + lip_t - eps, brace_y[0], split - 1.0]) cube([brace_out, brace_y[1] - brace_y[0], 1.0]);
-      translate([wall - eps, brace_y[0], split + brace_h]) cube([0.4, brace_y[1] - brace_y[0], eps]);
+      translate([wall + clr + lip_t - eps, b[0], split - b[2]]) cube([out, b[1] - b[0], b[2]]);
+      translate([wall - eps, b[0], split + brace_h]) cube([0.4, b[1] - b[0], eps]);
     }
+  }
 }
 // Extra catch by the keyring (side 0 only): bump, the cuts that free and thin
 // the beam, and its groove in the front half

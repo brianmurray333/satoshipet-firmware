@@ -76,13 +76,15 @@ All parts are already oriented for printing (outside face down, no supports need
    through the front face (screen side) at the keyring corner and comes out of the end wall above
    the seam, so the back lies flat with a keyring on and the ring also holds the halves together at
    that corner (`TUN_MODE`; the `-keyring-end` files have both openings on the end wall instead).
-   On each long side two 18 mm stretches of the back half's lip are beams (freed from the ledge
+   On each long side two 16 mm stretches of the back half's lip are beams (freed from the ledge
    above by a thin slot) that bow inward as the halves close; a bump in the middle of each clicks
    into a groove in the front. Four catches in all, each at full lip thickness (the old short, thin
-   beam by the keyring was the weakest). Each beam hangs from at least 6 mm of lip at both ends, and
-   at the keyring end a triangular brace ties that lip to the wall (it broke off there when it had ~2 mm). The corner locating post at the keyring corner is a
+   beam by the keyring was the weakest). Each beam hangs from at least 7 mm of lip at both ends, and a
+   triangular brace at every one of those anchors ties the lip to the wall across the layer line it
+   sits on (prying the case open peeled whole strips off along it). The catch lets go at ~40 degrees, so
+   the case opens with a firm pull instead of being forced. The corner locating post at the keyring corner is a
    short, thick block (1.5 mm tall; the old 3 mm crescent snapped off). Try
-   `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.6); too soft: raise it.
+   `stl/snap-test.stl` (~15 min) first. Too stiff: lower `beam_bump` (0.5); too soft: raise it.
 
 To take the board out, lift the keyring end out of the pocket, then slide the USB-C end out.
 
