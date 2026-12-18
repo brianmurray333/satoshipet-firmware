@@ -3022,6 +3022,13 @@ static void playCelebration(SSD1306Wire &display, int kind, int score, int rank)
 // personal-best score earns +20 more and a celebration (a top-5 one also shows
 // the board); a score of 0 never does. Every screen after the score is sent
 // can be left with a press. Saves the pet stats; returns the base happiness.
+// Solo game difficulty, picked before Flappy Pet and Sat Catcher: 0 easy,
+// 1 medium (how they always played), 2 hard. Room games always play medium,
+// so everyone in a room gets the same course.
+static uint8_t s_gameDifficulty = 1;
+void setGameDifficulty(uint8_t level) { s_gameDifficulty = level > 2 ? 1 : level; }
+uint8_t gameDifficulty() { return s_gameDifficulty; }
+
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   int happinessIncrease = 10;
   Serial.printf("Game %s played! Score: %d Base happiness: +10\n", petGameApiName(game), score);
@@ -3029,10 +3036,13 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   petStats.happiness = min(100, petStats.happiness + happinessIncrease);
   Serial.println("Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness));
 
-  String happyLine = "Happiness +" + String(happinessIncrease);
+  // Easy is practice: it cheers the pet up but stays off the leaderboard
+  // (medium and hard count the same)
+  bool practice = (game == GAME_FLAPPY || game == GAME_SATCATCHER) && s_gameDifficulty == 0;
+  String happyLine = "Happiness +" + String(happinessIncrease) + (practice ? " (Easy)" : "");
   bool canSend = false;
   #ifndef WOKWI_SIMULATOR
-  canSend = ganamosConfig.deviceId.length() > 0;
+  canSend = ganamosConfig.deviceId.length() > 0 && !practice;
   #endif
   // Offline: queued and sent with a later sync (no leaderboard this time)
   NetBatch *scoreBatch = nullptr;
@@ -3045,7 +3055,7 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
       scoreBatch = nullptr;
     }
   }
-  if (!canSend) Serial.println("Skipping leaderboard submission - missing deviceId (or simulator)");
+  if (!canSend) Serial.println(practice ? "Easy: not sent to the leaderboard" : "Skipping leaderboard submission - missing deviceId (or simulator)");
 
   GameScoreResponse leaderboardResponse;
   bool leaderboardSuccess = playGameOver(display, score, game, happyLine, scoreBatch, leaderboardResponse);
@@ -3081,12 +3091,6 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
 
 void (*roomTurnScoreHook)(int score) = nullptr;
 
-// Solo game difficulty, picked before Flappy Pet and Sat Catcher: 0 easy,
-// 1 medium (how they always played), 2 hard. Room games always play medium,
-// so everyone in a room gets the same course.
-static uint8_t s_gameDifficulty = 1;
-void setGameDifficulty(uint8_t level) { s_gameDifficulty = level > 2 ? 1 : level; }
-uint8_t gameDifficulty() { return s_gameDifficulty; }
 
 // One Flappy Pet run on the current course (courseRngSeed first). Returns the
 // score; no coin cost, happiness or leaderboard (callers handle those).
