@@ -216,7 +216,6 @@ static int petBreathOffset(unsigned long now) {
 // Food on the floor beside the pet while it eats: the 48x48 icon pooled down
 // to 16x16 (a pixel is set if any source pixel in its 3x3 block is), losing a
 // bite from the side facing the pet every couple of chew loops.
-static void drawEatenFood(SSD1306Wire &display, int x, int y);
 
 // Last animation step drawn by each timed overlay; identical frames are not
 // re-sent to the OLED. Reset by the matching trigger function.
@@ -311,14 +310,38 @@ static const FoodOption& getFoodOption(int index) {
   return options[clampFoodIndex(index)];
 }
 
-static void drawEatenFood(SSD1306Wire &display, int x, int y) {
-  const unsigned char* bmp = getFoodOption(eatFoodIndex).bitmap;
-  // 16 columns shown, losing 5 per bite: whole, 2 bites, 3 bites, crumbs
-  static const int8_t COLS_LEFT[EAT_ANIM_TOTAL_LOOPS] = {16, 16, 11, 6, 3};
-  int cols = COLS_LEFT[constrain(eatAnimLoopsCompleted, 0, EAT_ANIM_TOTAL_LOOPS - 1)];
-  // Bitten from the left (the pet's side): only the right-hand columns stay
+// Where each pet's mouth is in its eating frames (found from the sprites:
+// the lowest feature near the middle of the face): x across, y its bottom.
+// In PetKind order.
+static const int8_t PET_MOUTH[PET_KIND_COUNT][2] = {
+  {30, 39},  // cat
+  {29, 35},  // dog
+  {30, 38},  // squirrel
+  {29, 36},  // turtle
+  {27, 43},  // bunny (55 px eating frames)
+  {24, 25},  // owl (held just under its beak)
+  {30, 45},  // panda
+  {30, 43},  // fox
+  {30, 44},  // bear
+};
+
+// The food held in the pet's mouth: 16 px (the 48 px art, each pixel the OR
+// of a 3x3 block so thin lines survive), on a black patch so the face's lines
+// don't run through it, with `cols` of its 16 columns left (it gets smaller
+// from both sides with each bite). spriteX/Y/H: where the eating sprite is.
+static void drawFoodInMouth(SSD1306Wire &display, int foodIndex, int spriteX, int spriteY, int spriteH, int cols) {
+  if (cols <= 0) return;
+  PetKind kind = currentPetKind();
+  int mx = spriteX + PET_MOUTH[kind][0];
+  int my = spriteY + min((int)PET_MOUTH[kind][1] - 1, spriteH - 9);  // its middle, kept on the screen
+  int x0 = mx - 8, y0 = my - 8;
+  int first = (16 - cols) / 2;
+  display.setColor(BLACK);
+  display.fillRect(x0 + first - 1, y0 - 1, cols + 2, 18);
+  display.setColor(WHITE);
+  const unsigned char* bmp = getFoodOption(foodIndex).bitmap;
   for (int ty = 0; ty < 16; ty++) {
-    for (int tx = 16 - cols; tx < 16; tx++) {
+    for (int tx = first; tx < first + cols; tx++) {
       bool on = false;
       for (int dy = 0; dy < 3 && !on; dy++) {
         const unsigned char* row = bmp + (ty * 3 + dy) * 6;  // 48 px = 6 bytes a row
@@ -327,7 +350,7 @@ static void drawEatenFood(SSD1306Wire &display, int x, int y) {
           on = (pgm_read_byte(row + (sx >> 3)) >> (sx & 7)) & 1;
         }
       }
-      if (on) display.setPixel(x + tx, y + ty);
+      if (on) display.setPixel(x0 + tx, y0 + ty);
     }
   }
 }
@@ -1625,9 +1648,10 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   int spriteY = 64 - anim.height + petBreathOffset(millis());
   display.drawXbm(spriteX, spriteY, anim.width, anim.height, sprite);
   if (currentAnimState == ANIM_EAT && eatFoodIndex >= 0) {
-    // On the floor to the pet's right, against the screen edge: every pet's
-    // eating frames leave at least 17 px free there along the bottom rows
-    drawEatenFood(display, 128 - 16, 64 - 16);
+    // Held in its mouth, smaller with each bite: whole, 2 bites, 3, crumbs
+    static const int8_t COLS_LEFT[EAT_ANIM_TOTAL_LOOPS] = {16, 16, 11, 6, 3};
+    int cols = COLS_LEFT[constrain(eatAnimLoopsCompleted, 0, EAT_ANIM_TOTAL_LOOPS - 1)];
+    drawFoodInMouth(display, eatFoodIndex, spriteX, spriteY, anim.height, cols);
   }
 
   unsigned long drawTime = millis() - drawStart;
@@ -2404,16 +2428,24 @@ static void fedFrame(SSD1306Wire &display, unsigned long t, void *ctx) {
                                   : idle.frames[(t / 250) % idle.frameCount];
   const PetSpriteAnim &shown = (t >= 500 && t < 2300) ? eat : idle;
   display.drawXbm(0, 64 - shown.height, shown.width, shown.height, frame);
-  // The food, half size, dropping in and getting smaller with each bite
+  // The food drops into the pet's mouth, then it munches it down: held in
+  // its mouth, smaller with each bite
   if (t < 2300) {
-    int fy = t < 500 ? -24 + (int)(t * 44 / 500) : 20;
-    float sc = t < 700 ? 0.5f : t < 1300 ? 0.42f : t < 1800 ? 0.32f : 0.2f;
-    int off = (int)((0.5f - sc) * 24);
-    uiXbmScaled(display, 46 + off, fy + off, option.bitmap, 48, 48, sc);
-    if (t > 700 && t < 2200 && (t / 150) % 2) {  // crumbs
-      display.setPixel(44, 44);
-      display.setPixel(48, 47);
-      display.setPixel(41, 49);
+    int sy = 64 - eat.height;
+    if (t < 500) {
+      // falling from the top to the mouth
+      int my = sy + min((int)PET_MOUTH[kind][1] - 1, eat.height - 9);
+      int fy = -16 + (int)((my - 8 + 16) * (long)t / 500);
+      uiXbmScaled(display, PET_MOUTH[kind][0] - 8, fy, option.bitmap, 48, 48, 1.0f / 3);
+    } else {
+      int cols = t < 900 ? 16 : t < 1300 ? 12 : t < 1700 ? 8 : t < 2100 ? 4 : 2;
+      drawFoodInMouth(display, c.foodIndex, 0, sy, eat.height, cols);
+      if (t > 700 && t < 2200 && (t / 150) % 2) {  // crumbs falling from the mouth
+        int mx = PET_MOUTH[kind][0], my = sy + PET_MOUTH[kind][1];
+        display.setPixel(mx - 6, min(63, my + 4));
+        display.setPixel(mx + 5, min(63, my + 6));
+        display.setPixel(mx - 2, min(63, my + 9));
+      }
     }
   }
   if (t > 1600)
@@ -3041,6 +3073,13 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
 
 void (*roomTurnScoreHook)(int score) = nullptr;
 
+// Solo game difficulty, picked before Flappy Pet and Sat Catcher: 0 easy,
+// 1 medium (how they always played), 2 hard. Room games always play medium,
+// so everyone in a room gets the same course.
+static uint8_t s_gameDifficulty = 1;
+void setGameDifficulty(uint8_t level) { s_gameDifficulty = level > 2 ? 1 : level; }
+uint8_t gameDifficulty() { return s_gameDifficulty; }
+
 // One Flappy Pet run on the current course (courseRngSeed first). Returns the
 // score; no coin cost, happiness or leaderboard (callers handle those).
 static int flappyRun(SSD1306Wire &display) {
@@ -3054,11 +3093,16 @@ static int flappyRun(SSD1306Wire &display) {
   const float FLAP_VELOCITY   = -3.5f;   // Reduced from -6.0f - smaller jump, need multiple clicks to reach top (like Flappy Bird)
   const float MAX_FALL_SPEED  = 5.0f;    // Reduced from 6.5f - slower terminal velocity
   const int   WALL_WIDTH      = 8;
-  const int   WALL_SPACING    = 120;     // Good spacing between walls
-  const float INITIAL_SPEED   = 0.9f;    // Increased from 0.5f for faster start
-  const float SPEED_INCREASE  = 0.025f;  // Gradual difficulty increase
-  const int   SINGLE_WALL_START_SCORE = 15;  // Start single upper or lower walls
-  const int   COMBINED_WALL_START_SCORE = 30; // Start combined upper+lower walls
+  // Difficulty (setGameDifficulty): how fast the walls come and how soon the
+  // harder kinds start. Easy: slow, and never a top-and-bottom pair to
+  // squeeze through; hard: fast from the start, and the pairs come early.
+  const uint8_t DIFF = s_gameDifficulty;
+  const int   WALL_SPACING    = DIFF == 0 ? 130 : 120;
+  const float INITIAL_SPEED   = DIFF == 0 ? 0.55f : DIFF == 1 ? 0.9f : 1.3f;
+  const float SPEED_INCREASE  = DIFF == 0 ? 0.01f : DIFF == 1 ? 0.025f : 0.035f;
+  const float MAX_WALL_SPEED  = DIFF == 0 ? 1.4f : 99.0f;   // easy stays easy
+  const int   SINGLE_WALL_START_SCORE = DIFF == 0 ? 20 : DIFF == 1 ? 15 : 8;   // single upper or lower walls
+  const int   COMBINED_WALL_START_SCORE = DIFF == 0 ? 100000 : DIFF == 1 ? 30 : 18; // upper+lower pairs
   
 // ===== Button init =====
   FlapDebouncedButton flapBtnExternal;
@@ -3154,7 +3198,7 @@ static int flappyRun(SSD1306Wire &display) {
       if (!walls[i].passed && walls[i].x + WALL_WIDTH < PET_X) {
         walls[i].passed = true;
         score++;
-        wallSpeed += SPEED_INCREASE;
+        wallSpeed = min(MAX_WALL_SPEED, wallSpeed + SPEED_INCREASE);
       }
 
       if (walls[i].x + WALL_WIDTH < 0) {
@@ -3162,7 +3206,7 @@ static int flappyRun(SSD1306Wire &display) {
         for (int j = 1; j < 4; j++) rightmostX = max(rightmostX, walls[j].x);
         walls[i].x = rightmostX + WALL_SPACING;
         // Progressive difficulty: walls get taller as score increases
-        int maxHeight = min(30, 18 + (score / 2));
+        int maxHeight = min(DIFF == 0 ? 24 : 30, 18 + (score / 2));
         int minHeight = max(10, 12 - (score / 8));
         
         if (score < SINGLE_WALL_START_SCORE) {
@@ -3184,7 +3228,7 @@ static int flappyRun(SSD1306Wire &display) {
         else {
           // Late game (30+): combined upper+lower walls
           // Screen is 64px, pet is 16px, so gap needs to be at least 20px for playability
-          const int MIN_GAP = 40;  // Minimum gap size (comfortable for 16px pet)
+          const int MIN_GAP = DIFF == 2 ? 36 : 40;  // Minimum gap size (comfortable for 16px pet)
           const int MAX_WALL_HEIGHT = 18;  // Max height for each wall
           
           // First, decide the gap size (28-36 pixels)
@@ -3305,7 +3349,11 @@ int handleLightningGame(SSD1306Wire &display) {
 
 int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed) {
   courseRngSeed(seed);  // same course as everyone else in the room
-  return flappyRun(display);
+  uint8_t was = s_gameDifficulty;
+  s_gameDifficulty = 1;  // rooms always play medium
+  int score = flappyRun(display);
+  s_gameDifficulty = was;
+  return score;
 }
 
 static bool anyButtonDownForGame() {
@@ -3396,6 +3444,18 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
     float fallSpeed = min(2.2f, 0.8f + level * 0.04f);
     unsigned long spawnMs = (unsigned long)max(320, 950 - (int)(level * 18));
     int rockChance = min(45, 22 + (int)level);
+    // Difficulty (solo only; a room course is always medium): easy drops
+    // slower and further apart with fewer rocks, hard faster and closer
+    if (!sharedCourse && s_gameDifficulty == 0) {
+      fallSpeed *= 0.65f;
+      spawnMs = spawnMs * 3 / 2;
+      rockChance = max(10, rockChance - 10);
+    } else if (!sharedCourse && s_gameDifficulty == 2) {
+      fallSpeed = min(2.8f, fallSpeed * 1.3f);
+      spawnMs = max(260UL, spawnMs * 3 / 4);
+      rockChance = min(50, rockChance + 6);
+      petSpeed = min(3.2f, petSpeed * 1.1f);
+    }
 
     petX += dir * petSpeed;
     if (petX <= 0) { petX = 0; dir = 1; }

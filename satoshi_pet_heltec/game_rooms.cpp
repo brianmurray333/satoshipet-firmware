@@ -1049,24 +1049,37 @@ static int showTurnResults(SSD1306Wire &d, const Room &room, bool &again) {
   for (int k = 0; k < 3; k++) {
     if (k >= room.count) break;
     const RoomPlayer &p = room.players[order[k]];
+    // Equal scores share a place (1, 1, 3), so a tie doesn't read as a win
+    // for whoever played first
+    int place = 1;
+    for (int i = 0; i < room.count; i++) if (room.players[i].score > p.score) place++;
     char buf[28];
-    snprintf(buf, sizeof(buf), "%d %-10s %ld", k + 1, p.isYou ? "You" : p.name, (long)p.score);
+    snprintf(buf, sizeof(buf), "%d %-10s %ld", place, p.isYou ? "You" : p.name, (long)p.score);
     lines[k] = buf;
   }
-  bool won = room.yourPayout > 0 || (room.bet == 0 && room.count > 0 && room.players[order[0]].isYou);
+  // Top score shared by more than one player: a tie (the server splits the
+  // pot between them), not a win for whoever went first
+  long top = room.count > 0 ? (long)room.players[order[0]].score : 0;
+  int atTop = 0;
+  bool youAtTop = false;
+  for (int i = 0; i < room.count; i++)
+    if ((long)room.players[i].score == top) { atTop++; if (room.players[i].isYou) youAtTop = true; }
+  bool tie = youAtTop && atTop > 1;
+  bool won = !tie && (room.bet > 0 ? room.yourPayout > 0 : youAtTop);
   // The outcome is the title; the ranking (winner first) is below it
   String title;
-  if (room.yourPayout > 0) title = "YOU WIN!  +" + satsText(room.yourPayout);
+  if (tie) title = room.yourPayout > 0 ? "IT'S A TIE!  +" + satsText(room.yourPayout) : String("IT'S A TIE!");
+  else if (room.yourPayout > 0) title = "YOU WIN!  +" + satsText(room.yourPayout);
   else if (room.bet > 0) title = "You lost " + satsText(room.bet);
   else title = won ? String("YOU WIN!") : String("GOOD GAME!");
   drawScreen(d, title.c_str(), lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
              lines[2].length() ? lines[2].c_str() : nullptr, nullptr);
   d.display();
-  if (won) soundPlayBlocking(SND_WIN, NOTES(SND_WIN), false);
+  if (won || tie) soundPlayBlocking(SND_WIN, NOTES(SND_WIN), false);
   else soundPlayBlocking(SND_LOSE, NOTES(SND_LOSE), false);
   again = chooseAgain(d, title.c_str(), lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
                       lines[2].length() ? lines[2].c_str() : nullptr);
-  return won ? 30 : 15;
+  return won ? 30 : tie ? 22 : 15;
 }
 
 // Returns true for Play again.
