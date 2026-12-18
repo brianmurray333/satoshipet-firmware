@@ -123,21 +123,27 @@ void drawMenuIcon(SSD1306Wire &d, uint8_t icon, int x, int y, unsigned long t) {
     case MICON_EASY:
     case MICON_MEDIUM:
     case MICON_HARD: {
-      // Blocks coming at you: one slow block, two at a trot, three racing
-      int n = icon == MICON_EASY ? 1 : icon == MICON_MEDIUM ? 2 : 3;
-      int period = icon == MICON_EASY ? 2600 : icon == MICON_MEDIUM ? 1500 : 800;
-      d.drawHorizontalLine(x + 1, y + 25, 26);                   // the ground
-      for (int k = 0; k < n; k++) {
-        int pos = (int)(((t + (unsigned long)k * period / n) % period) * 34 / period);  // 0..33
-        int bx = x + 28 - pos;
-        int h = 8 + (k % 2) * 4;
-        for (int c = 0; c < 4; c++) {                             // a 4-wide block, clipped to the box
-          int px = bx + c;
-          if (px >= x + 10 && px < x + 28) d.drawVerticalLine(px, y + 25 - h, h);
-        }
+      // A speedometer: the needle low for easy, straight up for medium, high
+      // for hard, with a little wobble like a real one
+      const int gx = cx, gy = y + 22, R = 12;
+      for (int a = 180; a <= 360; a += 3) {                      // the dial (top half)
+        float r = a * 0.017453f;
+        d.setPixel(gx + (int)lroundf(R * cosf(r)), gy + (int)lroundf(R * sinf(r)));
+        d.setPixel(gx + (int)lroundf((R - 1) * cosf(r)), gy + (int)lroundf((R - 1) * sinf(r)));
       }
-      // the pet waiting on the left
-      d.drawRect(x + 2, y + 17, 6, 8);
+      for (int k = 0; k <= 4; k++) {                             // ticks
+        float r = (180 + k * 45) * 0.017453f;
+        d.drawLine(gx + (int)lroundf((R - 4) * cosf(r)), gy + (int)lroundf((R - 4) * sinf(r)),
+                   gx + (int)lroundf((R - 2) * cosf(r)), gy + (int)lroundf((R - 2) * sinf(r)));
+      }
+      d.drawHorizontalLine(gx - R, gy, 2 * R + 1);               // the base
+      float base = icon == MICON_EASY ? 215 : icon == MICON_MEDIUM ? 270 : 325;
+      float wob = 4 * sinf(t * (icon == MICON_HARD ? 0.012f : 0.006f));
+      float r = (base + wob) * 0.017453f;
+      int nx = gx + (int)lroundf((R - 3) * cosf(r)), ny = gy + (int)lroundf((R - 3) * sinf(r));
+      d.drawLine(gx, gy, nx, ny);
+      d.drawLine(gx + 1, gy, nx + 1, ny);
+      d.fillRect(gx - 1, gy - 2, 3, 3);                          // the hub
       break;
     }
     case MICON_HOME:
