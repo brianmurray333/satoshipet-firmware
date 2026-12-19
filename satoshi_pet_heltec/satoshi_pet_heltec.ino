@@ -1972,11 +1972,12 @@
       lowBatteryAlertPlayed = false;
     }
     
-    // Unpaired, on the pairing screen: after a while with no press, screen
+    // Unpaired, on the pairing screen: after 10 minutes with no press (time
+    // for a grown-up to scan it and make an account), screen
     // and radio off (a press wakes it, reconnects and shows the code again;
     // the pet doesn't check in while asleep, so a stale code can't pair).
     if (!isPaired && onboardingStep == 0 && !isDisplayOff && !buttonPressed && !syncInFlight &&
-        (now - lastButtonPress > SETUP_SLEEP_MS)) {
+        (now - lastButtonPress > SETUP_PAIR_SLEEP_MS)) {
       isDisplayOff = true;
       VextOFF();
       if (!syncPending && !otaBusy()) wifiRadioOff();
