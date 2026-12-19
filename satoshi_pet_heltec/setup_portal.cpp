@@ -452,6 +452,9 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
         break;
       }
     }
+    // A phone still on the setup network counts as someone setting up (they
+    // may be typing a password), so only an empty network times out
+    if (WiFi.softAPgetStationNum() > 0) s_lastActivity = millis();
     if (timeoutMs && millis() - s_lastActivity > timeoutMs) break;
     portalScreenTick();
     delay(1);

@@ -167,7 +167,7 @@ std::string portalPageConnecting(const std::string &ssid, bool joined) {
   p += "<p class='muted'>This takes a few seconds.</p></div>";
   p += std::string("<div class='center' id='k'") + (joined ? "" : " hidden") + "><div class='ok'>&#10003;</div>"
        "<h1>Your pet is online</h1>"
-       "<p class='muted' id='m'>Tap Done, then open the Ganamos app and enter the code on your pet's screen.</p>"
+       "<p class='muted' id='m'>Tap Done, then scan your pet's screen again to finish.</p>"
        "<a class='go' id='g' style='display:none' href='" PORTAL_GANAMOS_URL "'>Open Ganamos</a></div>";
   // Each check gives up after 3 s: while the pet's radio is busy joining, a
   // request can stall, and without a timeout the page would stop checking
@@ -175,7 +175,7 @@ std::string portalPageConnecting(const std::string &ssid, bool joined) {
        // The iPhone setup sheet's browser leaves "Safari/" out of its name
        "var ua=navigator.userAgent,sheet=/iPhone|iPad|iPod/.test(ua)&&!/Safari\\//.test(ua);"
        "if(!sheet){document.getElementById('g').style.display='';"
-       "document.getElementById('m').textContent='Open Ganamos and enter the code on your pet\\'s screen.'}"
+       "document.getElementById('m').textContent='Now scan your pet\\'s screen again to finish, or open Ganamos and enter its code.'}"
        "function go(){location.href='" PORTAL_GANAMOS_URL "'}"
        "function tick(){var c=window.AbortController?new AbortController():null;"
        "var t=setTimeout(function(){if(c)c.abort()},3000);"

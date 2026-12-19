@@ -3260,6 +3260,16 @@ int handleLightningGame(SSD1306Wire &display) {
   return finishGameWithScore(display, GAME_FLAPPY, score);
 }
 
+// One round before the pet is set up: easy, free, and the score goes nowhere
+int playFlappyPractice(SSD1306Wire &display) {
+  courseRngSeed(0);
+  uint8_t was = s_gameDifficulty;
+  s_gameDifficulty = 0;
+  int score = flappyRun(display);
+  s_gameDifficulty = was;
+  return score;
+}
+
 int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed) {
   courseRngSeed(seed);  // same course as everyone else in the room
   uint8_t was = s_gameDifficulty;
