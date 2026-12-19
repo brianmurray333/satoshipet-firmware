@@ -126,6 +126,12 @@ bool jobAlreadySeen(const String &postedAt);
 extern Job cachedJobs[MAX_JOBS];
 extern int cachedJobCount;
 
+// The server lets this pet ask for more jobs (its owner has a linked parent)
+extern bool canAskForJobs;
+enum AskJobsResult { ASK_JOBS_SENT, ASK_JOBS_TOO_SOON, ASK_JOBS_FAILED };
+// Emails the owner's parents; sentTo gets who ("Brian & Annie")
+AskJobsResult askForMoreJobs(int openJobs, String &sentTo, NetIdleFn idle = nullptr, void *ctx = nullptr);
+
 // Fetch jobs from server - returns true if successful
 bool fetchJobs(NetIdleFn idle = nullptr, void *ctx = nullptr);  // the same, while "Finding jobs..." animates
 

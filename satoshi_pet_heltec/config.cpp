@@ -137,6 +137,7 @@ EconomyConfig economyConfig = {
 // Jobs data - cached from server
 Job cachedJobs[MAX_JOBS];
 int cachedJobCount = 0;
+bool canAskForJobs = false;
 
 // Format sats with k/M suffix for compact display
 String formatSatsShort(int sats) {
@@ -208,6 +209,7 @@ bool fetchJobs(NetIdleFn idle, void *ctx) {
   jobFilter["location"] = true;
   jobFilter["createdAt"] = true;
   jobFilter["groupName"] = true;
+  filter["canAskForJobs"] = true;
 
   JsonDocument doc;
   DeserializationError error = deserializeJson(doc, req.response, DeserializationOption::Filter(filter));
@@ -222,6 +224,8 @@ bool fetchJobs(NetIdleFn idle, void *ctx) {
     return false;
   }
 
+  // Older servers don't say: no Ask card then
+  canAskForJobs = doc["canAskForJobs"] | false;
   cachedJobCount = 0;
   for (JsonVariantConst jobVar : doc["jobs"].as<JsonArrayConst>()) {
     if (cachedJobCount >= MAX_JOBS) break;
@@ -240,6 +244,44 @@ bool fetchJobs(NetIdleFn idle, void *ctx) {
 
   Serial.println("fetchJobs: Loaded " + String(cachedJobCount) + " jobs");
   return true;
+}
+
+// "Ask for more jobs": the server emails the owner's parents (one ask an hour)
+AskJobsResult askForMoreJobs(int openJobs, String &sentTo, NetIdleFn idle, void *ctx) {
+  sentTo = "";
+  if (ganamosConfig.deviceId.length() == 0 || WiFi.status() != WL_CONNECTED) return ASK_JOBS_FAILED;
+
+  JsonDocument doc;
+  doc["openJobs"] = openJobs;
+  String payload;
+  serializeJson(doc, payload);
+
+  // Not repeated if it fails (a retry could email twice), on a fresh connection
+  NetRequest req;
+  req.path = "/api/device/ask-for-jobs?deviceId=" + ganamosConfig.deviceId;
+  req.post = true;
+  req.body = payload;
+  req.tag = NET_TAG_OTHER;
+  req.timeoutMs = JOBS_HTTP_TIMEOUT_MS;
+  req.maxResponse = 1024;
+  req.freshConnection = true;
+  netAddIdentity(req);
+  netRunAndWait(req, JOBS_HTTP_TIMEOUT_MS + 10000, idle, ctx);
+
+  if (req.code == 429) return ASK_JOBS_TOO_SOON;
+  if (req.code != 200) {
+    Serial.println("askForMoreJobs: HTTP " + String(req.code));
+    return ASK_JOBS_FAILED;
+  }
+  JsonDocument filter;
+  filter["success"] = true;
+  filter["sentTo"] = true;
+  JsonDocument res;
+  if (deserializeJson(res, req.response, DeserializationOption::Filter(filter)) || !(res["success"] | false))
+    return ASK_JOBS_FAILED;
+  sentTo = res["sentTo"] | "";
+  if (sentTo.length() > 40) sentTo = sentTo.substring(0, 40);
+  return ASK_JOBS_SENT;
 }
 
 // ===== Time zone =====
