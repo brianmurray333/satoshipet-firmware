@@ -1948,6 +1948,7 @@ static void renderDoneFailed(SSD1306Wire &d) {
 }
 
 // ---- The Jobs cards ----
+extern void playMenuSelectTone();  // satoshi_pet_heltec.ino
 // One card at a time, like the game menu: each job with the spinning coin,
 // its title on up to two lines and the reward big; then "Ask for more jobs"
 // (kids with a linked parent) and Back. A dot per card along the bottom.
