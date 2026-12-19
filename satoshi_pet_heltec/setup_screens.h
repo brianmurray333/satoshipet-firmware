@@ -10,6 +10,8 @@
 
 // How long a setup screen waits for a press (or a phone) before sleeping
 const unsigned long SETUP_SLEEP_MS = 120000;
+// The pairing screen waits longer: a grown-up may be making an account
+const unsigned long SETUP_PAIR_SLEEP_MS = 600000;
 
 // The egg says hi, then two cards: Hatch me / Play. Blocks until Hatch me is
 // picked. Play runs one practice round (no coins, no scores). After
