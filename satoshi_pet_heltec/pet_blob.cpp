@@ -27,11 +27,10 @@ extern bool lastSyncSucceeded;
 #include "sound.h"
 #include "hold_press.h"
 #include "ui_bits.h"
+#include "menu_icons.h"
 #include "button_handler.h"
 
 // Forward declarations
-void renderJobsList(SSD1306Wire &display, int selectedJob, int scrollOffset);
-void renderJobDetail(SSD1306Wire &display, int jobIndex, unsigned long t = 0, bool flush = true);
 void handleJobsMenu(SSD1306Wire &display);
 
 extern GanamosConfig ganamosConfig;
@@ -1715,113 +1714,6 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
 // Jobs List Feature - Browse open jobs from user's private groups
 // ============================================================================
 
-// Marquee scrolling state
-static int jobsMarqueeOffset = 0;
-static unsigned long lastMarqueeUpdate = 0;
-static int lastSelectedJob = -1;
-const int MARQUEE_SPEED_MS = 150;  // Scroll speed (lower = faster)
-const int MARQUEE_PAUSE_MS = 1500; // Pause at start before scrolling
-const int JOB_TITLE_VISIBLE_CHARS = 15; // Title chars shown in the list before truncating/scrolling
-
-// The reward as the list shows it: 950, 2k, 5.5k, 12k
-static String jobRewardShort(int sats) {
-  if (sats < 1000) return String(sats);
-  if (sats < 10000 && sats % 1000) return String(sats / 1000) + "." + String((sats % 1000) / 100) + "k";
-  return String(sats / 1000) + "k";
-}
-
-// Where the title has to stop on a row, before the coin and reward
-static int jobTitleRoom(SSD1306Wire &display, int i) {
-  extern Job cachedJobs[];
-  display.setFont(ArialMT_Plain_10);
-  return 121 - display.getStringWidth(jobRewardShort(cachedJobs[i].reward)) - 14 - 4 - 4;
-}
-
-static bool jobTitleScrolls(SSD1306Wire &display, int i) {
-  extern Job cachedJobs[];
-  display.setFont(ArialMT_Plain_10);
-  return display.getStringWidth(cachedJobs[i].title) > jobTitleRoom(display, i);
-}
-
-// Jobs list: four rows, the selected one on a white bar; each job's reward on
-// the right with a ₿ coin; a long title on the selected row scrolls (after a
-// pause); a scroll bar on the right edge when the list is longer than fits.
-void renderJobsList(SSD1306Wire &display, int selectedJob, int scrollOffset) {
-  extern Job cachedJobs[];
-  extern int cachedJobCount;
-
-  display.clear();
-  display.setFont(ArialMT_Plain_10);
-  const int rowH = 16, visible = 4;
-  const int totalItems = cachedJobCount + 1;  // + Back
-  bool scrollBar = totalItems > visible;
-  const int rowW = scrollBar ? 124 : 128;
-  unsigned long now = millis();
-  if (lastSelectedJob != selectedJob) {
-    lastSelectedJob = selectedJob;
-    lastMarqueeUpdate = now;
-  }
-
-  for (int i = scrollOffset; i < min(totalItems, scrollOffset + visible); i++) {
-    int y = (i - scrollOffset) * rowH;
-    bool on = i == selectedJob;
-    if (on) display.fillRect(0, y, rowW, rowH);
-    display.setColor(on ? BLACK : WHITE);
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    if (i == cachedJobCount) {  // Back, with an arrow
-      display.drawLine(5, y + 8, 9, y + 4);
-      display.drawLine(5, y + 8, 9, y + 12);
-      display.drawHorizontalLine(5, y + 8, 8);
-      display.drawString(17, y + 2, "Back");
-      display.setColor(WHITE);
-      continue;
-    }
-    Job &job = cachedJobs[i];
-    String reward = jobRewardShort(job.reward);
-    int room = jobTitleRoom(display, i);
-    String title = job.title;
-    title.trim();
-    int tw = display.getStringWidth(title);
-    if (tw <= room) {
-      display.drawString(4, y + 2, title);
-    } else if (on) {
-      // Scroll: pause, slide left to the end, pause, back to the start
-      unsigned long since = now - lastMarqueeUpdate;
-      int travel = tw - room + 4;
-      unsigned long move = (unsigned long)travel * 40;  // 25 px a second
-      unsigned long cycle = 1500 + move + 1200;
-      unsigned long c = since % cycle;
-      int off = c < 1500 ? 0 : c < 1500 + move ? (int)((c - 1500) / 40) : travel;
-      display.drawString(4 - off, y + 2, title);
-      // keep the scrolling title out of the reward and the left margin
-      display.setColor(WHITE);
-      display.fillRect(4 + room, y, rowW - 4 - room, rowH);
-      display.fillRect(0, y, 4, rowH);
-      display.setColor(BLACK);
-    } else {
-      while (title.length() > 1 && display.getStringWidth(title + "..") > room) title.remove(title.length() - 1);
-      title.trim();
-      display.drawString(4, y + 2, title + "..");
-    }
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(rowW - 3, y + 2, reward);
-    int rw = display.getStringWidth(reward);
-    if (on) {
-      // the coin, drawn dark on the white bar
-      display.setColor(BLACK);
-    }
-    uiCoin(display, rowW - 3 - rw - 8, y + 8);
-    display.setColor(WHITE);
-  }
-  if (scrollBar) {
-    display.drawVerticalLine(126, 0, 64);
-    int thumbH = max(8, 64 * visible / totalItems);
-    int thumbY = (64 - thumbH) * scrollOffset / max(1, totalItems - visible);
-    display.fillRect(125, thumbY, 3, thumbH);
-  }
-  display.display();
-}
-
 // While the list loads (the request blocks): the ₿ coin and "Finding jobs..."
 // "Finding jobs...": the coin spins and the dots count up while the list
 // loads (in the background, so this keeps moving)
@@ -1878,10 +1770,7 @@ static void jobsFailedFrame(SSD1306Wire &display, unsigned long t, void *) {
   display.display();
 }
 
-// Job detail: the spinning ₿ coin from "sats earned" (it spins in, then a
-// shine sweeps across it now and then, with twinkles), the job's title beside
-// it, the reward in big digits, and what the button does along the bottom.
-// t = ms since the screen opened (it's redrawn while open, for the coin).
+// 1234567 -> "1,234,567"
 static String jobSatsText(int sats) {
   String digits = String(sats < 0 ? 0 : sats), out;
   for (int i = 0; i < (int)digits.length(); i++) {
@@ -1889,87 +1778,6 @@ static String jobSatsText(int sats) {
     out += digits[i];
   }
   return out;
-}
-
-void renderJobDetail(SSD1306Wire &display, int jobIndex, unsigned long t, bool flush) {
-  extern Job cachedJobs[];
-  extern int cachedJobCount;
-  if (jobIndex < 0 || jobIndex >= cachedJobCount) return;
-  Job& job = cachedJobs[jobIndex];
-
-  display.clear();
-
-  // The coin, with twinkles around it
-  const unsigned long SHINE_EVERY = 2600;
-  const unsigned char *coin;
-  if (t < 800) coin = CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 800) % CELEB_COIN_SPIN_FRAMES];
-  else {
-    unsigned long c = (t - 800) % SHINE_EVERY;
-    coin = c < 700 ? CELEB_COIN_SHINE[c * CELEB_COIN_SHINE_FRAMES / 700] : CELEB_COIN_SPIN[0];
-  }
-  display.drawXbm(2, 4, CELEB_COIN_SIZE, CELEB_COIN_SIZE, coin);
-  static const int8_t sparks[4][2] = {{3, 2}, {41, 5}, {40, 44}, {1, 42}};
-  for (int k = 0; k < 4; k++) {
-    if (((t / 220) + k) % 3 == 0) continue;
-    int x = sparks[k][0], y = sparks[k][1];
-    bool big = ((t / 440) + k) % 2;
-    display.drawHorizontalLine(x - (big ? 2 : 1), y, big ? 5 : 3);
-    display.drawVerticalLine(x, y - (big ? 2 : 1), big ? 5 : 3);
-  }
-
-  // Title: up to two lines beside the coin (the last one cut with "..")
-  const int TX = 46, TW = 127 - TX;
-  display.setFont(ArialMT_Plain_10);
-  display.setTextAlignment(TEXT_ALIGN_LEFT);
-  String rest = job.title;
-  rest.trim();
-  for (int line = 0; line < 2 && rest.length(); line++) {
-    String out;
-    if (display.getStringWidth(rest) <= TW) {
-      out = rest;
-      rest = "";
-    } else {
-      int cut = rest.length();
-      while (cut > 1 && display.getStringWidth(rest.substring(0, cut)) > TW) cut--;
-      int space = rest.lastIndexOf(' ', cut);
-      if (line == 0 && space > 3) cut = space;
-      if (line == 1) {
-        while (cut > 1 && display.getStringWidth(rest.substring(0, cut) + "..") > TW) cut--;
-        out = rest.substring(0, cut);
-        out.trim();
-        out += "..";
-        rest = "";
-      } else {
-        out = rest.substring(0, cut);
-        rest = rest.substring(cut);
-        rest.trim();
-      }
-    }
-    display.drawString(TX, line * 11, out);
-  }
-
-  // The reward, big
-  String amount = jobSatsText(job.reward);
-  display.setFont(ArialMT_Plain_16);
-  display.drawString(TX, 25, amount);
-  int aw = display.getStringWidth(amount);
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(TX + aw + 3, 30, "sats");
-
-  // What the button does: hold = done (a tick), tap = back (an arrow)
-  display.drawHorizontalLine(0, 49, 128);
-  int bx = 1, by = 56;
-  display.drawLine(bx, by, bx + 2, by + 2);           // tick
-  display.drawLine(bx + 2, by + 2, bx + 6, by - 3);
-  display.drawLine(bx, by + 1, bx + 2, by + 3);
-  display.drawLine(bx + 2, by + 3, bx + 6, by - 2);
-  display.drawString(10, 50, "Hold: done");
-  int ax = 70, ay = 56;
-  display.drawLine(ax, ay, ax + 3, ay - 3);           // back arrow
-  display.drawLine(ax, ay, ax + 3, ay + 3);
-  display.drawHorizontalLine(ax, ay, 7);
-  display.drawString(80, 50, "Tap: back");
-  if (flush) display.display();
 }
 
 // ---- Marking a job done: "All done?", sending, then the result ----
@@ -2139,11 +1947,274 @@ static void renderDoneFailed(SSD1306Wire &d) {
   d.display();
 }
 
+// ---- The Jobs cards ----
+// One card at a time, like the game menu: each job with the spinning coin,
+// its title on up to two lines and the reward big; then "Ask for more jobs"
+// (kids with a linked parent) and Back. A dot per card along the bottom.
+// Tap = next card, hold = pick (a job: "All done?"; Ask: emails the parents).
+
+// The coin on a job card: spins in, then a shine sweeps across now and then
+static const unsigned char *jobCardCoin(unsigned long t) {
+  if (t < 800) return CELEB_COIN_SPIN[(t * 2 * CELEB_COIN_SPIN_FRAMES / 800) % CELEB_COIN_SPIN_FRAMES];
+  unsigned long c = (t - 800) % 2600;
+  return c < 700 ? CELEB_COIN_SHINE[c * CELEB_COIN_SHINE_FRAMES / 700] : CELEB_COIN_SPIN[0];
+}
+
+// Up to two lines at (x, y), wrapped at a space, the second cut with ".."
+static void drawTwoLines(SSD1306Wire &d, int x, int y, int maxW, String rest) {
+  rest.trim();
+  for (int line = 0; line < 2 && rest.length(); line++) {
+    String out;
+    if (d.getStringWidth(rest) <= maxW) {
+      out = rest;
+      rest = "";
+    } else if (line == 1) {
+      out = fitLine(d, rest, maxW);
+      rest = "";
+    } else {
+      int cut = rest.length();
+      while (cut > 1 && d.getStringWidth(rest.substring(0, cut)) > maxW) cut--;
+      int space = rest.lastIndexOf(' ', cut);
+      if (space > 3) cut = space;
+      out = rest.substring(0, cut);
+      rest = rest.substring(cut);
+      rest.trim();
+    }
+    d.drawString(x, y + line * 11, out);
+  }
+}
+
+// A paper plane k times the usual size, nose at (x, y) (k = 2: doubled lines)
+static void drawPlaneK(SSD1306Wire &d, int x, int y, int k) {
+  d.drawLine(x, y, x - 16 * k, y - 7 * k);
+  d.drawLine(x - 16 * k, y - 7 * k, x - 11 * k, y);
+  d.drawLine(x - 11 * k, y, x - 16 * k, y + 7 * k);
+  d.drawLine(x - 16 * k, y + 7 * k, x, y);
+  d.drawLine(x, y, x - 11 * k, y);
+  d.drawLine(x - 11 * k, y, x - 13 * k, y + 4 * k);
+  if (k > 1) {
+    d.drawLine(x - 1, y, x - 16 * k + 1, y - 7 * k + 1);
+    d.drawLine(x - 1, y, x - 16 * k + 1, y + 7 * k - 1);
+  }
+}
+
+static void drawJobCard(SSD1306Wire &d, const Job &job, unsigned long t) {
+  d.drawXbm(2, 2, CELEB_COIN_SIZE, CELEB_COIN_SIZE, jobCardCoin(t));
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_10);
+  drawTwoLines(d, 46, 0, 81, job.title);
+  String amount = jobSatsText(job.reward);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(46, 24, amount);
+  int aw = d.getStringWidth(amount);
+  d.setFont(ArialMT_Plain_10);
+  if (46 + aw + 3 + d.getStringWidth("sats") <= 128) d.drawString(46 + aw + 3, 29, "sats");
+}
+
+// "Ask for more jobs": a big paper plane bobbing, a dotted wake behind it
+static void drawAskCard(SSD1306Wire &d, bool noJobs, unsigned long t) {
+  int bob = (int)roundf(3 * sinf(t / 260.0f));
+  for (int k = 0; k < 4; k++) {
+    int px = 4 + k * 3 - (int)((t / 80) % 3);
+    if (((t / 120) + k) % 4) d.setPixel(px, 24 + bob + (int)roundf(2 * sinf(t / 260.0f - k * 0.5f)));
+  }
+  drawPlaneK(d, 42, 24 + bob, 2);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  if (noJobs) {
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(50, 0, "No jobs yet!");
+  }
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(50, noJobs ? 13 : 6, "Ask for");
+  d.drawString(50, noJobs ? 29 : 22, "more jobs");
+}
+
+static void drawBackCard(SSD1306Wire &d, unsigned long t) {
+  drawMenuIcon(d, MICON_BACK, 8, 8, t);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(50, 14, "Back");
+}
+
+// Card `sel` (jobs, then Ask when `canAsk`, then Back), t = ms since it showed
+static void renderJobsCards(SSD1306Wire &d, int sel, bool canAsk, unsigned long t) {
+  extern Job cachedJobs[];
+  extern int cachedJobCount;
+  int total = cachedJobCount + (canAsk ? 1 : 0) + 1;
+  d.clear();
+  if (sel < cachedJobCount) drawJobCard(d, cachedJobs[sel], t);
+  else if (canAsk && sel == cachedJobCount) drawAskCard(d, cachedJobCount == 0, t);
+  else drawBackCard(d, t);
+  int x0 = 64 - (total - 1) * 5;
+  for (int i = 0; i < total; i++) {
+    if (i == sel) d.fillCircle(x0 + i * 10, 57, 2);
+    else d.drawCircle(x0 + i * 10, 57, 2);
+  }
+}
+
+// Asked: the plane flies off the top, a heart pops in its place; who got it
+static void askSentFrame(SSD1306Wire &d, unsigned long t, void *ctx) {
+  const String &who = *(const String *)ctx;
+  d.clear();
+  if (t < 700) {
+    float p = t / 700.0f;
+    drawPlaneK(d, (int)(42 + p * 110), (int)(24 - p * 40), 2);
+  }
+  if (t > 450) {
+    float g = min(1.0f, (t - 450) / 250.0f);
+    float sc = g < 1 ? g * 1.25f : 1.0f + 0.06f * sinf((t - 700) / 150.0f);
+    int r = (int)roundf(6 * sc), cx = 22, cy = 24;
+    if (r > 0) {   // two circles and a point
+      d.fillCircle(cx - r + 1, cy - r / 2, r);
+      d.fillCircle(cx + r - 1, cy - r / 2, r);
+      for (int y = 0; y <= 2 * r; y++) {
+        int w = 2 * r - y;
+        d.drawHorizontalLine(cx - w, cy - r / 2 + y, 2 * w + 1);
+      }
+    }
+    static const int8_t SX[4] = {6, 38, 36, 8}, SY[4] = {8, 10, 40, 40};
+    for (int k = 0; k < 4; k++)
+      if (((t / 150) + k) % 3) uiSpark(d, SX[k], SY[k], 1 + ((t / 300) + k) % 2);
+  }
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  if (t > 600) {
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(50, 4, "Asked!");
+  }
+  if (t > 800) {
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(50, 26, "Sent to");
+    d.drawString(50, 38, fitLine(d, who.length() ? who : String("your parents"), 77));
+  }
+  d.display();
+}
+
+// Asked within the hour already: a smiling face, try later
+static void askTooSoonFrame(SSD1306Wire &d, unsigned long t, void *) {
+  d.clear();
+  uiFace(d, 22, 28 + (int)roundf(1.5f * sinf(t / 300.0f)), 17, true);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(47, 4, "Already");
+  d.drawString(47, 20, "asked!");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(47, 42, "Try again later");
+  d.display();
+}
+
+static bool askSendingIdle(void *ctx, unsigned long t) {
+  static unsigned long drawnAt = 0;
+  if (t < drawnAt || t - drawnAt >= 40) {
+    renderDoneSending(*(SSD1306Wire *)ctx, t % 1000, "To your parents");
+    drawnAt = t;
+  }
+  soundUpdate();
+  return true;
+}
+
+// Hold on Ask: the plane flies, the server emails the parents, then the result
+static void runAskForJobs(SSD1306Wire &display) {
+  extern int cachedJobCount;
+  extern void playMenuSelectToneBlocking();
+  playMenuSelectToneBlocking();
+  soundStop();
+  for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
+    esp_task_wdt_reset();
+    renderDoneSending(display, e, "To your parents");
+  }
+  String who;
+  AskJobsResult r = askForMoreJobs(cachedJobCount, who, askSendingIdle, &display);
+  if (r == ASK_JOBS_SENT) {
+    soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
+    uiAnimate(display, 3500, askSentFrame, &who, 1500);
+  } else if (r == ASK_JOBS_TOO_SOON) {
+    uiAnimate(display, 3000, askTooSoonFrame, nullptr, 1000);
+  } else {
+    renderDoneFailed(display);
+    soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
+    for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
+      esp_task_wdt_reset();
+      soundUpdate();
+    }
+  }
+  holdPressSwallow();  // a press during the animation isn't a tap on the cards
+}
+
+// Hold on a job: "All done?" (tap = yes, hold = no), then send it to the
+// poster. True when the server took it (the job then leaves the list).
+static bool runMarkJobDone(SSD1306Wire &display, int jobIndex) {
+  extern Job cachedJobs[];
+  extern bool anyButtonDown();
+  extern void playMenuSelectToneBlocking();
+  playMenuSelectTone();
+
+  // "All done?" (animated while it waits; the hold that got here is ignored
+  // until it is released)
+  unsigned long confirmOpened = millis(), lastConfirmFrame = 0;
+  renderDoneConfirm(display, cachedJobs[jobIndex], 0);
+  unsigned long confirmStart = millis();
+  while (millis() - confirmStart < 10000) {  // 10 s without a press = no
+    esp_task_wdt_reset();
+    soundUpdate();
+    PressEvent ev = holdPressUpdate(anyButtonDown());
+    if (holdPressActive()) confirmStart = millis();
+    if (millis() - lastConfirmFrame >= 60) {
+      lastConfirmFrame = millis();
+      renderDoneConfirm(display, cachedJobs[jobIndex], lastConfirmFrame - confirmOpened);
+    }
+    holdPressDrawBar(display);
+    if (ev == PRESS_HOLD) {  // no
+      playMenuSelectTone();
+      return false;
+    }
+    if (ev == PRESS_TAP) break;  // yes
+    delay(30);
+  }
+  if (millis() - confirmStart >= 10000) return false;
+
+  // Yes! Finish the tone before the network call: nothing services the sound
+  // sequencer while the request blocks, so a non-blocking tone would hold its
+  // first note until the server answers.
+  playMenuSelectToneBlocking();
+  soundStop();
+
+  // The plane flies in, then keeps flying round while the server answers
+  for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
+    esp_task_wdt_reset();
+    renderDoneSending(display, e, "To the poster");
+  }
+  renderDoneSending(display, 720, "To the poster");
+  esp_task_wdt_reset();
+  Job doneJob = cachedJobs[jobIndex];
+  bool success = markJobComplete(doneJob.id, doneSendingIdle, &display);
+
+  // A tick with confetti and a jingle, or a sad face
+  if (success) {
+    soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
+    for (unsigned long st = millis(), e = 0; (e = millis() - st) < DONE_SUCCESS_MS; delay(30)) {
+      esp_task_wdt_reset();
+      soundUpdate();
+      renderDoneSuccess(display, doneJob, e);
+    }
+  } else {
+    renderDoneFailed(display);
+    soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
+    for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
+      esp_task_wdt_reset();
+      soundUpdate();
+    }
+  }
+  holdPressSwallow();  // a press during the animation isn't a tap on the cards
+  return success;
+}
+
 // Main Jobs menu handler - called when Jobs is selected from main menu
 void handleJobsMenu(SSD1306Wire &display) {
   extern Job cachedJobs[];
   extern int cachedJobCount;
-  
+  extern bool anyButtonDown();
+  extern void playButtonChirp();
+
   // Nothing else is drawn while the list is open: no light left on from an
   // announcement it interrupted
   digitalWrite(RGB_LED, LOW);
@@ -2152,235 +2223,64 @@ void handleJobsMenu(SSD1306Wire &display) {
 
   // Fetch jobs from server (the screen keeps animating meanwhile)
   bool success = fetchJobs(jobsLoadingIdle, &display);
-  
-  if (!success || cachedJobCount == 0) {
-    uiAnimate(display, 2600, success ? jobsEmptyFrame : jobsFailedFrame, nullptr);
+  if (!success) {
+    uiAnimate(display, 2600, jobsFailedFrame, nullptr);
     return;
   }
-  
-  // Jobs list navigation
-  int selectedJob = 0;
-  int scrollOffset = 0;  // Which job is at the top of the visible list
-  bool inJobsMenu = true;
-  unsigned long lastJobCycle = millis();
-  
-  // Reset marquee state
-  jobsMarqueeOffset = 0;
-  lastMarqueeUpdate = millis();
-  lastSelectedJob = -1;
-  
-  renderJobsList(display, selectedJob, scrollOffset);
-  
-  extern bool anyButtonDown();
+  // Nothing to show and no one to ask: "All done!"
+  if (cachedJobCount == 0 && !canAskForJobs) {
+    uiAnimate(display, 2600, jobsEmptyFrame, nullptr);
+    return;
+  }
 
-  while (inJobsMenu) {
+  const bool canAsk = canAskForJobs;
+  int sel = 0;
+  unsigned long lastInput = millis(), shownAt = millis(), drawnAt = 0;
+  while (millis() - lastInput < 30000) {
     esp_task_wdt_reset();
     soundUpdate();
-    unsigned long now = millis();
-    
-    // Timeout after 30 seconds
-    if (now - lastJobCycle > 30000) {
-      inJobsMenu = false;
-      break;
-    }
-    
-    // Tap = next, hold = open (counts as soon as the line fills)
+    int askIndex = canAsk ? cachedJobCount : -1;
+    int backIndex = cachedJobCount + (canAsk ? 1 : 0);
+    int total = backIndex + 1;
+
+    // Tap = next card, hold = pick (counts as soon as the line fills)
     PressEvent ev = holdPressUpdate(anyButtonDown());
-    if (holdPressActive()) lastJobCycle = millis();
-    holdPressDrawBar(display);
+    if (holdPressActive()) lastInput = millis();
+    if (millis() - drawnAt >= 60) {
+      // Redraw for the animation, with the hold line on top in the same frame
+      drawnAt = millis();
+      renderJobsCards(display, sel, canAsk, drawnAt - shownAt);
+      holdPressDrawBar(display, false);
+      display.display();
+    } else {
+      holdPressDrawBar(display);
+    }
 
-    if (ev != PRESS_NONE) {
-      lastJobCycle = millis();
-
-      bool isShort = ev == PRESS_TAP;
-      bool isHold = ev == PRESS_HOLD;
-      
-            if (isShort) {
-        // Cycle to next item (jobs + back option)
-        int totalItems = cachedJobCount + 1;  // +1 for Back
-        selectedJob = (selectedJob + 1) % totalItems;
-        
-        // Adjust scroll offset to keep selected item visible
-        if (selectedJob < scrollOffset) {
-          scrollOffset = selectedJob;
-        } else if (selectedJob >= scrollOffset + 4) {
-          scrollOffset = selectedJob - 3;
-        }
-        
-        // Reset marquee for new selection
-        jobsMarqueeOffset = 0;
-        lastMarqueeUpdate = millis();
-        
-        // Play button chirp
-        extern void playButtonChirp();
-        playButtonChirp();
-        
-        renderJobsList(display, selectedJob, scrollOffset);
-      } else if (isHold) {
-        // Check if Back is selected
-        if (selectedJob == cachedJobCount) {
-          // Back selected - exit jobs menu
-          extern void playMenuSelectTone();
-          playMenuSelectTone();
-          inJobsMenu = false;
-          break;
-        }
-        
-        // Show job detail
-        extern void playMenuSelectTone();
+    if (ev == PRESS_TAP) {
+      lastInput = shownAt = millis();
+      sel = (sel + 1) % total;
+      playButtonChirp();
+      drawnAt = 0;
+    } else if (ev == PRESS_HOLD) {
+      lastInput = millis();
+      if (sel == backIndex) {
         playMenuSelectTone();
-        
-        renderJobDetail(display, selectedJob);
-        
-        // Detail view: tap = back to list, hold = mark as complete.
-        // The hold that opened this screen is still down; holdPressUpdate
-        // ignores it until release.
-        unsigned long detailStart = millis();
-        unsigned long detailOpened = detailStart, lastDetailFrame = detailStart;
-        bool inDetailView = true;
-        
-        while (inDetailView && (millis() - detailStart < 30000)) {  // 30s timeout
-          esp_task_wdt_reset();
-          soundUpdate();
-          PressEvent detailEv = holdPressUpdate(anyButtonDown());
-          if (holdPressActive()) detailStart = millis();
-          if (millis() - lastDetailFrame >= 60) {
-            // Redraw for the coin, with the hold bar on top in the same frame
-            lastDetailFrame = millis();
-            renderJobDetail(display, selectedJob, lastDetailFrame - detailOpened, false);
-            holdPressDrawBar(display, false);
-            display.display();
-          } else {
-            holdPressDrawBar(display);
-          }
-          
-          if (detailEv != PRESS_NONE) {
-            if (detailEv == PRESS_HOLD) {
-              // Long press - show confirmation for marking complete
-              playMenuSelectTone();
-              
-              // "All done?" (animated while it waits)
-              unsigned long confirmOpened = millis(), lastConfirmFrame = 0;
-              renderDoneConfirm(display, cachedJobs[selectedJob], 0);
-              
-              // Wait for confirmation (the hold that got here is ignored
-              // until it is released)
-              unsigned long confirmStart = millis();
-              
-              while (millis() - confirmStart < 10000) {  // 10s timeout for confirm
-                esp_task_wdt_reset();
-                soundUpdate();
-                PressEvent confirmEv = holdPressUpdate(anyButtonDown());
-                if (holdPressActive()) confirmStart = millis();
-                if (millis() - lastConfirmFrame >= 60) {
-                  lastConfirmFrame = millis();
-                  renderDoneConfirm(display, cachedJobs[selectedJob], lastConfirmFrame - confirmOpened);
-                }
-                holdPressDrawBar(display);
-                
-                if (confirmEv != PRESS_NONE) {
-                  if (confirmEv == PRESS_TAP) {
-                    // Short press = Confirm! Finish the tone before the
-                    // network call: nothing services the sound sequencer
-                    // while the request blocks, so a non-blocking tone would
-                    // hold its first note until the server answers.
-                    extern void playMenuSelectToneBlocking();
-                    playMenuSelectToneBlocking();
-                    soundStop();
-                    
-                    // The plane flies in, then holds with "Sending..." while
-                    // the request runs (it blocks)
-                    for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
-                      esp_task_wdt_reset();
-                      renderDoneSending(display, e, "To the poster");
-                    }
-                    renderDoneSending(display, 720, "To the poster");
-                    esp_task_wdt_reset();
-
-                    // Call the API
-                    // The plane keeps flying round while the server answers
-                    Job doneJob = cachedJobs[selectedJob];
-                    bool success = markJobComplete(doneJob.id, doneSendingIdle, &display);
-                    
-                    // Show result: a tick with confetti and a jingle, or a sad face
-                    if (success) {
-                      soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
-                      for (unsigned long st = millis(), e = 0; (e = millis() - st) < DONE_SUCCESS_MS; delay(30)) {
-                        esp_task_wdt_reset();
-                        soundUpdate();
-                        renderDoneSuccess(display, doneJob, e);
-                      }
-                    } else {
-                      renderDoneFailed(display);
-                      soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
-                      for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
-                        esp_task_wdt_reset();
-                        soundUpdate();
-                      }
-                    }
-                    holdPressSwallow();  // a press during the animation isn't a tap in the list
-
-                    if (success) {
-                      // The job now waits for the poster's review, and the
-                      // server stops listing it: drop it from the cached list
-                      // too instead of showing it until the next fetch.
-                      for (int i = selectedJob; i < cachedJobCount - 1; i++) {
-                        cachedJobs[i] = cachedJobs[i + 1];
-                      }
-                      cachedJobCount--;
-                      if (cachedJobCount == 0) {
-                        inDetailView = false;
-                        inJobsMenu = false;
-                        break;
-                      }
-                      if (selectedJob >= cachedJobCount) selectedJob = cachedJobCount - 1;
-                      if (scrollOffset > selectedJob) scrollOffset = selectedJob;
-                      lastSelectedJob = -1;  // reset the title marquee
-                    }
-
-                    inDetailView = false;
-                  } else {
-                    // Long press = Cancel
-                    playMenuSelectTone();
-                    inDetailView = false;
-                  }
-                  break;
-                }
-                delay(30);
-              }
-              
-              // Timeout = cancel
-              if (millis() - confirmStart >= 10000) {
-                inDetailView = false;
-              }
-              
-            } else {
-              // Short press - exit detail view
-              playMenuSelectTone();
-              inDetailView = false;
-            }
-          }
-          delay(30);
-        }
-        
-        // Return to list
-        renderJobsList(display, selectedJob, scrollOffset);
+        return;
       }
-    }
-    
-    // Update marquee animation even when no button pressed
-    // selectedJob == cachedJobCount is the "Back" row (no job behind it)
-    // (not while the button is down: the redraw would wipe the hold line)
-    if (!holdPressActive() && selectedJob >= 0 && selectedJob < cachedJobCount &&
-        jobTitleScrolls(display, selectedJob)) {
-      static unsigned long lastMarqueeRender = 0;
-      if (now - lastMarqueeRender > 40) {
-        renderJobsList(display, selectedJob, scrollOffset);
-        lastMarqueeRender = now;
+      if (sel == askIndex) {
+        runAskForJobs(display);
+      } else if (runMarkJobDone(display, sel)) {
+        // The job now waits for the poster's review and the server stops
+        // listing it: drop it from the cards too
+        for (int i = sel; i < cachedJobCount - 1; i++) cachedJobs[i] = cachedJobs[i + 1];
+        cachedJobCount--;
+        if (cachedJobCount == 0 && !canAsk) return;
+        if (sel >= cachedJobCount && !canAsk) sel = max(0, cachedJobCount - 1);
       }
+      lastInput = shownAt = millis();
+      drawnAt = 0;
     }
-    
-    delay(30);
+    delay(20);
   }
 }
 
