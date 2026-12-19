@@ -81,7 +81,6 @@ Print settings: PLA, 0.2mm layer height, 20% infill
 1. **Arduino IDE 2.x** or **PlatformIO**
 2. **ESP32 Board Support** - Add Heltec ESP32 to your Arduino boards manager
 3. **Required Libraries**:
-   - `WiFiManager` by tzapu
    - `ArduinoJson` by Benoit Blanchon
    - `Heltec ESP32 Dev-Boards` board package
 
@@ -106,7 +105,6 @@ Print settings: PLA, 0.2mm layer height, 20% infill
 4. **Install Libraries:**
    ```
    Tools → Manage Libraries → Search and install:
-   - WiFiManager
    - ArduinoJson
    ```
 

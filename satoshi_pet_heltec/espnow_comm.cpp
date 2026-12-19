@@ -1,4 +1,5 @@
 #include "espnow_comm.h"
+#include "net_worker.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
@@ -10,6 +11,8 @@ static bool _espnowInitialized = false;
 static QueueHandle_t _rxQueue = nullptr;
 static volatile uint32_t _rxDropped = 0;
 static volatile uint32_t _txFailed = 0;
+static volatile uint32_t _rxAccepted = 0;      // packets queued (right type and size)
+static volatile uint32_t _rxOtherVersion = 0;  // from a pet on another multiplayer version
 
 // Expected wire size for each message type; 0 = unknown type.
 static size_t _expectedLen(uint8_t type) {
@@ -23,6 +26,8 @@ static size_t _expectedLen(uint8_t type) {
     case MSG_PONG:           return sizeof(PingMessage);
     case MSG_LOBBY_READY:    return sizeof(LobbyReadyMessage);
     case MSG_GAME_START_ACK: return sizeof(GameStartAckMessage);
+    case MSG_LIVE_SCORE:     return sizeof(LiveScoreMessage);
+    case MSG_ROOM_INVITE:    return sizeof(RoomInviteMessage);
     default:                 return 0;
   }
 }
@@ -34,6 +39,9 @@ static void _enqueuePacket(const uint8_t *mac, const uint8_t *data, int len) {
     return;
   }
   size_t expected = _expectedLen(data[0]);
+  if (expected == 0 && ESPNOW_MSG_VERSION(data[0]) != ESPNOW_PROTOCOL_VERSION) {
+    _rxOtherVersion = _rxOtherVersion + 1;  // an older (or newer) pet: it needs the same firmware
+  }
   if (expected == 0 || (size_t)len < expected) {
     _rxDropped = _rxDropped + 1;   // unknown type / other protocol version / short
     return;
@@ -44,6 +52,8 @@ static void _enqueuePacket(const uint8_t *mac, const uint8_t *data, int len) {
   memcpy(pkt.data, data, len);
   if (xQueueSend(_rxQueue, &pkt, 0) != pdTRUE) {
     _rxDropped = _rxDropped + 1;
+  } else {
+    _rxAccepted = _rxAccepted + 1;
   }
 }
 
@@ -87,6 +97,8 @@ bool espnowInit() {
 
   // ESP-NOW requires WiFi to be initialized (STA or AP mode)
   if (WiFi.getMode() == WIFI_OFF) {
+    // Turning the radio on changes its mode: no background request mid-way
+    netWorkerStopAndWait(8000);
     WiFi.mode(WIFI_STA);
   }
 
@@ -121,6 +133,24 @@ void espnowDeinit() {
   _espnowInitialized = false;
   Serial.printf("ESP-NOW deinitialized (rx dropped %u, tx failed %u)\n",
                 (unsigned)_rxDropped, (unsigned)_txFailed);
+}
+
+bool espnowIsInitialized() { return _espnowInitialized; }
+
+static const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+bool espnowSendToAll(const uint8_t *data, size_t len) {
+  if (!_espnowInitialized) return false;
+  // The broadcast address is a peer like any other (added once, silently);
+  // espnowBroadcast() skips it, so a game's packets never go to every pet
+  if (!esp_now_is_peer_exist(BROADCAST_MAC)) {
+    esp_now_peer_info_t peerInfo = {};
+    memcpy(peerInfo.peer_addr, BROADCAST_MAC, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+    if (esp_now_add_peer(&peerInfo) != ESP_OK) return false;
+  }
+  return esp_now_send(BROADCAST_MAC, data, len) == ESP_OK;
 }
 
 bool espnowAddPeer(const uint8_t mac[6]) {
@@ -168,6 +198,7 @@ bool espnowBroadcast(const uint8_t *data, size_t len) {
     esp_err_t err = esp_now_fetch_peer(isFirst, &peer);
     isFirst = false;
     if (err != ESP_OK) break;
+    if (memcmp(peer.peer_addr, BROADCAST_MAC, 6) == 0) continue;  // invites only
 
     if (esp_now_send(peer.peer_addr, data, len) != ESP_OK) {
       allOk = false;
@@ -184,6 +215,8 @@ bool espnowReceive(ESPNowRxPacket &out) {
 
 uint32_t espnowRxDroppedCount() { return _rxDropped; }
 uint32_t espnowTxFailedCount() { return _txFailed; }
+uint32_t espnowRxAcceptedCount() { return _rxAccepted; }
+uint32_t espnowRxOtherVersionCount() { return _rxOtherVersion; }
 
 String espnowGetMacString() {
   uint8_t mac[6];
