@@ -75,6 +75,8 @@ int handleSatCatcherGame(SSD1306Wire &display);
 // Room turns: one run on the room's shared course (same seed for every player).
 // Return the score only: no coin cost, happiness or leaderboard.
 int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed);
+// One easy Flappy round with no coins or scores (setup, before pairing)
+int playFlappyPractice(SSD1306Wire &display);
 // While set, both room turns call this every frame with the running score
 // (game_rooms uses it to send live scores; it must return quickly).
 extern void (*roomTurnScoreHook)(int score);

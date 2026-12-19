@@ -2,6 +2,7 @@
 // choice, drawn in a 28 x 28 box from the time alone.
 #include "menu_icons.h"
 #include "flappy_icon.h"
+#include "hold_press.h"
 #include <string.h>
 #include <math.h>
 
@@ -200,9 +201,28 @@ void drawMenuCard(SSD1306Wire &d, const char *title, const char *const *options,
     d.drawString(64, 25, label);
   }
 
+  // While a kid is new to the buttons: what they do, instead of the dots
+  if (holdHintsVisible()) {
+    drawPressHints(d, t, "Hold: pick");
+    return;
+  }
   int x0 = 64 - (count - 1) * 5;
   for (int i = 0; i < count; i++) {
     if (i == selected) d.fillCircle(x0 + i * 10, 56, 2);
     else d.drawCircle(x0 + i * 10, 56, 2);
   }
+}
+
+// "Tap: next" beside a press (a dot in a ring), and holdLabel beside a little
+// bar that keeps filling like a real hold, along the bottom row
+void drawPressHints(SSD1306Wire &d, unsigned long t, const char *holdLabel) {
+  d.setFont(ArialMT_Plain_10);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.fillCircle(5, 57, 2);
+  d.drawCircle(5, 57, 4);
+  d.drawString(12, 51, "Tap: next");
+  int fill = (int)((t % 1600) * 10 / 1600);
+  d.drawRect(66, 54, 12, 6);
+  d.fillRect(67, 55, fill, 4);
+  d.drawString(82, 51, holdLabel);
 }

@@ -18,5 +18,8 @@ void drawMenuIcon(SSD1306Wire &display, uint8_t icon, int x, int y, unsigned lon
 // The whole menu screen with `selected` on the card (doesn't call display())
 void drawMenuCard(SSD1306Wire &display, const char *title, const char *const *options, int count,
                   int selected, unsigned long t);
+// The bottom row "Tap: next / Hold: ..." with a filling hold bar (doesn't
+// call display())
+void drawPressHints(SSD1306Wire &display, unsigned long t, const char *holdLabel);
 
 #endif

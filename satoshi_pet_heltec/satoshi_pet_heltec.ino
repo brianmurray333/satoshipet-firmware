@@ -10,6 +10,7 @@
   #include "pet_blob.h"
   #include "economy.h"
   #include "button_handler.h"
+#include "setup_screens.h"
   #include "display_assets.h"
   #include "espnow_comm.h"
   #include "pickleball.h"
@@ -546,32 +547,14 @@
     soundPlay(FIX_REJECTED_MELODY, NOTE_COUNT(FIX_REJECTED_MELODY));
   }
 
+  // The pairing code as a QR code a grown-up scans (a link to Ganamos with
+  // the code in it), the code itself in small print (setup_screens.cpp)
   void displayPairingCode() {
   #ifdef DEBUG_LOGGING
     Serial.print(F("Pairing code: "));
     Serial.println(maskForLog(pairingCode));
   #endif
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 0, "Pairing code");
-    // The code big (24 px) unless it's all wide letters, then 16 px
-    display.setFont(ArialMT_Plain_24);
-    if (display.getStringWidth(pairingCode) > 120) {
-      display.setFont(ArialMT_Plain_16);
-      display.drawString(64, 24, pairingCode);
-    } else {
-      display.drawString(64, 19, pairingCode);
-    }
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 51, "Enter in Ganamos app");
-    // A sparkle in each top corner
-    for (int x : {8, 119}) {
-      display.drawHorizontalLine(x - 2, 7, 5);
-      display.drawVerticalLine(x, 5, 5);
-      display.setPixel(x - 1, 6); display.setPixel(x + 1, 6);
-      display.setPixel(x - 1, 8); display.setPixel(x + 1, 8);
-    }
+    drawPairingQrScreen(display, pairingCode);
     display.display();
   }
 
@@ -992,6 +975,14 @@
   static void drawPortalFrame() {
     SSD1306Wire &d = display;
     unsigned long t = millis() - portalShownAt;
+    // Waiting for a phone: the setup network as a QR code to scan
+    bool joinScreen = portalLine1.startsWith("On your phone");
+    if (joinScreen || portalLine1.startsWith("Not connected")) {
+      drawWifiQrScreen(d, portalLine2, !joinScreen);
+      d.display();
+      portalDrawnAt = millis();
+      return;
+    }
     d.clear();
     d.setTextAlignment(TEXT_ALIGN_CENTER);
 
@@ -1383,9 +1374,15 @@
     if (!hadSavedConfigOnBoot) {
       // ===== UNPAIRED DEVICE: WiFi setup is REQUIRED before pairing =====
       Serial.println(F("No saved config - WiFi setup required for pairing"));
+      // The buttons work from here on (the welcome and the setup screens)
+      initButtons();
+      debounceInit(dbPrg, BUTTON_PIN_PRG);
+      debounceInit(dbExt, BUTTON_PIN_EXTERNAL);
       
       // A network saved earlier (e.g. before an unpair) is tried first;
-      // otherwise, or if it fails, the setup portal waits for one.
+      // otherwise the egg says hi and, once a kid picks Hatch me, the setup
+      // portal shows a QR code for a grown-up. Nobody joining for a while
+      // puts the pet to sleep; a press wakes it back at the welcome.
       bool wifiConfigured = false;
       if (hasSavedWifi()) {
         drawPortalStatus("Joining Wi-Fi...", nullptr);
@@ -1397,8 +1394,13 @@
         }
         wifiConfigured = wifiReady();
       }
-      if (!wifiConfigured) {
-        wifiConfigured = runSetupPortal(setupApName(), 0, drawPortalStatus);
+      while (!wifiConfigured) {
+        runSetupWelcome(display);
+        wifiConfigured = runSetupPortal(setupApName(), SETUP_SLEEP_MS, drawPortalStatus);
+        if (!wifiConfigured) {
+          wifiRadioOff();
+          setupSleepUntilPress(display);
+        }
       }
       
       if (wifiConfigured && WiFi.status() == WL_CONNECTED) {
@@ -1491,6 +1493,7 @@
       Serial.println(maskForLog(pairingCode));
       displayPairingCode();
       isPaired = false;
+      lastButtonPress = millis();  // the pairing screen's sleep counts from now
     }
     // Initialize buttons using button_handler module
     initButtons();
@@ -1969,6 +1972,17 @@
       lowBatteryAlertPlayed = false;
     }
     
+    // Unpaired, on the pairing screen: after a while with no press, screen
+    // and radio off (a press wakes it, reconnects and shows the code again;
+    // the pet doesn't check in while asleep, so a stale code can't pair).
+    if (!isPaired && onboardingStep == 0 && !isDisplayOff && !buttonPressed && !syncInFlight &&
+        (now - lastButtonPress > SETUP_SLEEP_MS)) {
+      isDisplayOff = true;
+      VextOFF();
+      if (!syncPending && !otaBusy()) wifiRadioOff();
+      Serial.println(F("Pairing screen asleep (press to wake)"));
+    }
+
     // Multi-stage sleep transition: screensaver → facts → display OFF.
     // Not while unpaired or onboarding: someone is reading the pairing code
     // or the intro screens, and setup usually happens on USB power.
@@ -2043,7 +2057,15 @@
           consecutiveConfig404s = 0;
           lastUpdate = millis();  // that was a full config fetch: no second one straight away
           
-          // "<name> Connected!", the pet hopping for joy, lights and a tune
+          // The egg hatches, then "<name> Connected!", the pet hopping for
+          // joy, lights and a tune
+          if (isDisplayOff) {
+            VextON();
+            delay(100);
+            display.init();
+            isDisplayOff = false;
+          }
+          playHatchAnimation(display);
           showPetConnected(display, ganamosConfig.petName);
           
           // Start onboarding flow
@@ -2117,7 +2139,9 @@
         bool scheduled = !syncRequested;
         syncRequested = false;
         lastUpdate = now;
-        if (scheduled && isScreensaverActive && isQuietHours()) {
+        if (scheduled && !isPaired && isDisplayOff) {
+          // Unpaired and asleep: nobody can be reading the code
+        } else if (scheduled && isScreensaverActive && isQuietHours()) {
           // Nobody is looking and sounds are muted: skip idle polls overnight.
           Serial.println(F("💤 Quiet hours - skipping idle poll"));
         } else if (wifiReady() || wifiRequestConnect(now)) {
@@ -2389,7 +2413,8 @@
         }
         // Refresh right away on wake (the screen shows "..." meanwhile) so
         // new sats and jobs appear without waiting for the next poll.
-        if (isPaired && !syncPending && !syncInFlight && (wifiReady() || wifiConnecting)) {
+        // Unpaired too: the server must see the pet to accept its code
+        if (!syncPending && !syncInFlight && (wifiReady() || wifiConnecting)) {
           lastUpdate = millis();
           syncPending = true;
           syncAttempted = false;
