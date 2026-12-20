@@ -1221,6 +1221,22 @@
     }
   }
 
+  // The spinning coin, then "Earn" / "bitcoin" beside it (u: ms into this
+  // part, t: ms since the splash began, for the twinkles)
+  static unsigned long bootSplashEndedAt = 0;
+  static void drawEarnFrame(SSD1306Wire &d, unsigned long u, unsigned long t) {
+    drawFactArt(d, ART_COIN, 4, 12, u);
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+    d.setFont(ArialMT_Plain_24);
+    d.drawString(87, 6, "Earn");
+    if (u >= 300) {
+      d.setFont(ArialMT_Plain_16);
+      d.drawString(87, 36, "bitcoin");
+    }
+    static const int8_t COIN_SPARKS[][2] = {{50, 6}, {124, 4}, {52, 56}, {124, 58}};
+    drawBootTwinkles(d, t, COIN_SPARKS, 4);
+  }
+
   void playBootSplash(SSD1306Wire &d) {
     static const int8_t LOGO_SPARKS[][2] = {
       {6, 8}, {28, 4}, {50, 12}, {74, 5}, {98, 11}, {121, 6},
@@ -1248,22 +1264,24 @@
         }
         drawBootTwinkles(d, t, WORD_SPARKS, sizeof(WORD_SPARKS) / sizeof(WORD_SPARKS[0]));
       } else {
-        // The spinning coin, then "Earn" / "bitcoin" beside it
-        unsigned long u = t - LOGO_MS - FIX_MS;
-        drawFactArt(d, ART_COIN, 4, 12, u);
-        d.setTextAlignment(TEXT_ALIGN_CENTER);
-        d.setFont(ArialMT_Plain_24);
-        d.drawString(87, 6, "Earn");
-        if (u >= 300) {
-          d.setFont(ArialMT_Plain_16);
-          d.drawString(87, 36, "bitcoin");
-        }
-        static const int8_t COIN_SPARKS[][2] = {{50, 6}, {124, 4}, {52, 56}, {124, 58}};
-        drawBootTwinkles(d, t, COIN_SPARKS, 4);
+        drawEarnFrame(d, t - LOGO_MS - FIX_MS, t);
       }
       d.display();
       delay(40);
     }
+    bootSplashEndedAt = millis();
+  }
+
+  // Keeps the last splash frame moving (coin spinning, twinkles) while boot
+  // waits on something, e.g. trying the saved Wi-Fi, so it doesn't look frozen
+  void bootSplashTick(SSD1306Wire &d) {
+    static unsigned long drawnAt = 0;
+    if (millis() - drawnAt < 40) return;
+    drawnAt = millis();
+    unsigned long u = 2200 + (millis() - bootSplashEndedAt);
+    d.clear();
+    drawEarnFrame(d, u, 6200 + (millis() - bootSplashEndedAt));
+    d.display();
   }
 
   // Why the pet restarted, printed at boot, with a count of unplanned
@@ -1551,9 +1569,13 @@
     
     // Splash: the logo with twinkles, "Fix your community", a spinning coin
     playBootSplash(display);
+    bool showedUpdated = false;
     {
       String updatedTo;
-      if (otaJustUpdated(updatedTo)) playUpdatedScreen(display, updatedTo);
+      if (otaJustUpdated(updatedTo)) {
+        playUpdatedScreen(display, updatedTo);
+        showedUpdated = true;
+      }
     }
     
     display.setFont(ArialMT_Plain_10);
@@ -1647,7 +1669,10 @@
       wifiStartConnect();
       while (wifiConnecting) {
         wifiService();
-        delay(50);
+        // The splash's coin keeps spinning meanwhile (a full scan can take
+        // several seconds); after an update the "Updated!" screen just stays
+        if (!showedUpdated) bootSplashTick(display);
+        delay(10);
       }
       
       if (wifiReady()) {
