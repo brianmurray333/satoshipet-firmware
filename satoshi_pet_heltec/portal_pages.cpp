@@ -121,10 +121,12 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
   return p;
 }
 
-// The password fields are text inputs masked with CSS (class 'pw'), not
-// type=password: iOS treats a lone password field as a new account and
-// offers to generate a "strong password", which is wrong for an existing
-// WiFi password.
+// The password field is a plain text input, shown as typed (a Wi-Fi password
+// is typed once, and seeing it avoids typos). A password field makes iOS
+// treat this as a new account and offer a "strong password" instead of the
+// keyboard: type=password does, and (newer iOS) so does a text input masked
+// with CSS. "Hide password" masks it (class 'pw') after it has focus, which
+// doesn't bring the offer up.
 std::string portalPagePassword(const std::string &ssid, bool secure) {
   std::string name = portalHtmlEscape(ssid);
   std::string p = head("Set up your pet");
@@ -134,15 +136,15 @@ std::string portalPagePassword(const std::string &ssid, bool secure) {
   p += "<input type='hidden' name='s' value='" + name + "'>";
   if (secure) {
     p += "<label for='p'>Password</label>"
-         "<input type='text' class='pw' id='p' name='p' maxlength='64' autofocus autocomplete='off' autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go'>"
-         "<label class='show'><input type='checkbox' id='sh'>Show password</label>"
+         "<input type='text' id='p' name='p' maxlength='64' autofocus autocomplete='off' autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go' data-1p-ignore data-lpignore='true'>"
+         "<label class='show'><input type='checkbox' id='sh'>Hide password</label>"
          "<button id='b' disabled>Join</button></form>"
          "<script>(function(){var p=document.getElementById('p'),b=document.getElementById('b');"
          "p.oninput=function(){b.disabled=p.value.length<8};"
          // Tapping the checkbox would move focus off the field and close the
          // keyboard, so the label toggles it by hand and the field keeps focus
          "var c=document.getElementById('sh'),l=c.parentNode;"
-         "function t(){p.classList.toggle('pw',!c.checked)}c.onchange=t;"
+         "function t(){p.classList.toggle('pw',c.checked)}c.onchange=t;"
          "l.onmousedown=function(e){e.preventDefault()};"
          "l.ontouchend=function(e){e.preventDefault();c.checked=!c.checked;t();if(document.activeElement===p)p.focus()}})()</script>";
   } else {
