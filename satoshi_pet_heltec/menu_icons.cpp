@@ -218,11 +218,12 @@ void drawMenuCard(SSD1306Wire &d, const char *title, const char *const *options,
 void drawPressHints(SSD1306Wire &d, unsigned long t, const char *holdLabel) {
   d.setFont(ArialMT_Plain_10);
   d.setTextAlignment(TEXT_ALIGN_LEFT);
-  d.fillCircle(5, 57, 2);
-  d.drawCircle(5, 57, 4);
-  d.drawString(12, 51, "Tap: next");
+  // Hold (the bar filling) on the left, tap on the right
   int fill = (int)((t % 1600) * 10 / 1600);
-  d.drawRect(66, 54, 12, 6);
-  d.fillRect(67, 55, fill, 4);
-  d.drawString(82, 51, holdLabel);
+  d.drawRect(1, 54, 12, 6);
+  d.fillRect(2, 55, fill, 4);
+  d.drawString(17, 51, holdLabel);
+  d.fillCircle(75, 57, 2);
+  d.drawCircle(75, 57, 4);
+  d.drawString(82, 51, "Tap: next");
 }
