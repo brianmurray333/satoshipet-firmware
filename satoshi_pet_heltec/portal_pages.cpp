@@ -121,8 +121,8 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
        "<form method='POST' action='/connect' autocomplete='off'>"
        "<label for='os'>Network name</label>"
        "<input type='text' id='os' name='s' maxlength='32' autocapitalize='none' autocorrect='off' spellcheck='false'>"
-       "<label for='op'>Password</label>"
-       "<input type='text' class='pw' id='op' name='p' maxlength='64' placeholder='Leave empty if none' autocomplete='off' autocapitalize='none' autocorrect='off' spellcheck='false'>"
+       "<label for='op' data-l='Password'></label>"
+       "<input type='text' id='op' name='p' maxlength='64' placeholder='Leave empty if none' autocomplete='one-time-code' autocapitalize='none' autocorrect='off' spellcheck='false'>"
        "<button id='ob' disabled>Join</button></form></details>"
        "<script>(function(){var s=document.getElementById('os'),p=document.getElementById('op'),b=document.getElementById('ob');"
        "function u(){b.disabled=!s.value||(p.value.length>0&&p.value.length<8)}s.oninput=p.oninput=u})()</script>";
@@ -135,7 +135,10 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
 // treat this as a new account and offer a "strong password" instead of the
 // keyboard: type=password does, and (newer iOS) so does a text input masked
 // with CSS. "Hide password" masks it (class 'pw') after it has focus, which
-// doesn't bring the offer up.
+// doesn't bring the offer up. iOS also offers one for a text input that it
+// reads as a new account's password: "Password" next to it in the page text.
+// So that word is drawn by CSS (data-l, not in the page text), and the field
+// says it holds a one-time code, which iOS never offers a password for.
 std::string portalPagePassword(const std::string &ssid, bool secure) {
   std::string name = portalHtmlEscape(ssid);
   std::string p = head("Set up your pet");
@@ -144,9 +147,9 @@ std::string portalPagePassword(const std::string &ssid, bool secure) {
   p += "<form method='POST' action='/connect' autocomplete='off'>";
   p += "<input type='hidden' name='s' value='" + name + "'>";
   if (secure) {
-    p += "<label for='p'>Password</label>"
-         "<input type='text' id='p' name='p' maxlength='64' autofocus autocomplete='off' autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go' data-1p-ignore data-lpignore='true'>"
-         "<label class='show'><input type='checkbox' id='sh'>Hide password</label>"
+    p += "<label for='p' data-l='Password'></label>"
+         "<input type='text' id='p' name='p' maxlength='64' autofocus autocomplete='one-time-code' autocapitalize='none' autocorrect='off' spellcheck='false' enterkeyhint='go' data-1p-ignore data-lpignore='true'>"
+         "<label class='show'><input type='checkbox' id='sh'><span data-l='Hide password'></span></label>"
          "<button id='b' disabled>Join</button></form>"
          "<script>(function(){var p=document.getElementById('p'),b=document.getElementById('b');"
          "p.oninput=function(){b.disabled=p.value.length<8};"
