@@ -41,6 +41,14 @@ static bool s_joinRequested = false;
 static unsigned long s_lastActivity = 0;
 static IPAddress s_ip;
 static int s_bestChannel = 1;                 // channel of the strongest network seen
+// The pet's screen while a phone sets it up: the QR code to scan, then
+// "Phone joined" the moment one joins (the iPhone takes a few seconds more to
+// open the setup page, and a blank wait looks broken), then "pick your Wi-Fi"
+// once the page is on the phone
+static volatile bool s_phoneJoinedEvt = false, s_phoneLeftEvt = false;
+static bool s_pageServed = false;
+enum PortalScreen { SCREEN_QR, SCREEN_PHONE, SCREEN_PICK };
+static PortalScreen s_screen = SCREEN_QR;
 static volatile int s_lastReason = 0;         // last station disconnect reason
 static volatile bool s_staDropped = false;    // a join attempt ended without success
 static unsigned long s_okSentAt = 0;          // when the phone was first told "ok"
@@ -158,6 +166,7 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
       sendPage(c, portalPageConnecting(s_joinSsid, true));
     }
   } else if (path == "/" && method == "GET") {
+    s_pageServed = true;
     pollScan();
     sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
   } else if (path == "/status" && method == "GET") {
@@ -313,6 +322,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   // Let the "Connecting" page reach the phone before the radio changes channel
   serviceFor(dns, server, 600);
   if (status) status("Connecting to", s_joinSsid.c_str());
+  s_screen = SCREEN_PICK;
 
   unsigned long start = millis();
   bool joined = false;
@@ -392,6 +402,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   // The network name is long now (it has the pet's own code), so it gets
   // the second line to itself
   if (status) status("Not connected. Rejoin", s_apName.c_str());
+  s_screen = SCREEN_QR;
   s_lastActivity = millis();
   return false;
 }
@@ -450,8 +461,14 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
 
   // Log phones joining and leaving the setup network, to trace slow setups
   wifi_event_id_t apEvents = WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t) {
-    if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) Serial.printf("Portal %lu ms: phone joined\n", millis());
-    if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) Serial.printf("Portal %lu ms: phone left\n", millis());
+    if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
+      Serial.printf("Portal %lu ms: phone joined\n", millis());
+      s_phoneJoinedEvt = true;
+    }
+    if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
+      Serial.printf("Portal %lu ms: phone left\n", millis());
+      s_phoneLeftEvt = true;
+    }
     if (event == ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED) Serial.printf("Portal %lu ms: phone got its address\n", millis());
   });
   wifi_event_id_t staEvents = WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
@@ -463,10 +480,32 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
 
   bool joined = false;
   s_lastActivity = millis();
+  s_phoneJoinedEvt = s_phoneLeftEvt = s_pageServed = false;
+  s_screen = SCREEN_QR;
   while (true) {
     dns.processNextRequest();
     serviceHttp(server);
     pollScan();
+    // The pet's screen follows the phone (drawn here, not in the Wi-Fi event)
+    if (s_phoneJoinedEvt) {
+      s_phoneJoinedEvt = false;
+      if (s_screen == SCREEN_QR) {
+        s_pageServed = false;
+        s_screen = SCREEN_PHONE;
+        if (status) status("Phone joined!", "Opening setup...");
+      }
+    }
+    if (s_screen == SCREEN_PHONE && s_pageServed) {
+      s_screen = SCREEN_PICK;
+      if (status) status("On the phone:", "pick your Wi-Fi");
+    }
+    if (s_phoneLeftEvt) {
+      s_phoneLeftEvt = false;
+      if (s_screen != SCREEN_QR && WiFi.softAPgetStationNum() == 0) {
+        s_screen = SCREEN_QR;
+        if (status) status(s_joinState == JOIN_FAILED ? "Not connected. Rejoin" : "On your phone, join", apName);
+      }
+    }
     if (s_joinRequested) {
       s_joinRequested = false;
       if (tryJoin(dns, server, status)) {
