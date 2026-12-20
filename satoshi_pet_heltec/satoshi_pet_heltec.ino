@@ -23,6 +23,7 @@
 #include "ota_update.h"
 #include "version.h"
 #include "known_networks.h"
+  #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -1607,6 +1608,10 @@
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
     Serial.begin(115200);
+    // The watchdog only watches this task once setup is done, but screens
+    // shared with setup (the egg welcome, menus, games) feed it anyway, and
+    // before then each feed logs "task not found" many times a second
+    esp_log_level_set("task_wdt", ESP_LOG_NONE);
     Serial.println(F("Satoshi Pet boot, firmware " FIRMWARE_VERSION));
     logResetReason();  // why the last run ended (crash, watchdog, low battery...)
     otaBegin();  // a new firmware that keeps failing goes back to the old one here
