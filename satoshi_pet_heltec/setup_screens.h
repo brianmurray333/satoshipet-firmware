@@ -28,6 +28,7 @@ void drawWifiQrScreen(SSD1306Wire &display, const String &apName, bool retry);
 
 // The pairing code as a link to Ganamos (QR) with the code in small print.
 // Doesn't call display().
+void drawScannedEggScreen(SSD1306Wire &display, unsigned long t);
 void drawPairingQrScreen(SSD1306Wire &display, const String &code);
 
 // The egg wobbles, cracks and its top pops off (about 2.8 s, blocking)

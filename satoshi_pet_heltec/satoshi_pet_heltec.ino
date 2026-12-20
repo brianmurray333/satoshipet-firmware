@@ -582,7 +582,15 @@
     Serial.print(F("Pairing code: "));
     Serial.println(maskForLog(pairingCode));
   #endif
-    drawPairingQrScreen(display, pairingCode);
+    // Once the QR link has been opened, the egg rocks instead of the code
+    static unsigned long scannedSince = 0;
+    if (pairingScanned) {
+      if (!scannedSince) scannedSince = millis();
+      drawScannedEggScreen(display, millis() - scannedSince);
+    } else {
+      scannedSince = 0;
+      drawPairingQrScreen(display, pairingCode);
+    }
     display.display();
   }
 
@@ -2352,6 +2360,7 @@
     }
     sectionStart = millis();
     
+    static unsigned long lastScannedFrame = 0;
     if (!isPaired) {
       // Check every 7 seconds if we're now paired (the server allows a pet
       // 10 config requests a minute; every 5 s ran into its limit)
@@ -2421,6 +2430,12 @@
           }
         }
         // Keep the (static) pairing code on screen
+        displayPairingCode();
+      } else if (pairingScanned && !isDisplayOff && now - lastScannedFrame >= 60) {
+        // Setup under way on the phone: the egg animates, and the screen
+        // stays on while it does
+        lastScannedFrame = now;
+        lastButtonPress = now;
         displayPairingCode();
       }
     } else {
