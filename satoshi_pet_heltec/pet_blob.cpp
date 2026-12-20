@@ -3479,6 +3479,34 @@ int handleSatCatcherGame(SSD1306Wire &display) {
   return finishGameWithScore(display, GAME_SATCATCHER, score);
 }
 
+// A practice round before the pet is set up (the egg's Play card): any of
+// the three games, easy, free, nothing saved. Ends on the same animated
+// game-over card as a real game. Returns the score, or -1 if no round was
+// played (Pickleball left before the rally started).
+int playSetupPracticeGame(SSD1306Wire &display, uint8_t game) {
+  extern int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started);
+  uint8_t was = s_gameDifficulty;
+  s_gameDifficulty = 0;
+  int score = 0;
+  if (game == GAME_PICKLEBALL) {
+    bool started = false;
+    handlePickleballPractice(display, true, &score, &started);
+    if (!started) score = -1;
+  } else if (game == GAME_SATCATCHER) {
+    courseRngSeed(0);
+    score = satCatcherRun(display, false);
+  } else {
+    courseRngSeed(0);
+    score = flappyRun(display);
+  }
+  s_gameDifficulty = was;
+  if (score < 0) return -1;
+  GameScoreResponse unused;
+  playGameOver(display, score, game, "Practice round", nullptr, unused);
+  waitOrPress(1500);
+  return score;
+}
+
 int playSatCatcherRoomTurn(SSD1306Wire &display, uint32_t seed) {
   courseRngSeed(seed);
   return satCatcherRun(display, true);
