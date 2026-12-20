@@ -1,6 +1,8 @@
   #include <Wire.h>
+  #include <algorithm>
+  #include <Preferences.h>
+  #include <WiFi.h>
   #include "HT_SSD1306Wire.h"
-  #include <WiFiManager.h>
   #include <HTTPClient.h>
   #include <ArduinoJson.h>
   #include <time.h>
@@ -8,34 +10,58 @@
   #include "pet_blob.h"
   #include "economy.h"
   #include "button_handler.h"
+#include "setup_screens.h"
   #include "display_assets.h"
   #include "espnow_comm.h"
   #include "pickleball.h"
+#include "game_rooms.h"
+#include "setup_portal.h"
+#include "game_time.h"
+#include "fact_art.h"
+#include "menu_icons.h"
+#include "net_worker.h"
+#include "ota_update.h"
+#include "version.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
+  #include <esp_system.h>  // esp_reset_reason()
+  #include <esp_wifi.h>
   #include <driver/gpio.h>
+  #include <driver/rtc_io.h>  // button pull-ups that last through deep sleep
+  #include <esp_timer.h>
+  #include "sound.h"
+  #include "hold_press.h"
 
   // Keep declarations explicit so this sketch builds consistently with both
   // Arduino IDE and non-IDE toolchains such as PlatformIO/Wokwi.
   bool isQuietHours();
+  bool isQuietHourNow(int hour);             // config.cpp
+  void quietHoursRange(int &start, int &end);  // config.cpp
   void playLowBatterySound();
-  void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent);
-  void renderOnboardingStep(SSD1306Wire &display, int step, String petName);
-  void renderDeathWarning(SSD1306Wire &display, String petName);
-  void renderHungerWarning(SSD1306Wire &display, String petName, int fullness);
-  void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness);
   void handleFactoryReset();
   void playButtonChirp();
   void playMenuSelectTone();
   void VextON();
   void playDeathSound();
   void playSadSound();
+  void wifiRadioOff();
+  float getBatteryVoltage();
+  bool isBatteryCharging();
+  void wifiStartConnect();
+  void wifiService();
+  bool wifiReady();
+  void invalidateRender();
+  void playMenuSelectToneBlocking();
+  void readButtons(bool &prgDown, bool &externalDown);
 
   // Debug logging - comment out to disable verbose logs and save memory
   // #define DEBUG_LOGGING
 
-  #define Vext 21
+  // Vext (the screen's power switch, active LOW) comes from the board's pin
+  // map: GPIO 36 on the Heltec V3. This used to be redefined as 21, which is
+  // the screen's RESET pin, so the screen's power was never switched on and it
+  // ran dim or blank on boards that don't power it some other way.
   #define BUTTON_PIN_PRG 0      // PRG button
   #define BUTTON_PIN_EXTERNAL 2 // External button
   #define RGB_LED 35            // Heltec V3 RGB LED pin
@@ -89,19 +115,28 @@
   }
 
   bool isPaired = false;  
-  String pendingPickleballGameId = "";
-  String pendingPickleballHostMac = "";
   unsigned long lastUpdate = 0;
-  const unsigned long DEFAULT_UPDATE_INTERVAL = 60000; // Default to one poll/minute to reduce radio wakeups
-  const unsigned long MIN_UPDATE_INTERVAL = 60000;     // Never let server config create a battery-heavy poll loop
+  // Server pollInterval is in seconds; clamp so config can't create a battery-heavy loop.
+  const long DEFAULT_POLL_INTERVAL_S = 60;
+  const long MIN_POLL_INTERVAL_S = 60;
+  const long MAX_POLL_INTERVAL_S = 3600;
+  // Display off/screensaver: check every 5 min so new jobs and earned sats
+  // wake the pet (each check is a ~1 s fast reconnect + one request)
+  const unsigned long IDLE_POLL_INTERVAL_MS = 300000UL;
+  const unsigned long DECAY_CHECK_INTERVAL_MS = 60000UL;
   bool buttonPressed = false;
   bool consumeButtonUntilRelease = false;
   bool lastSyncSucceeded = false;
+  bool syncAttempted = false;  // a sync has been tried since boot (success or not)
+  // Syncs failed in a row; the warning icon waits for two, so one slow or
+  // dropped request (a server hiccup, a weak signal) doesn't flag a problem
+  int syncFailStreak = 0;
   unsigned long buttonPressTime = 0;
   unsigned long lastButtonPress = 0;
   bool hadSavedConfigOnBoot = false; // Track if we loaded saved config on boot
   int consecutiveConfig404s = 0;
   const int CONFIG_404_THRESHOLD = 3;
+  const unsigned long CONFIG_404_RECHECK_MS = 12000;  // next check after a 404
   // WiFi reconnection with exponential backoff
   unsigned long lastWifiReconnectAttempt = 0;
   int wifiReconnectAttempts = 0;
@@ -109,6 +144,43 @@
   const unsigned long WIFI_MIN_BACKOFF_MS = 5000;  // Start with 5 seconds between attempts
   const unsigned long WIFI_MAX_BACKOFF_MS = 300000;  // Max 5 minutes between attempts
   bool wifiConfigPortalRequested = false;  // Flag to enter WiFi setup mode
+  // Non-blocking WiFi connection state (driven by WiFi.onEvent + wifiService())
+  volatile bool wifiHasIp = false;
+  volatile bool wifiDisconnectEvt = false;
+  bool wifiConnecting = false;
+  // True only after a connect attempt failed; the radio being off on purpose
+  // (between polls, display off) is not a failure and shows no WiFi-off icon.
+  bool wifiLastConnectFailed = false;
+  // Failed joins in a row (reset by a successful one). Away from home the
+  // saved network isn't there: retrying every few minutes empties the battery
+  // (each try scans for up to ~10 s). So check-ins back off, then stop, and
+  // only a press (the pet being woken) tries again; see wifiRequestConnect.
+  int wifiFailStreak = 0;
+  const int WIFI_SLOW_AFTER = 3;    // then a background try every 30 min
+  const int WIFI_PAUSE_AFTER = 6;   // then none until someone wakes the pet
+  const unsigned long WIFI_SLOW_RETRY_MS = 30UL * 60UL * 1000UL;
+  // When "Not now" was picked on the "Can't find Wi-Fi" prompt
+  unsigned long wifiPromptSnoozedAt = 0;
+  bool wifiPromptSnoozed = false;
+  // Holding on the home screen with no Wi-Fi: the hold line and then "Let go
+  // to join a new Wi-Fi" are on screen (the normal screens wait meanwhile)
+  bool homeHoldUi = false;
+  bool wifiFastAttempt = false;
+  unsigned long wifiConnectStart = 0;
+  const unsigned long WIFI_CONNECT_TIMEOUT_MS = 10000;
+  const unsigned long WIFI_FAST_CONNECT_TIMEOUT_MS = 4000;
+  bool syncPending = false;            // A scheduled sync is waiting for an IP
+  bool syncInFlight = false;           // A sync is with the background worker (or its result not yet applied)
+  bool syncRequested = false;          // requestSyncSoon(): sync at the next chance, not at the next poll
+  unsigned long syncStartedAt = 0;
+  unsigned long lastDecayCheck = 0;
+  unsigned long lastBatteryCheck = 0;
+  // Debounced buttons (button_handler.h)
+  DebouncedButton dbPrg;
+  DebouncedButton dbExt;
+  // Redraw throttling for the main render chain
+  uint32_t lastRenderKey = 0;
+  unsigned long lastRenderAt = 0;
   enum ButtonSource {
     BUTTON_SOURCE_NONE,
     BUTTON_SOURCE_EXTERNAL,
@@ -140,6 +212,9 @@
 #endif
   float cachedBatteryVoltage = 0.0f;
   unsigned long lastBatteryVoltageSample = 0;
+  bool batteryVoltageSampled = false;  // a 0 V reading (USB, no battery) is a valid cached value too
+  float batteryScale = 0;            // divider scale, 0 until loaded (see getBatteryVoltage)
+  bool batteryCharging = false;      // worked out from the voltage (see getBatteryVoltage)
   uint8_t NORMAL_BRIGHTNESS = 255;  // Full brightness (non-const so it can be extern)
   uint8_t DIM_BRIGHTNESS = 10;      // Dimmed brightness (much lower for V2.0+ boards that don't respond well to contrast)
   bool isScreensaverActive = false;
@@ -154,7 +229,7 @@
   unsigned long lowBatteryWarningStartTime = 0;
   bool lowBatteryAlertPlayed = false; // Prevent repeated alerts
 
-  const unsigned long HOLD_PRESS_MIN = 700;
+  const unsigned long HOLD_PRESS_MIN = HOLD_SELECT_MS;
   const unsigned long SHORT_PRESS_MAX = HOLD_PRESS_MIN - 1;
   const unsigned long VERY_LONG_PRESS = 10000; // 10 seconds to prevent accidental factory reset
 
@@ -177,256 +252,374 @@
     setOLEDContrast(NORMAL_BRIGHTNESS);
   }
 
-  void renderHoldProgress() {
-    if (!buttonPressed) return;
-    static unsigned long lastFrame = 0;
-    unsigned long now = millis();
-    if (now - lastFrame < 50) return;
-    lastFrame = now;
-    unsigned long elapsed = now - buttonPressTime;
-    display.setColor(BLACK);
-    display.fillRect(0, 49, 128, 15);
-    display.setColor(WHITE);
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 49, elapsed < HOLD_PRESS_MIN ? "Hold to select" : "Release to select");
-    display.fillRect(0, 63, min(128UL, elapsed * 128 / HOLD_PRESS_MIN), 1);
-    display.display();
+  // LiPo voltage -> charge, for a cell at rest or under the pet's light load
+  static int percentFromVoltage(float voltage) {
+    int percentage;
+    if (voltage >= 4.15) percentage = 100;
+    else if (voltage >= 4.0) percentage = 85 + (int)((voltage - 4.0) / 0.15 * 15);
+    else if (voltage >= 3.85) percentage = 60 + (int)((voltage - 3.85) / 0.15 * 25);
+    else if (voltage >= 3.7) percentage = 40 + (int)((voltage - 3.7) / 0.15 * 20);
+    else if (voltage >= 3.5) percentage = 15 + (int)((voltage - 3.5) / 0.2 * 25);
+    else if (voltage >= 3.2) percentage = 5 + (int)((voltage - 3.2) / 0.3 * 10);
+    else if (voltage >= 3.0) percentage = (int)((voltage - 3.0) / 0.2 * 5);
+    else percentage = 0;
+    return constrain(percentage, 0, 100);
+  }
+
+  // The charge shown. While discharging it never creeps back up by a few
+  // points (noise, or the cell recovering after a game): only a real rise of
+  // 5+ points, or charging, moves it up.
+  // For the check-in: "&battMv=3871&battPct=62&chg=0" ("" with no cell), so
+  // Ganamos can chart how fast each pet drains
+  String batteryQuery() {
+    if (!batteryVoltageSampled || cachedBatteryVoltage < 2.5f) return "";
+    return "&battMv=" + String((int)roundf(cachedBatteryVoltage * 1000)) + "&battPct=" +
+           String(percentFromVoltage(cachedBatteryVoltage)) + "&chg=" + (batteryCharging ? "1" : "0");
   }
 
   int getBatteryPercentage() {
-    float voltage = getBatteryVoltage();
-    
-    // Non-linear LiPo discharge curve (more accurate than simple linear mapping)
-    // Based on typical single-cell LiPo discharge characteristics
-    int percentage;
-    
-    if (voltage >= 4.15) {
-      percentage = 100;  // 4.15V+ = 100%
-    } else if (voltage >= 4.0) {
-      // 4.0-4.15V = 85-100% (top 15% is rapid)
-      percentage = 85 + (int)((voltage - 4.0) / 0.15 * 15);
-    } else if (voltage >= 3.85) {
-      // 3.85-4.0V = 60-85% (gradual decline)
-      percentage = 60 + (int)((voltage - 3.85) / 0.15 * 25);
-    } else if (voltage >= 3.7) {
-      // 3.7-3.85V = 40-60% (mid range, flatter curve)
-      percentage = 40 + (int)((voltage - 3.7) / 0.15 * 20);
-    } else if (voltage >= 3.5) {
-      // 3.5-3.7V = 15-40% (steeper drop)
-      percentage = 15 + (int)((voltage - 3.5) / 0.2 * 25);
-    } else if (voltage >= 3.2) {
-      // 3.2-3.5V = 5-15% (getting low)
-      percentage = 5 + (int)((voltage - 3.2) / 0.3 * 10);
-    } else if (voltage >= 3.0) {
-      // 3.0-3.2V = 0-5% (critical low)
-      percentage = (int)((voltage - 3.0) / 0.2 * 5);
-    } else {
-      percentage = 0;  // Below 3.0V = dead
-    }
-    
-    // Clamp between 0-100
-    if (percentage > 100) percentage = 100;
-    if (percentage < 0) percentage = 0;
-    
-    // Log if voltage seems inconsistent
-    if (voltage > 4.3) {
-      Serial.println("⚠️  Warning: Voltage > 4.3V - may be charging or ADC issue");
-    }
-    if (voltage < 3.0 && voltage > 0.1) {
-      Serial.println("⚠️  Warning: Voltage < 3.0V - battery critically low");
-    }
-    
-    return percentage;
+    static int shown = -1;
+    int pct = percentFromVoltage(getBatteryVoltage());
+    if (shown < 0 || isBatteryCharging() || pct < shown || pct >= shown + 5) shown = pct;
+    return shown;
   }
 
-  // Returns battery level 0-3 for icon display
+  // Battery icon bars 0-3, from the same charge as the percentage (they used
+  // to disagree: full bars at 68%), with a little hysteresis between bars.
   int getBatteryLevel() {
-    float voltage = getBatteryVoltage();
-    if (voltage >= 3.9) return 3;      // Full
-    else if (voltage >= 3.7) return 2; // Medium  
-    else if (voltage >= 3.5) return 1; // Low
-    else return 0;                     // Critical
+    static int level = -1;
+    int pct = getBatteryPercentage();
+    int target = pct >= 67 ? 3 : pct >= 34 ? 2 : pct >= 10 ? 1 : 0;
+    if (level < 0 || target < level) {
+      level = target;
+    } else if (target > level && pct >= (target == 3 ? 70 : target == 2 ? 37 : 13)) {
+      level = target;  // up only a few points past the line, so it doesn't flicker
+    }
+    return level;
   }
 
   // Charging detection requires a hardware status signal, not a voltage guess.
-  bool isBatteryCharging() {
-    // Voltage alone cannot distinguish a full battery from active charging.
-    return false;
+  // A LiPo can't keep the board running below ~3 V, so if we are running and
+  // the sense pin reads under 3 V, USB is what powers us: no battery, a bad
+  // lead, a cell that's flat or protection-tripped, or a misread divider.
+  // Low-battery alerts and the radio-off power save are skipped then.
+  bool batteryPresent() {
+    return getBatteryVoltage() >= 3.0f;
   }
 
-  // Helper function to read battery once
-  float readVbatOnce() {
-    // Use calibrated analogReadMilliVolts for better accuracy
-    float v_meas = analogReadMilliVolts(VBAT_PIN) / 1000.0;
-    return v_meas * 4.9;  // 100kΩ/(100kΩ+390kΩ) divider = multiply by 4.9
+  // Boot diagnostic: read the sense pin with the divider switch at each level,
+  // so a log shows which level is right and what the battery really reads.
+  void logBatteryProbe() {
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
+    pinMode(ADC_CTRL, OUTPUT);
+    for (int level : {HIGH, LOW}) {
+      digitalWrite(ADC_CTRL, level);
+      delay(10);
+      long sum = 0, lo = 100000, hi = 0;
+      for (int i = 0; i < 8; i++) {
+        int mv = analogReadMilliVolts(VBAT_PIN);
+        sum += mv; if (mv < lo) lo = mv; if (mv > hi) hi = mv;
+        delay(2);
+      }
+      float pinMv = sum / 8.0f;
+      Serial.printf("🔋 Probe ctrl=%s: pin %.0f mV (min %ld max %ld) -> %.2f V battery\n",
+                    level == HIGH ? "HIGH" : "LOW", pinMv, lo, hi, pinMv / 1000.0f * 4.9f);
+    }
+    // getBatteryVoltage() sets the level it settles on next time it samples.
+  }
+
+  // One line per battery sample: voltage, percent, and how fast it's moving.
+  // Rising while plugged in means it charges; flat or falling means it doesn't.
+  void logBatteryTrend(unsigned long now) {
+    static float firstV = -1, lastV = -1;
+    static unsigned long firstAt = 0, lastAt = 0;
+    float v = cachedBatteryVoltage;
+    if (firstV < 0) { firstV = lastV = v; firstAt = lastAt = now; }
+    float mins = (now - lastAt) / 60000.0f;
+    float totalMins = (now - firstAt) / 60000.0f;
+    Serial.printf("🔋 Battery %.3f V %d%% | %+.0f mV/min recent | %+.0f mV over %.0f min | %s\n",
+                  v, getBatteryPercentage(),
+                  mins > 0.1f ? (v - lastV) * 1000.0f / mins : 0.0f,
+                  (v - firstV) * 1000.0f, totalMins,
+                  batteryCharging ? "charging" : v >= 3.0f ? "on battery" : "too low to run on: USB power");
+    lastV = v; lastAt = now;
+  }
+
+  // ===== Battery measurement =====
+  // The cell is read through a 390k/100k divider (x4.9) that ADC_CTRL switches
+  // on only while sampling. The board can't tell us it's charging, so that's
+  // worked out from the voltage: plugging in makes it jump up (and keep
+  // rising), unplugging makes it drop. The divider's resistors are only
+  // nominally x4.9 (a few % off is a few % to 20% of charge); while charging
+  // the charger holds the cell at exactly 4.20 V, so when the reading sits
+  // still near the top while charging, the pet corrects its own scale from it
+  // (kept in flash, a little at a time, within +-6%).
+  static const float BATT_DIVIDER_NOMINAL = 4.9f;
+  static const float BATT_CHARGE_VOLTS = 4.20f;
+  static float battHistory[6];       // the last samples (about one a minute)
+  static unsigned long battHistoryAt[6];
+  static uint8_t battHistoryN = 0;
+  static bool battCalibratedThisCharge = false;
+
+  static void loadBatteryScale() {
+    if (batteryScale > 0) return;
+    batteryScale = BATT_DIVIDER_NOMINAL;
+    Preferences p;
+    if (p.begin("battery", true)) {
+      float saved = p.getFloat("scale", 0);
+      p.end();
+      if (saved > BATT_DIVIDER_NOMINAL * 0.94f && saved < BATT_DIVIDER_NOMINAL * 1.06f) batteryScale = saved;
+    }
+    if (batteryScale != BATT_DIVIDER_NOMINAL) Serial.printf("Battery: calibrated scale x%.4f\n", batteryScale);
+  }
+
+  bool isBatteryCharging() {
+    return batteryCharging;
+  }
+
+  // One careful reading of the cell: settle, discard the first conversion,
+  // take 32 and average the middle 16 (drops spikes from the radio).
+  static int adcOnLevel = -1;  // divider enable polarity, found on first read
+  static float readBatteryVoltsNow() {
+    analogReadResolution(12);
+    // 11 dB, the same range everything else reads at: analogReadMilliVolts
+    // keeps the calibration made for the pin's first range, so switching to
+    // 6 dB here read every cell ~1.85x high (3.2 V as 5.9 V, 3.9 V as 7.3 V)
+    analogSetPinAttenuation(VBAT_PIN, ADC_11db);
+    pinMode(ADC_CTRL, OUTPUT);
+    // ADC_CTRL's polarity differs between Heltec V3 board revisions. With the
+    // divider OFF the pin isn't at 0: on some boards it floats up toward the
+    // cell through the 390k (one read 1.54 V at the pin, "7.5 V"), so "reads
+    // something" doesn't tell on from off. Read both levels and take the one
+    // that gives a believable cell voltage; if both do, the lower one (off
+    // floats high). Nothing believable (no cell): try again next time.
+    if (adcOnLevel < 0) {
+      float volts[2] = {0, 0};
+      const int levels[2] = {HIGH, LOW};
+      for (int k = 0; k < 2; k++) {
+        digitalWrite(ADC_CTRL, levels[k]);
+        delay(20);
+        analogReadMilliVolts(VBAT_PIN);
+        uint16_t probe[8];
+        for (int i = 0; i < 8; i++) probe[i] = analogReadMilliVolts(VBAT_PIN);
+        std::sort(probe, probe + 8);
+        volts[k] = (probe[3] + probe[4]) / 2.0f / 1000.0f * BATT_DIVIDER_NOMINAL;
+      }
+      auto believable = [](float v) { return v >= 2.5f && v <= 4.6f; };
+      int found = -1;
+      if (believable(volts[0]) && believable(volts[1])) found = volts[0] <= volts[1] ? HIGH : LOW;
+      else if (believable(volts[0])) found = HIGH;
+      else if (believable(volts[1])) found = LOW;
+      Serial.printf("Battery divider: ctrl HIGH reads %.2f V, LOW reads %.2f V -> %s\n", volts[0], volts[1],
+                    found < 0 ? "neither (no cell?)" : found == HIGH ? "HIGH" : "LOW");
+      if (found < 0) {
+        digitalWrite(ADC_CTRL, LOW);
+        return 0;
+      }
+      adcOnLevel = found;
+    }
+    digitalWrite(ADC_CTRL, adcOnLevel == LOW ? LOW : HIGH);
+    delay(20);                      // the 100k divider needs time to settle
+    analogReadMilliVolts(VBAT_PIN); // first conversion after switching: discarded
+    uint16_t mv[32];
+    for (int i = 0; i < 32; i++) mv[i] = analogReadMilliVolts(VBAT_PIN);
+    // Off between samples so the divider doesn't drain the battery
+    digitalWrite(ADC_CTRL, adcOnLevel == LOW ? HIGH : LOW);
+    std::sort(mv, mv + 32);
+    uint32_t sum = 0;
+    for (int i = 8; i < 24; i++) sum += mv[i];
+    return (sum / 16.0f) / 1000.0f * batteryScale;
+  }
+
+  static void noteBatteryHistory(float v, unsigned long now) {
+    if (battHistoryN == 6) {
+      memmove(battHistory, battHistory + 1, 5 * sizeof(float));
+      memmove(battHistoryAt, battHistoryAt + 1, 5 * sizeof(unsigned long));
+      battHistoryN = 5;
+    }
+    battHistory[battHistoryN] = v;
+    battHistoryAt[battHistoryN] = now;
+    battHistoryN++;
+  }
+
+  // Charging steady near the top: the charger is holding the cell at 4.20 V.
+  // Nudge the scale halfway toward what makes the reading say so.
+  static void maybeCalibrateBattery(float smoothed) {
+    if (!batteryCharging || battCalibratedThisCharge || battHistoryN < 6) return;
+    if (battHistoryAt[5] - battHistoryAt[0] < 4UL * 60000UL) return;
+    float lo = battHistory[0], hi = battHistory[0];
+    for (int i = 1; i < 6; i++) { lo = min(lo, battHistory[i]); hi = max(hi, battHistory[i]); }
+    if (hi - lo > 0.015f || smoothed < 4.0f || smoothed > 4.45f) return;
+    float wanted = batteryScale * BATT_CHARGE_VOLTS / smoothed;
+    float next = constrain((batteryScale + wanted) / 2, BATT_DIVIDER_NOMINAL * 0.94f, BATT_DIVIDER_NOMINAL * 1.06f);
+    battCalibratedThisCharge = true;
+    if (fabsf(next - batteryScale) < batteryScale * 0.002f) return;  // already right
+    Serial.printf("Battery: charge plateau at %.3f V; scale x%.4f -> x%.4f\n", smoothed, batteryScale, next);
+    float ratio = next / batteryScale;
+    batteryScale = next;
+    for (int i = 0; i < battHistoryN; i++) battHistory[i] *= ratio;
+    cachedBatteryVoltage *= ratio;
+    Preferences p;
+    if (p.begin("battery", false)) { p.putFloat("scale", batteryScale); p.end(); }
   }
 
   float getBatteryVoltage() {
     unsigned long now = millis();
-    if (cachedBatteryVoltage > 0.0f &&
-        now - lastBatteryVoltageSample < BATTERY_CHECK_INTERVAL) {
-      return cachedBatteryVoltage;
+    loadBatteryScale();
+    if (batteryVoltageSampled) {
+      unsigned long age = now - lastBatteryVoltageSample;
+      if (age < BATTERY_CHECK_INTERVAL) return cachedBatteryVoltage;
+      // Not mid-transmission or mid-tune (they sag the cell), unless overdue.
+      // Not while asleep with the display off either: readings then come out
+      // far too low; on USB (charging) that doesn't apply, see loop().
+      extern bool soundBusy();
+      bool busy = netWorkerBusy() || wifiConnecting || soundBusy();
+      if ((busy && age < 5 * BATTERY_CHECK_INTERVAL) || (isDisplayOff && !batteryCharging)) {
+        return cachedBatteryVoltage;
+      }
     }
 
-    // Brief wait for voltage to settle after any WiFi transmission
-    delay(10);
-    
-    // Re-initialize ADC config (can reset after WiFi init or deep sleep)
-    analogReadResolution(12);
-    analogSetAttenuation(ADC_11db);
-    
-    // Heltec's V3 ADC control is active-high: enable it only while sampling.
-    pinMode(ADC_CTRL, OUTPUT);
-    digitalWrite(ADC_CTRL, HIGH);
-    delay(5);
-    
-    // Debug: Read raw ADC values
-    int rawADC = analogRead(VBAT_PIN);
-    int rawMillivolts = analogReadMilliVolts(VBAT_PIN);
-    
-    Serial.println("🔋 ADC Debug: pin=" + String(VBAT_PIN) + " ctrl=" + String(ADC_CTRL));
-    Serial.println("   Raw ADC value: " + String(rawADC) + " (0-4095 range)");
-    Serial.println("   Raw millivolts: " + String(rawMillivolts) + " mV");
-    Serial.println("   After 4.9x multiplier: " + String(rawMillivolts / 1000.0 * 4.9, 2) + " V");
-    
-    // Average 4 samples for stable reading (reduced from 8 for faster response)
-    float sum = 0;
-    for (int i = 0; i < 4; i++) {
-      sum += readVbatOnce();
-      delay(1);
-    }
-    float rawVoltage = sum / 4.0;
-    
-    // Apply Exponential Moving Average (EMA) filter for stable readings
-    static float smoothedVoltage = 0;
-    if (smoothedVoltage == 0) {
-      // First reading - initialize with current value
-      smoothedVoltage = rawVoltage;
-    } else {
-      // EMA: 85% old value + 15% new value (smooth but responsive)
-      smoothedVoltage = (0.85 * smoothedVoltage) + (0.15 * rawVoltage);
-    }
-    
-    float voltage = smoothedVoltage;
-    cachedBatteryVoltage = voltage;
+    float rawVoltage = readBatteryVoltsNow();
     lastBatteryVoltageSample = now;
 
-    // Disable the divider between samples so its resistor
-    // path does not continuously drain the battery.
-    digitalWrite(ADC_CTRL, LOW);
-    
-    // Sanity check for disconnected battery or bad reading
-    if (voltage < 0.1) {
-      Serial.println("⚠️  Warning: Battery read near 0 V – check cable or battery health.");
-    } else if (voltage < 3.0 && voltage > 0.1) {
-      Serial.println("⚠️  Warning: Voltage < 3.0V - battery critically low");
+    static float smoothedVoltage = 0;
+    static uint8_t suspectDips = 0;
+    if (smoothedVoltage == 0) {
+      smoothedVoltage = rawVoltage;  // first reading
+    } else {
+      float jump = rawVoltage - smoothedVoltage;
+      if (!batteryCharging && jump >= 0.07f && rawVoltage >= 3.0f) {
+        // Plugged in: the charger lifts the cell at once. Start from here.
+        batteryCharging = true;
+        battCalibratedThisCharge = false;
+        battHistoryN = 0;
+        smoothedVoltage = rawVoltage;
+        Serial.printf("🔌 Battery: charging (%.2f V -> %.2f V)\n", rawVoltage - jump, rawVoltage);
+      } else if (batteryCharging && jump <= -0.07f) {
+        // Unplugged: start from the new reading instead of easing down to it
+        batteryCharging = false;
+        battHistoryN = 0;
+        smoothedVoltage = rawVoltage;
+        Serial.printf("🔋 Battery: unplugged (%.2f V)\n", rawVoltage);
+      } else if (smoothedVoltage >= 3.0f && jump < -0.35f && suspectDips < 2) {
+        // A cell can't lose a third of a volt in a minute, but a misread can
+        // (seen: 2.84 V on a 3.7 V cell): one or two are ignored, more count
+        suspectDips++;
+        Serial.printf("Battery: ignoring a %.2f V reading (%.2f V before)\n", rawVoltage, smoothedVoltage);
+        return cachedBatteryVoltage;
+      } else {
+        smoothedVoltage = 0.7f * smoothedVoltage + 0.3f * rawVoltage;
+      }
+      if (jump >= -0.35f) suspectDips = 0;
     }
-    
-    Serial.println("Battery: Raw=" + String(rawVoltage, 2) + "V Smoothed=" + String(voltage, 2) + "V");
-    
-    if (voltage > 4.15) {
-      Serial.println("ℹ️  Battery appears nearly full - charging LED may be off due to charge complete");
+    noteBatteryHistory(smoothedVoltage, now);
+
+    // Slow trends: charging keeps rising; on battery it never rises 30 mV in
+    // 4+ minutes. A fall while "charging" means it was unplugged at the top.
+    if (battHistoryN >= 5 && battHistoryAt[battHistoryN - 1] - battHistoryAt[0] >= 4UL * 60000UL) {
+      float trend = battHistory[battHistoryN - 1] - battHistory[0];
+      if (!batteryCharging && trend >= 0.03f) {
+        batteryCharging = true;
+        battCalibratedThisCharge = false;
+        Serial.println(F("🔌 Battery: charging (rising)"));
+      } else if (batteryCharging && trend <= -0.02f) {
+        batteryCharging = false;
+        Serial.println(F("🔋 Battery: on battery (falling)"));
+      }
     }
-    
-    return voltage;
+    maybeCalibrateBattery(smoothedVoltage);
+
+    cachedBatteryVoltage = smoothedVoltage;
+    batteryVoltageSampled = true;
+
+    static float loggedVoltage = -1.0f;
+    if (loggedVoltage < 0.0f || fabsf(smoothedVoltage - loggedVoltage) >= 0.05f) {
+      loggedVoltage = smoothedVoltage;
+      if (smoothedVoltage < 0.1) Serial.println(F("🔋 No battery voltage (running on USB, or check the battery lead)"));
+      Serial.println("Battery: Raw=" + String(rawVoltage, 2) + "V Smoothed=" + String(smoothedVoltage, 2) + "V");
+    }
+    return smoothedVoltage;
   }
 
+  // Melodies are static so the non-blocking sound player can keep pointers.
+  // freq 0 = rest. Quiet hours are enforced inside soundPlay().
+  static const ToneNote SATS_EARNED_MELODY[] = {
+    {523, 100}, {0, 20}, {587, 100}, {0, 20}, {659, 100}, {0, 20},
+    {784, 150}, {0, 20}, {880, 150}, {0, 20}, {1047, 300}
+  };
+  static const ToneNote FIX_REJECTED_MELODY[] = {
+    {880, 150}, {0, 30}, {784, 150}, {0, 30}, {659, 150}, {0, 30},
+    {587, 200}, {0, 30}, {523, 200}, {0, 30}, {392, 400}
+  };
+  static const ToneNote BUTTON_CHIRP[] = {{880, 60}, {1319, 60}};
+  static const ToneNote MENU_SELECT_TONE[] = {{988, 90}, {1319, 150}};
+  static const ToneNote SAD_MELODY[] = {{659, 180}, {587, 180}, {523, 280}};
+  static const ToneNote DEATH_MELODY[] = {{523, 230}, {440, 230}, {349, 230}, {262, 480}};
+  static const ToneNote LOW_BATTERY_MELODY[] = {{880, 140}, {659, 140}, {440, 190}};
+  static const ToneNote NEW_JOB_CHIRP[] = {{784, 130}, {988, 130}, {1175, 180}};
+  #define NOTE_COUNT(a) ((uint8_t)(sizeof(a) / sizeof((a)[0])))
+
   void playSatsEarnedSound() {
-    if (isQuietHours()) return;
     // Uplifting 8-bit style melody for earning sats
-    int melody[] = {523, 587, 659, 784, 880, 1047};
-    int durations[] = {100, 100, 100, 150, 150, 300};
-    
-    for (int i = 0; i < 6; i++) {
-      tone(BUZZER_PIN, melody[i], durations[i]);
-      delay(durations[i] + 20);
-      noTone(BUZZER_PIN);
-    }
+    soundPlay(SATS_EARNED_MELODY, NOTE_COUNT(SATS_EARNED_MELODY));
   }
 
   void playFixRejectedSound() {
-    if (isQuietHours()) return;  // Silent during quiet hours
     // Sad descending tone - opposite of the celebration melody
-    int melody[] = {880, 784, 659, 587, 523, 392};
-    int durations[] = {150, 150, 150, 200, 200, 400};
-    
-    for (int i = 0; i < 6; i++) {
-      tone(BUZZER_PIN, melody[i], durations[i]);
-      delay(durations[i] + 30);
-      noTone(BUZZER_PIN);
-    }
+    soundPlay(FIX_REJECTED_MELODY, NOTE_COUNT(FIX_REJECTED_MELODY));
   }
 
+  // The pairing code as a QR code a grown-up scans (a link to Ganamos with
+  // the code in it), the code itself in small print (setup_screens.cpp)
   void displayPairingCode() {
   #ifdef DEBUG_LOGGING
     Serial.print(F("Pairing code: "));
     Serial.println(maskForLog(pairingCode));
   #endif
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 5, "Pairing Code:");
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 25, pairingCode);
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 50, "Enter in Ganamos app");
+    drawPairingQrScreen(display, pairingCode);
     display.display();
   }
 
+  // A Bitcoin fact: its own little animation on the left (fact_art.cpp), the
+  // fact wrapped to fit beside it and centred on the animation's middle.
+  // Redrawn about 8 times a second while it shows.
   void renderBitcoinFact(SSD1306Wire &display, int factIndex) {
-    
-    // Cycle through facts
     factIndex = factIndex % BITCOIN_FACTS_COUNT;
-    
     display.clear();
-    
-    // Draw Bitcoin logo on the left (32x32px at position 0, 16 to center vertically)
-    display.drawXbm(0, 16, 32, 32, epd_bitmap_bitcoin_32);
-    
-    // Draw fact text to the right of logo with padding (starts at x=36, wraps across 4 lines)
+    drawFactArt(display, factArtFor(factIndex), 0, 12, millis());
+
+    char factBuffer[128];
+    strncpy_P(factBuffer, (char*)pgm_read_ptr(&(bitcoin_facts[factIndex])), sizeof(factBuffer) - 1);
+    factBuffer[sizeof(factBuffer) - 1] = '\0';
+
+    // Word wrap by measured width: up to 5 lines of 84 px
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
-    
-    // Get the fact from PROGMEM
-    char factBuffer[128];
-    strcpy_P(factBuffer, (char*)pgm_read_ptr(&(bitcoin_facts[factIndex])));
-    
-    // Word wrap the fact text (max ~18 chars per line for 92px width)
-    String fact = String(factBuffer);
-    int textX = 36;
-    int lineHeight = 11;
-    int startY = 6; // Moved up to make room for 4 lines
-    
-    // Simple word wrapping - break at spaces near line limit
-    int currentLine = 0;
-    int currentPos = 0;
-    int maxCharsPerLine = 18;
-    
-    while (currentPos < fact.length() && currentLine < 4) {
-      String line = "";
-      int lineStart = currentPos;
-      
-      // Find good break point (word boundary)
-      while (currentPos < fact.length() && line.length() < maxCharsPerLine) {
-        line += fact.charAt(currentPos);
-        currentPos++;
+    const int textX = 44, maxW = 84, lineH = 11, maxLines = 5;
+    String lines[maxLines];
+    int n = 0;
+    String cur;
+    String text(factBuffer);
+    int pos = 0;
+    while (pos < (int)text.length() && n < maxLines) {
+      int sp = text.indexOf(' ', pos);
+      if (sp < 0) sp = text.length();
+      String word = text.substring(pos, sp);
+      String trial = cur.length() ? cur + " " + word : word;
+      if (display.getStringWidth(trial) <= maxW || !cur.length()) {
+        cur = trial;
+        pos = sp + 1;
+      } else {
+        lines[n++] = cur;
+        cur = "";
       }
-      
-      // Backtrack to last space if we're mid-word
-      if (currentPos < fact.length() && fact.charAt(currentPos) != ' ') {
-        int lastSpace = line.lastIndexOf(' ');
-        if (lastSpace > 0) {
-          currentPos = lineStart + lastSpace + 1;
-          line = line.substring(0, lastSpace);
-        }
-      }
-      
-      line.trim(); // Trim in place (returns void)
-      display.drawString(textX, startY + (currentLine * lineHeight), line);
-      currentLine++;
     }
-    
+    if (cur.length() && n < maxLines) lines[n++] = cur;
+    // Centre the block on the animation's middle (y 32)
+    int top = 32 - (n * lineH) / 2 - 2;
+    if (top < 0) top = 0;
+    for (int k = 0; k < n; k++) display.drawString(textX, top + k * lineH, lines[k]);
     display.display();
   }
 
@@ -472,6 +665,425 @@
     return min(delay, WIFI_MAX_BACKOFF_MS);
   }
 
+  // ===== Non-blocking WiFi =====
+  // Runs in the WiFi event task: only set flags here.
+  void onWifiEvent(arduino_event_id_t event) {
+    switch (event) {
+      case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+        wifiHasIp = true;
+        wifiLastConnectFailed = false;
+        break;
+      case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+      case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+        wifiHasIp = false;
+        wifiDisconnectEvt = true;
+        break;
+      default:
+        break;
+    }
+  }
+
+  bool wifiReady() {
+    return wifiHasIp && WiFi.status() == WL_CONNECTED;
+  }
+
+  // Turn the radio fully off and drop the shared TLS connection.
+  void wifiRadioOff() {
+    if (espnowIsInitialized()) espnowDeinit();  // the room-invite listener (or a game's)
+    // Never pull the radio out from under a background request: it stops
+    // after the one in progress (a few seconds at most)
+    netWorkerStopAndWait(12000, soundUpdate);
+    otaCancel();                 // a firmware download starts over later
+    netWorkerResetConnection();  // its kept-open connection dies with the radio
+    ganamosHttpReset();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    wifiConnecting = false;
+    wifiHasIp = false;
+  }
+
+  // Whether the WiFi driver has a network saved from an earlier setup.
+  bool hasSavedWifi() {
+  #ifdef WOKWI_SIMULATOR
+    return true;
+  #else
+    WiFi.mode(WIFI_STA);  // the driver must be up to read its saved config
+    wifi_config_t conf;
+    memset(&conf, 0, sizeof(conf));
+    if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK) return false;
+    return conf.sta.ssid[0] != 0;
+  #endif
+  }
+
+  // Issue one WiFi.begin(). Fast path pins the cached BSSID/channel (skips the
+  // full scan); the fallback uses the stored SSID/password without pinning so
+  // the driver config is unpinned again if the AP changed.
+  void wifiBeginAttempt(bool allowFast) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false);
+    wifiFastAttempt = false;
+  #ifdef WOKWI_SIMULATOR
+    (void)allowFast;
+    WiFi.begin("Wokwi-GUEST", "", 6);
+  #else
+    // Credentials saved by the setup portal live in the WiFi driver's NVS config.
+    char ssid[33] = {0};
+    char pass[65] = {0};
+    wifi_config_t conf;
+    memset(&conf, 0, sizeof(conf));
+    if (esp_wifi_get_config(WIFI_IF_STA, &conf) == ESP_OK) {
+      memcpy(ssid, conf.sta.ssid, sizeof(conf.sta.ssid));
+      memcpy(pass, conf.sta.password, sizeof(conf.sta.password));
+    }
+    uint8_t bssid[6];
+    int32_t channel = 0;
+    if (ssid[0] == '\0') {
+      WiFi.begin();
+    } else if (allowFast && loadWifiFastConnect(bssid, channel)) {
+      wifiFastAttempt = true;
+      WiFi.begin(ssid, pass[0] ? pass : nullptr, channel, bssid);
+    } else {
+      WiFi.begin(ssid, pass[0] ? pass : nullptr);
+    }
+  #endif
+    wifiDisconnectEvt = false;
+    wifiConnectStart = millis();
+    wifiConnecting = true;
+  }
+
+  // Start a background connect. No-op while connected or already connecting,
+  // so it never races a pending WiFi.begin().
+  void wifiStartConnect() {
+    if (wifiConnecting || wifiReady()) return;
+    Serial.println(F("📶 Starting WiFi connect (non-blocking)"));
+    wifiBeginAttempt(true);
+  }
+
+  // Start a connect for scheduled work, honoring exponential backoff.
+  bool wifiRequestConnect(unsigned long now) {
+    if (wifiConnecting) return true;
+    // The saved network keeps not being there (away from home): background
+    // tries slow to one every 30 min, then stop until the pet is woken
+    if (wifiFailStreak >= WIFI_PAUSE_AFTER) return false;
+    if (wifiFailStreak >= WIFI_SLOW_AFTER && lastWifiReconnectAttempt != 0 &&
+        now - lastWifiReconnectAttempt < WIFI_SLOW_RETRY_MS) {
+      return false;
+    }
+    if (lastWifiReconnectAttempt != 0 && now - lastWifiReconnectAttempt < getWifiBackoffDelay()) {
+      return false;
+    }
+    wifiReconnectAttempts++;
+    lastWifiReconnectAttempt = now;
+    Serial.print(F("📶 WiFi reconnect attempt #"));
+    Serial.println(wifiReconnectAttempts);
+    if (wifiReconnectAttempts >= WIFI_MAX_QUICK_RETRIES && wifiReconnectAttempts % 5 == 0) {
+      Serial.println(F("💡 Tip: Hold the button to enter WiFi setup"));
+    }
+    wifiStartConnect();
+    return wifiConnecting;
+  }
+
+  // Advance the connect state machine; call every loop iteration.
+  void wifiService() {
+    if (!wifiConnecting) {
+      if (wifiDisconnectEvt) {
+        wifiDisconnectEvt = false;
+        ganamosHttpReset();  // Connection dropped: the TLS session is dead
+      }
+      return;
+    }
+    unsigned long now = millis();
+    if (wifiReady()) {
+      wifiConnecting = false;
+      wifiReconnectAttempts = 0;
+      wifiFailStreak = 0;
+      wifiPromptSnoozed = false;
+      Serial.print(F("✅ WiFi connected in "));
+      Serial.print(now - wifiConnectStart);
+      Serial.print(F("ms: "));
+      Serial.println(WiFi.localIP());
+  #ifndef WOKWI_SIMULATOR
+      saveWifiFastConnect(WiFi.BSSID(), WiFi.channel());
+  #endif
+      WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      if (time(nullptr) < 1600000000) startTimeSync();  // Retry SNTP now that we have a route
+      return;
+    }
+    unsigned long elapsed = now - wifiConnectStart;
+    if (wifiFastAttempt &&
+        (elapsed > WIFI_FAST_CONNECT_TIMEOUT_MS || (wifiDisconnectEvt && elapsed > 300))) {
+      Serial.println(F("📶 Fast reconnect failed - falling back to full scan"));
+      WiFi.disconnect(false);
+      wifiBeginAttempt(false);
+      return;
+    }
+    if (elapsed > WIFI_CONNECT_TIMEOUT_MS) {
+      Serial.println(F("❌ WiFi connect timed out"));
+      wifiLastConnectFailed = true;
+      wifiFailStreak++;
+      if (wifiFailStreak == WIFI_SLOW_AFTER) Serial.println(F("📶 Wi-Fi keeps failing: trying every 30 min"));
+      if (wifiFailStreak == WIFI_PAUSE_AFTER) Serial.println(F("📶 Wi-Fi paused until the pet is woken"));
+      wifiRadioOff();  // Save power until the next attempt
+    }
+  }
+
+  bool wifiEnsureConnected(unsigned long timeoutMs) {
+    if (wifiReady()) return true;
+    if (!wifiConnecting) {
+      lastWifiReconnectAttempt = millis();
+      wifiStartConnect();
+    }
+    unsigned long start = millis();
+    while (millis() - start < timeoutMs) {
+      wifiService();
+      if (wifiReady()) return true;
+      if (!wifiConnecting) return false;
+      esp_task_wdt_reset();
+      soundUpdate();
+      delay(50);
+    }
+    return wifiReady();
+  }
+
+  // ===== Redraw throttling =====
+  // The render chain only redraws when the screen identity/content key changes
+  // or its refresh period elapses (static screens: slow self-heal refresh;
+  // animated screens: ~8 fps).
+  const unsigned long STATIC_SCREEN_REFRESH_MS = 2000;
+  const unsigned long ANIMATED_FRAME_MS = 125;
+  enum RenderScreen {
+    SCREEN_LOW_BATTERY = 1, SCREEN_PET_WARNING, SCREEN_NEW_JOB, SCREEN_REJECTION,
+    SCREEN_FACT, SCREEN_SCREENSAVER, SCREEN_CELEBRATION, SCREEN_ONBOARDING, SCREEN_PET
+  };
+
+  uint32_t renderKey(uint32_t screen, uint32_t content) {
+    return (screen << 24) | (content & 0xFFFFFFUL);
+  }
+
+  void invalidateRender() {
+    lastRenderKey = 0;
+  }
+
+  bool renderDue(uint32_t key, unsigned long now, unsigned long refreshMs) {
+    if (key != lastRenderKey || now - lastRenderAt >= refreshMs) {
+      lastRenderKey = key;
+      lastRenderAt = now;
+      return true;
+    }
+    return false;
+  }
+
+  // Debounced, active-low button levels.
+  void readButtons(bool &prgDown, bool &externalDown) {
+    unsigned long now = millis();
+    debounceUpdate(dbPrg, now);
+    debounceUpdate(dbExt, now);
+    prgDown = debounceIsDown(dbPrg);
+    externalDown = debounceIsDown(dbExt);
+  }
+
+  bool anyButtonDown() {
+    bool prgDown, externalDown;
+    readButtons(prgDown, externalDown);
+    return prgDown || externalDown;
+  }
+
+  // Poll interval: server value is seconds, clamped; idle polls at least every 5 minutes.
+  unsigned long currentPollIntervalMs() {
+    // After a 404 (the pet may have been unpaired), check again soon rather
+    // than a whole interval later, so it resets in well under a minute
+    if (isPaired && consecutiveConfig404s > 0) return CONFIG_404_RECHECK_MS;
+    long seconds = ganamosConfig.pollInterval > 0 ? ganamosConfig.pollInterval : DEFAULT_POLL_INTERVAL_S;
+    seconds = constrain(seconds, MIN_POLL_INTERVAL_S, MAX_POLL_INTERVAL_S);
+    unsigned long intervalMs = (unsigned long)seconds * 1000UL;
+    if (isScreensaverActive && intervalMs < IDLE_POLL_INTERVAL_MS) {
+      intervalMs = IDLE_POLL_INTERVAL_MS;
+    }
+    return intervalMs;
+  }
+
+  unsigned long msUntil(unsigned long last, unsigned long interval, unsigned long now) {
+    unsigned long elapsed = now - last;
+    return elapsed >= interval ? 0 : interval - elapsed;
+  }
+
+  // Time until the next scheduled job (poll, decay tick) for the light sleep
+  // while the display is off. Not the battery sample: it waits for the
+  // display to be on again (see loop()), so it mustn't wake the CPU.
+  // While asleep (screen off) the normal readings stop, so a pet left alone
+  // never noticed its cell running out and drained it far too low (2.5 V,
+  // which wears a LiPo). Every 30 min asleep it now takes a careful reading.
+  const unsigned long SLEEP_BATTERY_CHECK_MS = 30UL * 60UL * 1000UL;
+  const float SLEEP_CUTOFF_V = 3.40f;   // before the cliff: deep sleep until charged
+  unsigned long lastSleepBatteryCheck = 0;
+  int sleepLowReadings = 0;
+  void sleepBatteryCheck(unsigned long now);
+
+  unsigned long msUntilNextScheduledJob(unsigned long now) {
+    unsigned long next = msUntil(lastDecayCheck, DECAY_CHECK_INTERVAL_MS, now);
+    if (isDisplayOff) next = min(next, msUntil(lastSleepBatteryCheck, SLEEP_BATTERY_CHECK_MS, now) + 1);
+    if (isPaired) {
+      next = min(next, msUntil(lastUpdate, currentPollIntervalMs(), now) + 1);
+    }
+    return constrain(next, 20UL, DECAY_CHECK_INTERVAL_MS);
+  }
+
+  // A titled tap/hold list (tap = next, hold = pick). Returns the picked
+  // index, LIST_BACK when the picked item is "Back", or LIST_TIMEOUT after
+  // 30 s without input (see hold_press.h).
+  int runListMenu(const char* title, const char* const* options, int count, int initial) {
+    int selected = (initial >= 0 && initial < count) ? initial : 0;
+    unsigned long lastInput = millis();
+    // One choice at a time on a card, with its own little animation
+    // (menu_icons.cpp); redrawn a few times a second while nothing is pressed
+    unsigned long shownAt = millis(), drawnAt = 0;
+    auto render = [&]() {
+      drawMenuCard(display, title, options, count, selected, millis() - shownAt);
+      display.display();
+      drawnAt = millis();
+    };
+    render();
+    while (millis() - lastInput < 30000) {
+      PressEvent ev = holdPressUpdate(anyButtonDown());
+      if (holdPressActive()) lastInput = lastButtonPress = millis();
+      else if (millis() - drawnAt >= 120) render();
+      if (ev == PRESS_TAP) {
+        lastInput = lastButtonPress = millis();
+        selected = (selected + 1) % count;
+        playButtonChirp();
+        render();
+      } else if (ev == PRESS_HOLD) {
+        lastButtonPress = millis();
+        bool back = strcmp(options[selected], "Back") == 0;
+        // Every pick sounds, like the other menus. A caller that hands off to
+        // a blocking screen replays it blocking, which restarts the same tone.
+        playMenuSelectTone();
+        return back ? LIST_BACK : selected;
+      }
+      holdPressDrawBar(display);
+      esp_task_wdt_reset();
+      soundUpdate();
+      delay(20);
+    }
+    return LIST_TIMEOUT;
+  }
+
+  void applyGameHappinessBonus(int bonus) {
+    if (bonus <= 0) return;
+    int oldHappiness = petStats.happiness;
+    petStats.happiness = min(100, petStats.happiness + bonus);
+    savePetStats();
+    Serial.println("Game bonus: Happiness " + String(oldHappiness) + " → " + String(petStats.happiness));
+  }
+
+  // A twinkle: a plus that grows and shrinks; glints on the diagonals at full size
+  static void drawTwinkle(SSD1306Wire &d, int x, int y, int size) {
+    if (size <= 0) return;
+    if (size == 1) { d.setPixel(x, y); return; }
+    d.drawHorizontalLine(x - size + 1, y, 2 * size - 1);
+    d.drawVerticalLine(x, y - size + 1, 2 * size - 1);
+    if (size >= 3) {
+      d.setPixel(x - 1, y - 1); d.setPixel(x + 1, y - 1);
+      d.setPixel(x - 1, y + 1); d.setPixel(x + 1, y + 1);
+    }
+  }
+
+  // Twinkles at the given spots, each on its own beat
+  static void drawBootTwinkles(SSD1306Wire &d, unsigned long t, const int8_t (*pts)[2], int n) {
+    static const uint8_t SIZES[8] = {0, 1, 2, 3, 3, 2, 1, 0};
+    for (int k = 0; k < n; k++) {
+      int s = SIZES[((t / 90) + k * 3) % 8];
+      drawTwinkle(d, pts[k][0], pts[k][1], s);
+    }
+  }
+
+  // ---- Wi-Fi setup screens ----
+  // The setup portal reports each step once (drawPortalStatus); the pet's
+  // screen then animates between reports (portalScreenTick, called from the
+  // portal's loops): a Wi-Fi sign filling up, twinkles, and bouncing coins
+  // while it's busy. Text is 16 px where it fits, else 10 px.
+  static String portalLine1, portalLine2;
+  static bool portalHasLine2 = false;
+  static unsigned long portalShownAt = 0, portalDrawnAt = 0;
+
+  static void drawFitted(SSD1306Wire &d, int y, const String &text) {
+    String s = text;
+    d.setFont(ArialMT_Plain_16);
+    if (d.getStringWidth(s) > 126) {
+      d.setFont(ArialMT_Plain_10);
+      y += 3;
+    }
+    while (s.length() && d.getStringWidth(s) > 128) s.remove(s.length() - 1);
+    d.drawString(64, y, s);
+  }
+
+  static void drawPortalFrame() {
+    SSD1306Wire &d = display;
+    unsigned long t = millis() - portalShownAt;
+    // Waiting for a phone: the setup network as a QR code to scan
+    bool joinScreen = portalLine1.startsWith("On your phone");
+    if (joinScreen || portalLine1.startsWith("Not connected")) {
+      drawWifiQrScreen(d, portalLine2, !joinScreen);
+      d.display();
+      portalDrawnAt = millis();
+      return;
+    }
+    d.clear();
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+
+    // The Wi-Fi sign: a dot and three arcs that light up one by one
+    const int wx = 64, wy = 13;
+    d.fillCircle(wx, wy, 1);
+    int lit = (int)((t / 300) % 4);
+    for (int a = 1; a <= 3; a++) {
+      if (a > lit) continue;
+      d.drawCircleQuads(wx, wy, a * 4, 0x1 | 0x2);
+    }
+    // Twinkles on the progress screens; the "join this network" screen stays
+    // plain so the network name is easy to read
+    if (!portalLine1.startsWith("On your phone")) {
+      static const int8_t SPARKS[][2] = {{10, 6}, {30, 11}, {98, 11}, {118, 6}, {6, 56}, {122, 56}};
+      drawBootTwinkles(d, t, SPARKS, 6);
+    }
+
+    bool busy = portalLine1.endsWith("...") || portalLine1.startsWith("Connecting");
+    if (portalHasLine2) {
+      drawFitted(d, 17, portalLine1);
+      drawFitted(d, 36, portalLine2);
+    } else {
+      drawFitted(d, 24, portalLine1);
+    }
+    if (busy && !portalHasLine2) {
+      // Three little coins hopping in turn
+      for (int k = 0; k < 3; k++) {
+        unsigned long u = (t + 1000 - k * 150) % 600;
+        int hop = u < 300 ? (int)(u * (300 - u) / 7500) : 0;  // up to 3 px
+        int cx = 52 + k * 12, cy = 52 - hop;
+        d.drawCircle(cx, cy, 3);
+        d.drawVerticalLine(cx, cy - 1, 3);
+      }
+    }
+    d.display();
+    portalDrawnAt = millis();
+  }
+
+  // The setup portal's progress on the pet's own screen.
+  void drawPortalStatus(const char* line1, const char* line2) {
+    portalLine1 = line1 ? line1 : "";
+    portalHasLine2 = line2 != nullptr;
+    portalLine2 = line2 ? line2 : "";
+    portalShownAt = millis();
+    drawPortalFrame();
+  }
+
+  // Called from the portal's loops; redraws a few times a second
+  void serialCommands();  // below: "beep" etc. also work while Wi-Fi setup waits
+
+  void portalScreenTick() {
+    serialCommands();
+    if (portalShownAt && millis() - portalDrawnAt >= 150) drawPortalFrame();
+  }
+
   // Enter WiFi config portal to connect to a new network
   void enterWifiConfigPortal() {
     Serial.println(F("📶 Entering WiFi config portal..."));
@@ -487,29 +1099,21 @@
       display.init();
     }
     
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 10, "WiFi Setup Mode");
-    display.drawString(64, 28, "Connect to:");
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 42, "SatoshiPet-Setup");
-    display.display();
-    
     // Disconnect from any existing connection
+    ganamosHttpReset();
     WiFi.disconnect(true);
+    wifiConnecting = false;
     delay(100);
     
-    WiFiManager wm;
-    wm.setConfigPortalTimeout(180);  // 3 minute timeout
-    wm.setConnectTimeout(30);
-    
-    // This will block until connected or timeout
-    bool connected = wm.startConfigPortal("SatoshiPet-Setup");
+    // Blocks until a network is joined, or 3 minutes pass with nobody using it
+    bool connected = runSetupPortal(setupApName(), 180000, drawPortalStatus);
     
     if (connected) {
       Serial.println(F("✅ WiFi connected via config portal!"));
       wifiReconnectAttempts = 0;
+      clearWifiFastConnect();  // New network: re-learn BSSID/channel
+      saveWifiFastConnect(WiFi.BSSID(), WiFi.channel());
+      WiFi.setSleep(WIFI_PS_MAX_MODEM);
       lastWifiReconnectAttempt = 0;
       
       display.clear();
@@ -519,7 +1123,7 @@
       delay(1500);
     } else {
       Serial.println(F("❌ Config portal timed out"));
-      WiFi.mode(WIFI_OFF);  // Turn off to save power
+      wifiRadioOff();  // Turn off to save power
     }
     
     wifiConfigPortalRequested = false;
@@ -529,9 +1133,408 @@
     Serial.println(F("🐕 Watchdog re-enabled"));
   }
 
+  // Boot: the Ganamos logo with twinkles, then "Fix your community", then a
+  // spinning coin with "Earn bitcoin". About 6 s, the same as before.
+  // After an over-the-air update: a refresh ring spins, closes into a circle
+  // and a check draws in, sparks burst from it, and "Updated!" slides in with
+  // the version under it, among twinkles. About 3 s, at boot.
+  void playUpdatedScreen(SSD1306Wire &d, const String &version) {
+    const int cx = 22, cy = 32, r = 15;
+    const unsigned long SPIN_MS = 900, CLOSE_MS = 250, CHECK_MS = 350, TOTAL_MS = 3200;
+    static const int8_t TEXT_SPARKS[][2] = {{46, 6}, {124, 9}, {48, 57}, {122, 55}, {84, 62}};
+    String line2 = "Version " + version;
+    unsigned long start = millis();
+    for (;;) {
+      unsigned long t = millis() - start;
+      if (t >= TOTAL_MS) break;
+      d.clear();
+
+      // The ring: a spinning arc with an arrowhead, then it closes all round
+      float head, sweep;
+      if (t < SPIN_MS) {
+        head = t * 0.9f;                          // degrees, a little over two turns
+        sweep = 270;
+      } else {
+        head = SPIN_MS * 0.9f;
+        sweep = 270 + 90 * min(1.0f, (t - SPIN_MS) / (float)CLOSE_MS);
+      }
+      for (float a = head - sweep; a <= head; a += 3) {
+        float rad = a * 0.0174533f;
+        for (int rr = r - 1; rr <= r; rr++) d.setPixel(cx + (int)lroundf(rr * cosf(rad)), cy + (int)lroundf(rr * sinf(rad)));
+      }
+      if (sweep < 330) {
+        // arrowhead at the leading end, pointing the way it turns
+        float rad = head * 0.0174533f;
+        float ex = cx + (r - 0.5f) * cosf(rad), ey = cy + (r - 0.5f) * sinf(rad);
+        float tx = -sinf(rad), ty = cosf(rad), nx = cosf(rad), ny = sinf(rad);
+        int px = (int)lroundf(ex + 4 * tx), py = (int)lroundf(ey + 4 * ty);
+        for (float k = -3.5f; k <= 3.5f; k += 0.5f) d.drawLine(px, py, (int)lroundf(ex + k * nx), (int)lroundf(ey + k * ny));
+      }
+
+      // Closed: the ring fills in with a little pop, and a bold check is
+      // cut out of it
+      unsigned long checkAt = SPIN_MS + CLOSE_MS;
+      if (t >= checkAt) {
+        unsigned long u = t - checkAt;
+        int pop = u < 80 ? 2 : u < 160 ? 1 : 0;
+        d.fillCircle(cx, cy, r + pop);
+        float f = min(1.0f, u / (float)CHECK_MS);
+        const int x0 = cx - 8, y0 = cy, x1 = cx - 3, y1 = cy + 6, x2 = cx + 8, y2 = cy - 6;
+        float f1 = min(1.0f, f * 2.2f), f2 = max(0.0f, (f - 0.45f) / 0.55f);
+        d.setColor(BLACK);
+        for (int w = -1; w <= 1; w++) {
+          d.drawLine(x0, y0 + w, x0 + (int)lroundf((x1 - x0) * f1), y0 + w + (int)lroundf((y1 - y0) * f1));
+          if (f2 > 0) d.drawLine(x1, y1 + w, x1 + (int)lroundf((x2 - x1) * f2), y1 + w + (int)lroundf((y2 - y1) * f2));
+        }
+        d.setColor(WHITE);
+      }
+
+      // Sparks burst out from the ring as the check lands
+      unsigned long burstAt = SPIN_MS + CLOSE_MS + 60;
+      if (t >= burstAt && t < burstAt + 650) {
+        unsigned long u = t - burstAt;
+        float dist = r + 5 + u / 40.0f;
+        int size = u < 200 ? 3 : u < 400 ? 2 : 1;
+        for (int k = 0; k < 8; k++) {
+          float rad = (k * 45 + 22.5f) * 0.0174533f;
+          drawTwinkle(d, cx + (int)lroundf(dist * cosf(rad)), cy + (int)lroundf(dist * sinf(rad)), size);
+        }
+      }
+
+      // "Updated!" slides in from the right, the version fades in under it
+      d.setTextAlignment(TEXT_ALIGN_CENTER);
+      if (t >= 200) {
+        unsigned long u = t - 200;
+        int x = u < 300 ? 86 + (int)(300 - u) / 6 : 86;
+        d.setFont(ArialMT_Plain_16);
+        d.drawString(x, 12, "Updated!");
+      }
+      if (t >= 650) {
+        d.setFont(ArialMT_Plain_10);
+        d.drawString(86, 36, line2);
+      }
+      if (t >= 400) drawBootTwinkles(d, t, TEXT_SPARKS, sizeof(TEXT_SPARKS) / sizeof(TEXT_SPARKS[0]));
+
+      d.display();
+      delay(30);
+      yield();
+    }
+  }
+
+  void playBootSplash(SSD1306Wire &d) {
+    static const int8_t LOGO_SPARKS[][2] = {
+      {6, 8}, {28, 4}, {50, 12}, {74, 5}, {98, 11}, {121, 6},
+      {44, 52}, {70, 58}, {96, 51}, {121, 58}, {4, 36}, {126, 32}};
+    static const int8_t WORD_SPARKS[][2] = {{8, 10}, {120, 8}, {14, 54}, {116, 52}, {64, 60}};
+    const unsigned long LOGO_MS = 2300, FIX_MS = 1700, EARN_MS = 2200;
+    unsigned long start = millis();
+    for (;;) {
+      unsigned long t = millis() - start;
+      if (t >= LOGO_MS + FIX_MS + EARN_MS) break;
+      d.clear();
+      if (t < LOGO_MS) {
+        d.drawXbm(0, 0, 128, 64, epd_bitmap_g_logo);
+        drawBootTwinkles(d, t, LOGO_SPARKS, sizeof(LOGO_SPARKS) / sizeof(LOGO_SPARKS[0]));
+      } else if (t < LOGO_MS + FIX_MS) {
+        // "Fix your" drops in, then "community"
+        unsigned long u = t - LOGO_MS;
+        d.setFont(ArialMT_Plain_16);
+        d.setTextAlignment(TEXT_ALIGN_CENTER);
+        int y1 = u < 250 ? 13 - (int)(250 - u) / 12 : 13;
+        d.drawString(64, y1, "Fix your");
+        if (u >= 250) {
+          int y2 = u < 500 ? 31 + (int)(500 - u) / 12 : 31;
+          d.drawString(64, y2, "community");
+        }
+        drawBootTwinkles(d, t, WORD_SPARKS, sizeof(WORD_SPARKS) / sizeof(WORD_SPARKS[0]));
+      } else {
+        // The spinning coin, then "Earn" / "bitcoin" beside it
+        unsigned long u = t - LOGO_MS - FIX_MS;
+        drawFactArt(d, ART_COIN, 4, 12, u);
+        d.setTextAlignment(TEXT_ALIGN_CENTER);
+        d.setFont(ArialMT_Plain_24);
+        d.drawString(87, 6, "Earn");
+        if (u >= 300) {
+          d.setFont(ArialMT_Plain_16);
+          d.drawString(87, 36, "bitcoin");
+        }
+        static const int8_t COIN_SPARKS[][2] = {{50, 6}, {124, 4}, {52, 56}, {124, 58}};
+        drawBootTwinkles(d, t, COIN_SPARKS, 4);
+      }
+      d.display();
+      delay(40);
+    }
+  }
+
+  // Why the pet restarted, printed at boot, with a count of unplanned
+  // restarts kept in flash: a pet that keeps rebooting says why on its next
+  // start (the crash message itself goes to a serial port USB doesn't show).
+  void logResetReason() {
+    esp_reset_reason_t r = esp_reset_reason();
+    const char *why = "unknown";
+    bool unplanned = true;
+    switch (r) {
+      case ESP_RST_POWERON:   why = "power on"; unplanned = false; break;
+      case ESP_RST_SW:        why = "restart by the firmware"; unplanned = false; break;
+      case ESP_RST_DEEPSLEEP: why = "wake from deep sleep"; unplanned = false; break;
+      case ESP_RST_EXT:       why = "reset pin"; unplanned = false; break;
+      case ESP_RST_PANIC:     why = "CRASH (panic)"; break;
+      case ESP_RST_INT_WDT:   why = "FREEZE (interrupt watchdog)"; break;
+      case ESP_RST_TASK_WDT:  why = "FREEZE (task watchdog, loop stuck 15 s)"; break;
+      case ESP_RST_WDT:       why = "FREEZE (watchdog)"; break;
+      case ESP_RST_BROWNOUT:  why = "LOW POWER (brownout: battery too weak for a Wi-Fi burst)"; break;
+      default: break;
+    }
+    Preferences p;
+    uint32_t count = 0;
+    if (p.begin("resets", false)) {
+      count = p.getUInt("unplanned", 0);
+      if (unplanned) {
+        p.putUInt("unplanned", ++count);
+        p.putUChar("last", (uint8_t)r);
+      }
+      p.end();
+    }
+    Serial.printf("Last restart: %s (code %d); unplanned restarts so far: %lu\n", why, (int)r, (unsigned long)count);
+  }
+
+  // ===== An empty battery =====
+  // Below this a Wi-Fi burst (or the boot animation) can pull the cell under
+  // the board's brown-out level: it resets, boots, turns Wi-Fi on and resets
+  // again, over and over. So an empty pet says so and sleeps instead.
+  const float BATTERY_EMPTY_V = 3.30f;
+  const unsigned long EMPTY_RECHECK_MIN = 30;
+
+  // "Battery empty, plug me in", then deep sleep until a button press or the
+  // next check (a charging battery is back above the line by then).
+  void sleepUntilCharged(float volts, bool displayOn) {
+    Serial.printf("🔋 Battery empty (%.2f V): sleeping until charged\n", volts);
+    savePetStats();
+    if (WiFi.getMode() != WIFI_OFF) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+    if (!displayOn) {
+      VextON();
+      delay(50);
+      display.init();
+    }
+    setOLEDContrast(NORMAL_BRIGHTNESS);
+    display.clear();
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawRect(44, 4, 36, 18);      // an empty battery
+    display.fillRect(80, 9, 4, 8);
+    display.drawLine(49, 18, 75, 8);      // crossed out
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(64, 26, "Battery empty");
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 46, "Plug me in to charge");
+    display.display();
+    delay(3500);
+    display.clear();
+    display.display();
+    VextOFF();
+    Serial.flush();
+    // Either button wakes it (pressed = low). The normal pull-ups switch off
+    // in deep sleep, so the pins would float low and wake it at once: that
+    // flashed "Battery empty" over and over. Keep RTC pull-ups on instead.
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+    for (gpio_num_t pin : {(gpio_num_t)BUTTON_PIN_PRG, (gpio_num_t)BUTTON_PIN_EXTERNAL}) {
+      rtc_gpio_init(pin);
+      rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY);
+      rtc_gpio_pulldown_dis(pin);
+      rtc_gpio_pullup_en(pin);
+    }
+    esp_sleep_enable_ext1_wakeup((1ULL << BUTTON_PIN_PRG) | (1ULL << BUTTON_PIN_EXTERNAL), ESP_EXT1_WAKEUP_ANY_LOW);
+    esp_sleep_enable_timer_wakeup((uint64_t)EMPTY_RECHECK_MIN * 60ULL * 1000000ULL);
+    esp_deep_sleep_start();
+  }
+
+  // Every 30 min while asleep: a careful reading of the cell; at 3.40 V (twice
+  // in a row) deep sleep until charged, before the cliff where a LiPo gets
+  // damaged. Readings taken asleep have come out wrong before (far too low),
+  // so one is only trusted if it's close to the last trusted one: a pet that
+  // sleeps at ~2 mA can't lose more than a little in 30 minutes.
+  void sleepBatteryCheck(unsigned long now) {
+    static bool wasOff = false;
+    static float trustedV = 0;
+    if (!isDisplayOff || batteryCharging) {
+      wasOff = false;
+      sleepLowReadings = 0;
+      return;
+    }
+    if (!wasOff) {  // just went to sleep: start counting from the last awake reading
+      wasOff = true;
+      lastSleepBatteryCheck = now;
+      trustedV = cachedBatteryVoltage;
+      return;
+    }
+    if (now - lastSleepBatteryCheck < SLEEP_BATTERY_CHECK_MS) return;
+    lastSleepBatteryCheck = now;
+    extern bool soundBusy();
+    if (trustedV < 2.5f || WiFi.getMode() != WIFI_OFF || soundBusy() || netWorkerBusy()) return;
+
+    float v = readBatteryVoltsNow();
+    delay(200);
+    v = max(v, readBatteryVoltsNow());
+    bool trusted = v >= 2.8f && v >= trustedV - 0.15f && v <= trustedV + 0.15f;
+    Serial.printf("🔋 Asleep: %.2f V (last trusted %.2f V)%s\n", v, trustedV, trusted ? "" : " - looks wrong, ignored");
+    if (!trusted) return;
+    trustedV = v;
+    cachedBatteryVoltage = v;
+    sleepLowReadings = v < SLEEP_CUTOFF_V ? sleepLowReadings + 1 : 0;
+    if (sleepLowReadings >= 2) sleepUntilCharged(v, false);  // doesn't return
+  }
+
+  // Woken somewhere the saved Wi-Fi isn't (grandparents' house): after the
+  // second miss in a row, ask once whether to join a new network. "Not now"
+  // (or no answer) leaves it alone for 6 hours or until a join works.
+  void maybePromptForNewWifi() {
+    static int askedAtStreak = 0;
+    if (!isPaired || wifiFailStreak < 2 || wifiFailStreak == askedAtStreak) return;
+    if (isDisplayOff || isScreensaverActive || isBitcoinFactsActive || inMenuMode || onboardingStep > 0 ||
+        buttonPressed || homeHoldUi || showNewJobNotification || showMorningSummary || isLowBatteryWarningActive) {
+      return;
+    }
+    if (wifiPromptSnoozed && millis() - wifiPromptSnoozedAt < 6UL * 60UL * 60UL * 1000UL) return;
+    askedAtStreak = wifiFailStreak;
+    static const char* const OPTIONS[] = {"New Wi-Fi", "Not now"};
+    holdPressSwallow();
+    int pick = runListMenu("Can't find Wi-Fi", OPTIONS, 2, 0);
+    lastButtonPress = millis();
+    if (pick == 0) {
+      playMenuSelectToneBlocking();
+      enterWifiConfigPortal();
+    } else {
+      wifiPromptSnoozed = true;
+      wifiPromptSnoozedAt = millis();
+    }
+    consumeButtonUntilRelease = true;
+    invalidateRender();
+  }
+
+  // While it waits: the battery outline, filling and refilling when the
+  // cell is rising (charging), empty and crossed out when it isn't
+  static void drawPowerWait(bool charging, float volts, unsigned long t) {
+    display.clear();
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawRect(44, 4, 36, 18);
+    display.fillRect(80, 9, 4, 8);
+    if (charging) {
+      int fill = (int)((t / 400) % 5);  // 0..4 bars, over and over
+      for (int k = 0; k < fill; k++) display.fillRect(47 + k * 8, 7, 6, 12);
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, 26, "Charging...");
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(64, 46, "Back soon!");
+    } else {
+      display.drawLine(49, 18, 75, 8);  // crossed out
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, 26, "Battery empty");
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(64, 46, "Plug me in to charge");
+    }
+    (void)volts;
+    display.display();
+  }
+
+  // Runs at boot, before Wi-Fi. Returns once the cell can take Wi-Fi: above
+  // 3.30 V normally, above 3.75 V after a brown-out (while charging the
+  // reading runs high, so it waits for a real margin). Plugged in, it shows
+  // "Charging..." (screen dims off after a minute; a press shows it again).
+  // Not plugged in (no rise in 2 minutes): deep sleep until charged.
+  void waitForPowerAtBoot() {
+    loadBatteryScale();
+    const bool brownedOut = esp_reset_reason() == ESP_RST_BROWNOUT;
+    const float need = brownedOut ? 3.75f : BATTERY_EMPTY_V;
+    float v = readBatteryVoltsNow();
+    delay(150);
+    v = max(v, readBatteryVoltsNow());
+    // Below 2.5 V usually means USB with no cell (or a loose lead): nothing to
+    // wait for. Not after a brown-out though: then it's a deeply drained cell
+    // (a charger trickles it below ~3 V, so it reads low for a while)
+    if ((v < 2.5f && !brownedOut) || v >= need) return;
+
+    Serial.printf("🔋 Waiting for power at boot (%.2f V, need %.2f V%s)\n", v, need, brownedOut ? ", after a brown-out" : "");
+    if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
+    // Woken by the half-hourly check from an empty sleep: look quietly (no
+    // screen) and go back to sleep sooner if nothing's charging it
+    const bool quiet = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+    const unsigned long giveUpMs = quiet ? 30000UL : 120000UL;
+    if (!quiet) {
+      VextON();
+      delay(100);
+      display.init();
+      setOLEDContrast(NORMAL_BRIGHTNESS);
+    }
+    pinMode(BUTTON_PIN_PRG, INPUT_PULLUP);
+    pinMode(BUTTON_PIN_EXTERNAL, INPUT_PULLUP);
+
+    const unsigned long started = millis();
+    unsigned long lastRead = started, shownAt = started, aboveSince = 0;
+    float startV = v, lowest = v;
+    bool charging = brownedOut;  // a brown-out at this level means it's on USB
+    bool screenOn = !quiet;
+    while (true) {
+      unsigned long now = millis();
+      if (now - lastRead >= 3000) {
+        lastRead = now;
+        v = readBatteryVoltsNow();
+        lowest = min(lowest, v);
+        if (v - lowest >= 0.03f || v - startV >= 0.03f) charging = true;
+        // Enough, and staying enough for 20 s (not one high reading)
+        if (v >= need + 0.05f) {
+          if (!aboveSince) aboveSince = now;
+          if (now - aboveSince >= 20000) break;
+        } else {
+          aboveSince = 0;
+        }
+        // Not plugged in: nothing will change, so sleep properly
+        if (!charging && now - started >= giveUpMs) {
+          if (quiet) {
+            sleepUntilCharged(v, false);  // shows the empty screen briefly, then sleeps
+          }
+          if (!screenOn) { VextON(); delay(50); display.init(); }
+          sleepUntilCharged(v, true);  // doesn't return
+        }
+      }
+      bool pressed = digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
+      if (pressed) {
+        shownAt = now;
+        if (!screenOn) { VextON(); delay(50); display.init(); screenOn = true; }
+      }
+      if (screenOn && now - shownAt >= 60000) {
+        display.clear();
+        display.display();
+        VextOFF();
+        screenOn = false;
+      }
+      if (screenOn) drawPowerWait(charging, v, now - started);
+      delay(100);
+    }
+    Serial.printf("🔋 Enough power (%.2f V): starting\n", v);
+    if (!screenOn) { VextON(); delay(50); }
+    // The rest of boot sees a charging pet straight away
+    batteryCharging = charging;
+  }
+
   void setup() {
+    // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
+    setCpuFrequencyMhz(80);
     Serial.begin(115200);
-    Serial.println(F("Satoshi Pet boot"));
+    Serial.println(F("Satoshi Pet boot, firmware " FIRMWARE_VERSION));
+    logResetReason();  // why the last run ended (crash, watchdog, low battery...)
+    otaBegin();  // a new firmware that keeps failing goes back to the old one here
+
+    // Not enough power for Wi-Fi: an empty cell, or the last run ended in a
+    // brown-out (Wi-Fi pulled the cell under the board's limit). Plugged in,
+    // the charger lifts the reading over the "empty" line long before the cell
+    // can take a Wi-Fi burst, so starting then just resets it again, in a
+    // loop. Wait here with the radio off instead (waitForPowerAtBoot).
+    waitForPowerAtBoot();
+
+    // Track WiFi link state from driver events (non-blocking connect logic).
+    WiFi.onEvent(onWifiEvent);
     
     // ESP32 Arduino framework already initializes watchdog timer (5s default)
     // DISABLED: Watchdog registration causing boot loop
@@ -541,36 +1544,23 @@
     delay(100);
 
     display.init();
+    setOLEDContrast(NORMAL_BRIGHTNESS);  // Setup and pairing screens at full brightness
   #ifdef DEBUG_LOGGING
     Serial.println(F("Display initialized"));
   #endif
     
-    // Show splash screen logo (128x64 full screen)
-    display.clear();
-    display.drawXbm(0, 0, 128, 64, epd_bitmap_g_logo);
-    display.display();
-    delay(2500); // Show splash for 2.5 seconds
-    
-    // Show tagline screen: "Fix your community / Earn [Bitcoin]"
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    // Line 1: "Fix your community" - centered horizontally (x=64), moved down (y=16)
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 16, "Fix your community");
-    // Line 2: "Earn" + Bitcoin logo (72x15px) - centered horizontally
-    // "Earn" ~24px + logo 72px = ~96px total, centered: (128-96)/2 = 16px left margin
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.drawString(16, 38, "Earn");
-    display.drawXbm(42, 36, 72, 17, epd_bitmap_bitcoin_72);
-    display.display();
-    delay(2500); // Show tagline for 2.5 seconds
+    // Splash: the logo with twinkles, "Fix your community", a spinning coin
+    playBootSplash(display);
+    {
+      String updatedTo;
+      if (otaJustUpdated(updatedTo)) playUpdatedScreen(display, updatedTo);
+    }
     
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
     pinMode(RGB_LED, OUTPUT);  // Enable RGB LED
     digitalWrite(RGB_LED, LOW);  // Start with LED off
-    pinMode(BUZZER_PIN, OUTPUT);  // Enable buzzer
-    digitalWrite(BUZZER_PIN, LOW);  // Start with buzzer off
+    soundInit();  // Buzzer: GPIO 48 (+GND), or GPIO 46 + 45 on case v2 wiring
     
     // Configure ADC for battery reading
     analogReadResolution(12);  // 12-bit resolution (0-4095)
@@ -579,6 +1569,7 @@
       // FIRST: Check if device is already paired (before WiFi setup)
     // This determines whether we need mandatory WiFi setup or can try quick reconnect
     hadSavedConfigOnBoot = loadDeviceConfig();
+    gameTimeBegin();  // today's game time survives a reboot
 #ifdef WOKWI_SIMULATOR
     // Wokwi is an isolated functional test fixture. Seed a paired device so the
     // complete UI can be exercised without a phone, personal WiFi, or production
@@ -592,101 +1583,88 @@
     ganamosConfig.balance = 12345;
     ganamosConfig.coins = 1000;
     ganamosConfig.btcPrice = 100000.0;
-    ganamosConfig.pollInterval = DEFAULT_UPDATE_INTERVAL;
+    ganamosConfig.pollInterval = DEFAULT_POLL_INTERVAL_S;
 #endif
     logCurrentPairingState();
     
-    WiFiManager wm;
-    wm.setCustomHeadElement("<style>"
-      "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; "
-      "background: #f5f5f5; margin: 0; padding: 20px; }"
-      ".c { background: white; border-radius: 16px; padding: 40px; "
-      "box-shadow: 0 2px 20px rgba(0,0,0,0.08); max-width: 400px; margin: 40px auto; }"
-      "h1 { color: #1a1a1a; font-size: 32px; margin-bottom: 8px; font-weight: 600; }"
-      "h3 { color: #666; font-weight: 400; margin-bottom: 24px; font-size: 16px; }"
-      ".btn { background: #10b981; "
-      "border: none; color: white; padding: 14px 28px; border-radius: 10px; "
-      "font-size: 16px; font-weight: 500; cursor: pointer; transition: all 0.2s; "
-      "width: 100%; margin: 8px 0; }"
-      ".btn:hover { background: #059669; transform: translateY(-1px); "
-      "box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3); }"
-      "input { border: 2px solid #e5e7eb; border-radius: 8px; padding: 12px; "
-      "font-size: 15px; width: 100%; margin: 8px 0; transition: border 0.2s; }"
-      "input:focus { outline: none; border-color: #10b981; }"
-      "label { color: #374151; font-weight: 500; font-size: 14px; }"
-      "</style>");
-    
-    wm.setTitle("Satoshi Pet Setup");
-    wm.setConnectTimeout(10);        // 10 seconds to connect to saved network
-    wm.setWiFiAutoReconnect(true);   // Auto-reconnect if connection drops
-
     if (!hadSavedConfigOnBoot) {
       // ===== UNPAIRED DEVICE: WiFi setup is REQUIRED before pairing =====
       Serial.println(F("No saved config - WiFi setup required for pairing"));
+      // The buttons work from here on (the welcome and the setup screens)
+      initButtons();
+      debounceInit(dbPrg, BUTTON_PIN_PRG);
+      debounceInit(dbExt, BUTTON_PIN_EXTERNAL);
       
-      // Show "Connect to WiFi" message on display
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 10, "WiFi Setup Required");
-      display.drawString(64, 28, "Connect to WiFi:");
-      display.setFont(ArialMT_Plain_16);
-      display.drawString(64, 44, "SatoshiPet-Setup");
-      display.display();
-      
-      // Start config portal - blocks until WiFi configured or timeout
-      wm.setConfigPortalTimeout(0);  // No timeout - wait forever for WiFi setup
-      bool wifiConfigured = wm.autoConnect("SatoshiPet-Setup");
+      // A network saved earlier (e.g. before an unpair) is tried first;
+      // otherwise the egg says hi and, once a kid picks Hatch me, the setup
+      // portal shows a QR code for a grown-up. Nobody joining for a while
+      // puts the pet to sleep; a press wakes it back at the welcome.
+      bool wifiConfigured = false;
+      if (hasSavedWifi()) {
+        drawPortalStatus("Joining Wi-Fi...", nullptr);
+        wifiStartConnect();
+        while (wifiConnecting) {
+          wifiService();
+          portalScreenTick();
+          delay(50);
+        }
+        wifiConfigured = wifiReady();
+      }
+      while (!wifiConfigured) {
+        runSetupWelcome(display);
+        wifiConfigured = runSetupPortal(setupApName(), SETUP_SLEEP_MS, drawPortalStatus);
+        if (!wifiConfigured) {
+          wifiRadioOff();
+          setupSleepUntilPress(display);
+        }
+      }
       
       if (wifiConfigured && WiFi.status() == WL_CONNECTED) {
         Serial.print(F("WiFi configured and connected: "));
         Serial.println(WiFi.localIP());
+#ifndef WOKWI_SIMULATOR
+        saveWifiFastConnect(WiFi.BSSID(), WiFi.channel());
+#endif
       } else {
         // WiFi setup failed or timed out - show error and restart
         Serial.println(F("WiFi setup failed - restarting..."));
         display.clear();
-        display.setFont(ArialMT_Plain_10);
+        display.setFont(ArialMT_Plain_16);
         display.setTextAlignment(TEXT_ALIGN_CENTER);
-        display.drawString(64, 20, "WiFi Setup Failed");
-        display.drawString(64, 40, "Restarting...");
+        display.drawString(64, 12, "Wi-Fi didn't");
+        display.drawString(64, 30, "connect");
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 52, "Restarting...");
         display.display();
         delay(3000);
         ESP.restart();
       }
     } else {
       // ===== PAIRED DEVICE: Try quick reconnect, offline is OK =====
+      // Fast path pins the cached BSSID/channel; wifiService() falls back to
+      // a full scan and gives up after the connect timeout (radio off).
       Serial.println(F("Device paired - trying quick WiFi reconnect..."));
-      WiFi.mode(WIFI_STA);
-      WiFi.setAutoReconnect(false);
-#ifdef WOKWI_SIMULATOR
-      WiFi.begin("Wokwi-GUEST", "", 6);
-#else
-      WiFi.begin();
-#endif
-      
-      // Wait up to 10 seconds for connection
-      unsigned long wifiStart = millis();
-      while (WiFi.status() != WL_CONNECTED && (millis() - wifiStart) < 10000) {
-        delay(250);
-        yield();
+      wifiStartConnect();
+      while (wifiConnecting) {
+        wifiService();
+        delay(50);
       }
       
-      if (WiFi.status() == WL_CONNECTED) {
+      if (wifiReady()) {
         Serial.print(F("WiFi connected: "));
         Serial.println(WiFi.localIP());
-        // ESP32 modem sleep preserves connectivity while substantially reducing
-        // idle radio power. Interactive UI does not require it to be disabled.
-        WiFi.setSleep(true);
       } else {
         Serial.println(F("WiFi unavailable - continuing offline"));
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
+        wifiRadioOff();
       }
     }
+    if (wifiReady()) {
+      // Max modem sleep keeps the association while the radio idles.
+      WiFi.setSleep(WIFI_PS_MAX_MODEM);
+    }
 
-    // Initialize NTP for real time (for sleep cycle)
-    configTime(-8 * 3600, 0, "pool.ntp.org", "time.nist.gov"); // PST timezone, adjust as needed
-    Serial.println("NTP time sync initiated...");
+    // Initialize NTP with a POSIX TZ (DST-aware); server config may override it.
+    startTimeSync();
 
     initPet("default");
     
@@ -703,12 +1681,8 @@
     setLocalCoins(1000);
 #endif
     
-    // Check for corrupted economy data and clear if needed
-    int pendingCount = getPendingSpendCount();
-    if (pendingCount > 10) {
-      Serial.println("⚠️ Suspicious pending spend count (" + String(pendingCount) + ") - clearing economy data");
-      clearEconomyData();
-    }
+    // (Removed the boot-time wipe when >10 spends were pending: queue entries
+    //  are checksum-verified on load, and 11+ is a normal offline backlog.)
     
     loadPetStats();
     
@@ -735,9 +1709,12 @@
       Serial.println(maskForLog(pairingCode));
       displayPairingCode();
       isPaired = false;
+      lastButtonPress = millis();  // the pairing screen's sleep counts from now
     }
     // Initialize buttons using button_handler module
     initButtons();
+    debounceInit(dbPrg, BUTTON_PIN_PRG);
+    debounceInit(dbExt, BUTTON_PIN_EXTERNAL);
 #ifndef WOKWI_SIMULATOR
     gpio_wakeup_enable((gpio_num_t)BUTTON_PIN_PRG, GPIO_INTR_LOW_LEVEL);
     gpio_wakeup_enable((gpio_num_t)BUTTON_PIN_EXTERNAL, GPIO_INTR_LOW_LEVEL);
@@ -746,8 +1723,10 @@
     
     // Quick battery test before main loop starts
     Serial.println("\n=== Battery Quick Test ===");
+    logBatteryProbe();
     float testVoltage = getBatteryVoltage();
-    Serial.printf("Voltage: %.2f V\n", testVoltage);
+    Serial.printf("Voltage: %.2f V (%s)\n", testVoltage,
+                  testVoltage >= 3.0f ? "battery" : "below 3 V: treating as USB power");
     Serial.println("==========================\n");
     
     // Initialize lastButtonPress to prevent immediate screensaver activation
@@ -770,6 +1749,7 @@
     #endif
     esp_task_wdt_add(NULL);                  // Add current task (main loop)
     Serial.println("🐕 Watchdog initialized (15s timeout)");
+    if (!netWorkerBegin()) Serial.println(F("⚠️ Background network task failed to start"));
 
     Serial.println("Setup complete!");
   }
@@ -784,17 +1764,340 @@
     Serial.println("  coins: " + String(ganamosConfig.coins));
   }
 
+  int cachedBatteryPct = -1; // Cached battery percentage (-1 = not initialized)
+
+  // ===== Server sync, in the background (net_worker.h) =====
+  // The config poll and the uploads (spends, queued scores, game time) go to
+  // the worker task as one batch; loop() keeps drawing the pet and reading the
+  // buttons meanwhile. syncApply() then runs on the main loop with the results.
+  const int SYNC_MAX_SPENDS = 5;
+  const int SYNC_MAX_SCORES = 4;
+  void syncApply(NetBatch *batch);
+
+  void requestSyncSoon() { syncRequested = true; }
+
+  // Hands a sync to the worker. False if it can't go now (try again later).
+  bool startConfigSync() {
+    if (syncInFlight) return true;
+    if (otaBusy()) return false;  // a firmware download is using the connection
+    NetBatch *batch = new NetBatch();
+    batch->kind = NET_KIND_SYNC;
+    batch->onDone = syncApply;
+    batch->token = configGenerationNow();
+    if (!configAddRequest(*batch)) {
+      delete batch;
+      return false;
+    }
+    economyAddSpendRequests(*batch, SYNC_MAX_SPENDS);
+    economyAddScoreRequests(*batch, SYNC_MAX_SCORES);
+    gameTimeAddReport(*batch);
+    // Lighter power save while exchanging data keeps request latency low.
+    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+    if (!netWorkerSubmit(batch)) {
+      delete batch;
+      WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return false;
+    }
+    syncInFlight = true;
+    syncStartedAt = millis();
+    return true;
+  }
+
+  // The sync's results, on the main loop: config, uploads, reconciliation.
+  void syncApply(NetBatch *batch) {
+    syncInFlight = false;
+    unsigned long took = millis() - syncStartedAt;
+    if (took > 3000) Serial.printf("Sync took %lums (in the background)\n", took);
+    // The display may have gone off while the sync ran: the radio goes off
+    // again now, including on early returns and HTTP errors.
+    struct IdleRadioCleanup {
+      bool wasSleeping;
+      ~IdleRadioCleanup() {
+        if (wasSleeping && !otaBusy()) {  // a firmware download keeps it (see loop)
+          wifiRadioOff();
+        }
+      }
+    } radioCleanup{isDisplayOff};
+
+    const NetRequest *configReq = nullptr;
+    for (uint8_t i = 0; i < batch->count; i++) {
+      if (batch->req[i].tag == NET_TAG_CONFIG) configReq = &batch->req[i];
+    }
+    if (!configReq || configReq->code == NET_SKIPPED) {
+      // Cancelled (a game score went first, or the radio was turned off):
+      // again soon, unless the pet is asleep (the next idle poll does it)
+      if (!isDisplayOff) requestSyncSoon();
+      if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return;
+    }
+    ConfigResult configResult = configApplyResponse(*configReq, batch->token);
+
+    // Uploads: each was accepted by the server or not, whatever the config did
+    int synced = economyApplySpendResults(*batch);
+    clearSyncedSpends();  // Persists the synced marks (single NVS write)
+    if (synced > 0) {
+      Serial.println("✅ Synced " + String(synced) + " pending spends");
+    }
+    economyApplyScoreResults(*batch);
+    clearSyncedGameScores();
+    gameTimeApplyReport(*batch);
+
+    if (configResult == CONFIG_STALE) {  // a newer config was applied meanwhile
+      if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return;
+    }
+    bool fetchSuccess = configResult == CONFIG_APPLIED;
+    syncAttempted = true;
+    lastSyncSucceeded = fetchSuccess;
+    syncFailStreak = fetchSuccess ? 0 : syncFailStreak + 1;
+
+    if (!fetchSuccess) {
+      // Only consecutive 404s count toward a reset; any success clears the
+      // counter. A 410 is the server saying this pet was unpaired: reset now.
+      int code = getLastHttpCode();
+      if (code == 404 || code == 410) {
+        consecutiveConfig404s = code == 410 ? CONFIG_404_THRESHOLD : consecutiveConfig404s + 1;
+        if (code == 410) Serial.println(F("⚠️ Server says this pet was unpaired"));
+        else Serial.println("⚠️ Device config 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
+        if (consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
+          Serial.println("⚠️ Device not found after repeated attempts - clearing saved config");
+          clearDeviceConfig();
+          resetBalanceBaseline();
+          isPaired = false;
+          hadSavedConfigOnBoot = false;
+          ganamosConfig.deviceId = "";  // Pair with the new code only
+          generatePairingCode();
+          // Turn display back on (full brightness) to show the pairing code,
+          // and keep the radio on so pairing can complete.
+          if (isDisplayOff) {
+            VextON();
+            delay(100);
+            display.init();
+          }
+          isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
+          radioCleanup.wasSleeping = false;
+          setOLEDContrast(NORMAL_BRIGHTNESS);
+          lastButtonPress = millis();
+          displayPairingCode();
+          Serial.println("New pairing code generated: " + maskForLog(pairingCode));
+          consecutiveConfig404s = 0;
+          return;
+        }
+        Serial.println("⚠️ Checking again shortly before resetting.");
+      }
+      if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
+      return;  // Pet keeps showing cached data
+    }
+
+    consecutiveConfig404s = 0;
+    otaMarkHealthy();  // after an update: this firmware reaches the server, it's good
+    static int lastBalance = ganamosConfig.balance;
+
+    // Sync economy: update local balance from server and sync pending spends
+    int serverCoins = ganamosConfig.coins;
+    int localCoins = getLocalCoins();
+
+    // Check how many pending spends are still unsynced
+    int remainingPending = getPendingSpendCount();
+
+    // After sync attempt, reconcile local balance with server
+    // BUT only trust server if we have NO pending spends - otherwise our offline
+    // spending hasn't been acknowledged by the server yet!
+    // serverCoins was read before this round's spends were synced, so it is
+    // stale whenever we just synced something; reconcile on the next poll.
+    if (synced > 0) {
+      Serial.println("⏳ Spends synced this round - reconciling balance next poll");
+    } else if (serverCoins != localCoins) {
+      int diff = localCoins - serverCoins;
+
+      if (remainingPending > 0) {
+        // DON'T trust server - we have unsynced spends that server doesn't know about
+        Serial.println("⏳ Balance mismatch but " + String(remainingPending) + " pending spends not synced yet");
+        Serial.println("   Local: " + String(localCoins) + ", Server: " + String(serverCoins));
+        Serial.println("   Keeping local balance until spends sync successfully");
+      } else if (diff > 0) {
+        // No pending spends, but local is higher - this shouldn't happen normally
+        // Could be corrupted data, so trust server
+        Serial.println("⚠️ Local balance higher than server by " + String(diff) + " coins (no pending spends)");
+        Serial.println("   This may indicate corrupted data - trusting server balance");
+        setLocalCoins(serverCoins);
+      } else {
+        // Server is higher - user earned coins while offline, safe to update
+        Serial.println("💰 Server balance higher by " + String(-diff) + " coins (earned while offline)");
+        setLocalCoins(serverCoins);
+      }
+    }
+
+    // Apply time-based decay to pet stats
+    applyTimeBasedDecay();
+    lastDecayCheck = millis();
+
+    if (!isDisplayOff) cachedBatteryPct = getBatteryPercentage();  // asleep, readings come out low
+
+    // Preserve the idle state before the celebration renderer wakes us.
+    if (!creditsSupported && ganamosConfig.balance > lastBalance && isScreensaverActive) {
+      wakeForNotification();
+    }
+    lastBalance = ganamosConfig.balance;
+
+    // Check for fix rejection notification. The server keeps sending the
+    // last rejection, so remember which one was shown in flash: otherwise
+    // every reboot or re-flash would show an old rejection again.
+    static String lastSeenRejectionId;
+    static bool rejectionSeenLoaded = false;
+    if (!rejectionSeenLoaded) {
+      Preferences uiPrefs;
+      if (uiPrefs.begin("sp-ui", true)) {
+        lastSeenRejectionId = uiPrefs.getString("seenReject", "");
+        uiPrefs.end();
+      }
+      rejectionSeenLoaded = true;
+      // First run with this firmware: whatever rejection the server reports
+      // now is from before; record it without showing it.
+      if (lastSeenRejectionId.length() == 0 && ganamosConfig.lastRejectionId.length() > 0) {
+        lastSeenRejectionId = ganamosConfig.lastRejectionId;
+        Preferences w;
+        if (w.begin("sp-ui", false)) { w.putString("seenReject", lastSeenRejectionId); w.end(); }
+      }
+    }
+    if (ganamosConfig.lastRejectionId.length() > 0 &&
+        ganamosConfig.lastRejectionId != lastSeenRejectionId) {
+      // New rejection detected!
+      lastSeenRejectionId = ganamosConfig.lastRejectionId;
+      Preferences w;
+      if (w.begin("sp-ui", false)) { w.putString("seenReject", lastSeenRejectionId); w.end(); }
+      triggerRejection(ganamosConfig.rejectionMessage);
+    }
+
+    if (isDisplayOff) {
+      Serial.println("💤💤 Display OFF: Balance=" + String(ganamosConfig.balance) + " Battery=" + String(cachedBatteryPct) + "%");
+    }
+    if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
+    invalidateRender();  // Show fresh data on the next render pass
+  }
+
+  // Serial monitor commands, for checking a pet on the bench. Type a word and
+  // press Enter (any line ending):
+  //   beep  plays a test tone (ignores quiet hours) and prints the buzzer
+  //         pins, the clock and whether it's quiet hours right now
+  static const ToneNote BUZZER_TEST_TONE[] = {{523, 300}, {659, 300}, {784, 300}, {2000, 600}};
+  void serialCommands() {
+    static char buf[16];
+    static uint8_t len = 0;
+    while (Serial.available()) {
+      int c = Serial.read();
+      if (c == '\r' || c == '\n') {
+        buf[len] = '\0';
+        if (len && strcasecmp(buf, "beep") == 0) {
+          time_t nowEpoch = time(nullptr);
+          char when[24] = "not synced yet";
+          if (nowEpoch >= 1600000000) {
+            struct tm tmNow;
+            localtime_r(&nowEpoch, &tmNow);
+            strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tmNow);
+          }
+          Serial.println(F("BEEP: playing C-E-G then a 2 kHz tone (quiet hours ignored)"));
+          Serial.println(F("BEEP: buzzer on GPIO 48 (other lead to GND), or case v2: GPIO 46 with GPIO 45 held low"));
+          int qs, qe;
+          quietHoursRange(qs, qe);
+          Serial.printf("BEEP: local time %s (TZ %s), quiet hours (%d:00-%d:00) %s\n", when,
+                        getenv("TZ") ? getenv("TZ") : "unset", qs, qe, isQuietHours() ? "ON" : "off");
+          // Blocking (1.5 s): also plays from Wi-Fi setup, which runs no sound updates
+          soundPlayBlocking(BUZZER_TEST_TONE, NOTE_COUNT(BUZZER_TEST_TONE), false);
+        } else if (len) {
+          Serial.printf("Unknown command '%s' (try: beep)\n", buf);
+        }
+        len = 0;
+      } else if (len < sizeof(buf) - 1) {
+        buf[len++] = (char)c;
+      }
+    }
+  }
+
+  // Next onboarding step, or after the last one the pet's home screen. A
+  // press chirps; a step moving on by itself is quiet.
+  void advanceOnboarding(bool byButton) {
+    if (onboardingStep < ONBOARDING_STEP_COUNT) {
+      onboardingStep++;
+      if (byButton) playButtonChirp();
+      renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
+    } else {
+      // Last step - complete onboarding
+      onboardingStep = 0;
+      playMenuSelectTone();
+      // Go to normal pet screen
+      int batteryPct = getBatteryPercentage();
+      renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+      // A job that came in during setup shows now
+      releaseHeldNewJob();
+    }
+  }
+
+  // ===== Room invites from pets nearby (game_rooms.h) =====
+  // ESP-NOW listens only while the screen is on and WiFi is up: a dozing
+  // radio misses most packets, so the radio's power save is kept light then.
+  bool inviteListening = false;
+  void serviceRoomInvites() {
+    unsigned long now = millis();
+    bool want = isPaired && !isDisplayOff && onboardingStep == 0 && wifiReady() && hasGameSecret();
+    if (want && !espnowIsInitialized()) {
+      if (espnowInit()) Serial.println(F("Listening for room invites nearby"));
+    } else if (!want && inviteListening && espnowIsInitialized()) {
+      espnowDeinit();
+    }
+    inviteListening = want && espnowIsInitialized();
+    if (!inviteListening) return;
+    static unsigned long sleepSetAt = 0;
+    if (!isScreensaverActive && now - sleepSetAt > 3000) {
+      WiFi.setSleep(WIFI_PS_MIN_MODEM);  // re-applied: a sync sets the deeper one when done
+      sleepSetAt = now;
+    }
+    ESPNowRxPacket pkt;
+    uint8_t budget = ESPNOW_RX_QUEUE_LEN;
+    while (budget-- && espnowReceive(pkt)) {
+      if (pkt.data[0] == MSG_ROOM_INVITE) roomInviteHeard(pkt.data, pkt.len);
+    }
+    if (!roomInviteService()) return;
+    // Checked and real: ask once the pet isn't busy with something else
+    extern bool showMorningSummary;
+    bool busy = inMenuMode || buttonPressed || consumeButtonUntilRelease || notificationActive ||
+                isLowBatteryWarningActive || petWarning || showCelebration || showNewJobNotification ||
+                showMorningSummary || showRejection;
+    if (busy) return;
+    isScreensaverActive = isBitcoinFactsActive = false;  // wakes a dimmed pet
+    setOLEDContrast(NORMAL_BRIGHTNESS);
+    uint8_t game = 0;
+    char roomId[40];
+    bool join = roomInviteAsk(display, game, roomId, sizeof(roomId));
+    lastButtonPress = millis();
+    if (join && gameTimeGate(display)) {
+      // As if picked from Games > Multiplayer > Join a room
+      gameTimeSessionStart();
+      uint8_t exitTo = FRIENDS_EXIT_HOME;
+      applyGameHappinessBonus(runFriendsGame(display, game, &exitTo, roomId));
+      gameTimeSessionEnd();
+      if (gameTimeUp()) gameTimeAfterSession(display);
+      lastButtonPress = millis();
+    }
+    invalidateRender();
+    renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+  }
+
   void loop() {
-    // DISABLED: Watchdog feed causing boot loop
-    // esp_task_wdt_reset();
-      esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
+    esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
+    serialCommands();
+    soundUpdate();
+    serviceNewJobQueue();  // announce queued jobs one at a time
+    serviceCreditQueue();  // then payments that arrived, one at a time
+    wifiService();
+    maybePromptForNewWifi();
+    netWorkerPoll();       // apply a background sync that finished
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
     static bool wifiDisabled = false;
-    if (!wifiDisabled && WiFi.status() != WL_CONNECTED) {
+    if (!wifiDisabled && !wifiConnecting && !netWorkerBusy() && WiFi.status() != WL_CONNECTED) {
       if (WiFi.getMode() != WIFI_OFF) {
         Serial.println(F("Forcing WiFi OFF to prevent blocking"));
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
+        wifiRadioOff();
       }
       wifiDisabled = true;
     }
@@ -802,20 +2105,24 @@
     static unsigned long lastLoopDebug = 0;
     static unsigned long lastLoopTime = 0;
     unsigned long now = millis();
-    if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION) {
+    // (a sats celebration may run longer than a notification while its text scrolls)
+    if (notificationActive && now - notificationStarted >= NOTIFICATION_DURATION && !(showCelebration && now - celebrationStart < celebrationDuration) &&
+        !(showNewJobNotification && now - newJobNotificationStart < newJobDuration) &&
+        !(showMorningSummary && now - morningStart < MORNING_DURATION)) {
       notificationActive = false;
       petWarning = 0;
       isLowBatteryWarningActive = false;
       showCelebration = false;
       showNewJobNotification = false;
+      showMorningSummary = false;
       showRejection = false;
       digitalWrite(RGB_LED, LOW);
       if (notificationReturnToSleep) {
         isDisplayOff = isScreensaverActive = true;
         isBitcoinFactsActive = false;
         VextOFF();
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
+        // A sync still running turns the radio off itself when it's done
+        if (!syncInFlight) wifiRadioOff();
       }
       notificationReturnToSleep = false;
     }
@@ -840,16 +2147,16 @@
       lastLoopDebug = now;
     }
   #endif
-    static int cachedBatteryPct = -1; // Cache battery percentage (-1 = not initialized)
-    static unsigned long lastBatteryCheck = 0;
-    
     // Initialize battery on first loop, then sample at the target-specific cadence.
-    if (cachedBatteryPct < 0 || (now - lastBatteryCheck > BATTERY_CHECK_INTERVAL)) {
+    // Not while the display is off: readings then (between light sleeps) come
+    // out far too low; the next sample after waking catches up.
+    if (cachedBatteryPct < 0 || ((!isDisplayOff || batteryCharging) && now - lastBatteryCheck >= BATTERY_CHECK_INTERVAL)) {
       cachedBatteryPct = getBatteryPercentage();
       lastBatteryCheck = now;
+      logBatteryTrend(now);
       
       // Trigger low battery warning at 10% (only once per charge cycle)
-      if (cachedBatteryPct <= 10 && !lowBatteryAlertPlayed && !isLowBatteryWarningActive) {
+      if (cachedBatteryPct <= 10 && batteryPresent() && !batteryCharging && !lowBatteryAlertPlayed && !isLowBatteryWarningActive) {
         Serial.println("🔋 LOW BATTERY WARNING - waking display to show warning");
         
         wakeForNotification();
@@ -870,37 +2177,41 @@
       }
     }
     
-    // Enter ultra-low-power mode only at 5% (critical battery)
-    // BUT only if user hasn't interacted recently - let normal screensaver flow handle sleep
-    // This ensures button press always wakes device for full timeout period
-    if (cachedBatteryPct <= 5 && !isDisplayOff && !isLowBatteryWarningActive) {
-      // Only force low-power if we've already gone through the screensaver timeout
-      // (i.e., user hasn't pressed a button recently)
-      if (!notificationActive && !inMenuMode && now - lastButtonPress > SCREENSAVER_DISPLAY_OFF_TIMEOUT) {
-        Serial.println("🔋 CRITICAL BATTERY (5%) - entering ultra-low-power mode");
-        isScreensaverActive = true;
-        isDisplayOff = true;
-        VextOFF();
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
-        // Will only wake for button press or poll every 5 minutes
-      }
+    // Empty: sleep before the battery browns the board out (which would
+    // restart it, and Wi-Fi at boot would do it again). Not on USB power with
+    // no battery (reads ~0 V), and not while charging.
+    if (cachedBatteryVoltage >= 2.5f && cachedBatteryVoltage < BATTERY_EMPTY_V && !batteryCharging) {
+      sleepUntilCharged(cachedBatteryVoltage, !isDisplayOff);
     }
-    
+
     // Reset low battery alert flag when battery charged above 20%
     if (cachedBatteryPct > 20) {
       lowBatteryAlertPlayed = false;
     }
     
-    // Multi-stage sleep transition: screensaver → facts → display OFF
-      if (!notificationActive && !inMenuMode && !buttonPressed && !isScreensaverActive && (now - lastButtonPress > SCREENSAVER_TIMEOUT)) {
+    // Unpaired, on the pairing screen: after 10 minutes with no press (time
+    // for a grown-up to scan it and make an account), screen
+    // and radio off (a press wakes it, reconnects and shows the code again;
+    // the pet doesn't check in while asleep, so a stale code can't pair).
+    if (!isPaired && onboardingStep == 0 && !isDisplayOff && !buttonPressed && !syncInFlight &&
+        (now - lastButtonPress > SETUP_PAIR_SLEEP_MS)) {
+      isDisplayOff = true;
+      VextOFF();
+      if (!syncPending && !otaBusy()) wifiRadioOff();
+      Serial.println(F("Pairing screen asleep (press to wake)"));
+    }
+
+    // Multi-stage sleep transition: screensaver → facts → display OFF.
+    // Not while unpaired or onboarding: someone is reading the pairing code
+    // or the intro screens, and setup usually happens on USB power.
+    if (isPaired && onboardingStep == 0 && !notificationActive && !inMenuMode && !buttonPressed && !isScreensaverActive && (now - lastButtonPress > SCREENSAVER_TIMEOUT)) {
       isScreensaverActive = true;
       isBitcoinFactsActive = false;
       isDisplayOff = false;
       setOLEDContrast(DIM_BRIGHTNESS);
-      // Enable WiFi power saving when idle (saves 20-40mA)
-      if (WiFi.status() == WL_CONNECTED) {
-        WiFi.setSleep(true);
+      // Strongest modem sleep while idle (radio stays associated)
+      if (wifiReady()) {
+        WiFi.setSleep(WIFI_PS_MAX_MODEM);
       }
   #ifdef DEBUG_LOGGING
       Serial.println(F("Entering screensaver"));
@@ -908,7 +2219,7 @@
     }
     
     // Briefly show facts before display-off.
-    if (isScreensaverActive && !isBitcoinFactsActive && !isDisplayOff && (now - lastButtonPress > BITCOIN_FACTS_TIMEOUT)) {
+    if (isPaired && isScreensaverActive && !isBitcoinFactsActive && !isDisplayOff && (now - lastButtonPress > BITCOIN_FACTS_TIMEOUT)) {
       isBitcoinFactsActive = true;
       bitcoinFactsStartTime = now;
       
@@ -922,13 +2233,15 @@
     }
     
     // End the idle display period.
-    if (isBitcoinFactsActive && !isDisplayOff && (now - lastButtonPress > SCREENSAVER_DISPLAY_OFF_TIMEOUT)) {
+    if (isPaired && isBitcoinFactsActive && !isDisplayOff && (now - lastButtonPress > SCREENSAVER_DISPLAY_OFF_TIMEOUT)) {
       isDisplayOff = true;
       VextOFF();  // Turn display OFF completely to save power
       
-      // Disconnect WiFi to save significant power
-      WiFi.disconnect(true);
-      WiFi.mode(WIFI_OFF);
+      // Disconnect WiFi to save significant power. A sync that is still
+      // connecting or running turns the radio off itself when it finishes.
+      if (!syncPending && !syncInFlight && !otaBusy()) {
+        wifiRadioOff();
+      }
   #ifdef DEBUG_LOGGING
       Serial.println(F("Display OFF, WiFi OFF (power saving)"));
   #endif
@@ -943,41 +2256,53 @@
     sectionStart = millis();
     
     if (!isPaired) {
-      // Check every 5 seconds if we're now paired
-      if (now - lastUpdate > 5000) {
+      // Check every 7 seconds if we're now paired (the server allows a pet
+      // 10 config requests a minute; every 5 s ran into its limit)
+      if (now - lastUpdate > 7000) {
         lastUpdate = now;
         
-        extern int getLastHttpCode();
-        bool fetchSuccess = fetchGanamosConfig();
-        
-        if (fetchSuccess) {
+        if (!wifiReady()) {
+          // Connect in the background; the next 5 s tick fetches once we have an IP.
+          wifiRequestConnect(now);
+        } else if (fetchGanamosConfig()) {
           isPaired = true;
           saveDeviceConfig(); // SAVE TO FLASH!
+          // A pet paired before this build may have dimmed on the code screen
+          isScreensaverActive = isBitcoinFactsActive = false;
+          setOLEDContrast(NORMAL_BRIGHTNESS);
           Serial.println("Successfully paired and saved to flash memory!");
+          resetBalanceBaseline();  // this account's balance isn't "earned" sats
           consecutiveConfig404s = 0;
+          lastUpdate = millis();  // that was a full config fetch: no second one straight away
           
-          display.clear();
-          display.setFont(ArialMT_Plain_10);
-          display.setTextAlignment(TEXT_ALIGN_CENTER);
-          display.drawString(64, 20, "Connected!");
-          display.drawString(64, 35, ganamosConfig.petName);
-          display.display();
-          delay(2000);
+          // The egg hatches, then "<name> Connected!", the pet hopping for
+          // joy, lights and a tune
+          if (isDisplayOff) {
+            VextON();
+            delay(100);
+            display.init();
+            isDisplayOff = false;
+          }
+          playHatchAnimation(display);
+          showPetConnected(display, ganamosConfig.petName);
           
           // Start onboarding flow
           onboardingStep = 1;
+          onboardingBegin();
+          lastButtonPress = millis();
+          invalidateRender();
           renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
+          return;
         } else {
           // Check if we got a 404 - only regenerate if we had saved config that's now invalid
           // If we're starting fresh (no saved config), 404 is expected - don't regenerate code
           static bool hasHandledSavedConfig404 = false;
-          bool got404 = (getLastHttpCode() == 404);
+          bool gotUnpaired = (getLastHttpCode() == 410);  // server: this pet was unpaired
+          bool got404 = gotUnpaired || (getLastHttpCode() == 404);
 
           if (got404) {
-            consecutiveConfig404s++;
+            consecutiveConfig404s = gotUnpaired ? CONFIG_404_THRESHOLD : consecutiveConfig404s + 1;
             Serial.println("⚠️ Pairing fetch returned 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
-          } else {
-            consecutiveConfig404s = 0;
           }
           
           if (got404 && hadSavedConfigOnBoot && !hasHandledSavedConfig404 && consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
@@ -988,19 +2313,15 @@
             generatePairingCode(); // Generate new pairing code
             Serial.println("New pairing code generated: " + maskForLog(pairingCode));
             hasHandledSavedConfig404 = true;
-            displayPairingCode();
             consecutiveConfig404s = 0;
+          } else if (!got404) {
+            Serial.println("Connection failed (not 404) - keeping pairing code");
           } else {
-            // Either no 404, or no saved config (expected), or already handled
-            // Just show the current pairing code (keep it static)
-            if (!got404) {
-              Serial.println("Connection failed (not 404) - keeping pairing code");
-            } else {
-              Serial.println("Not paired yet - waiting for user to pair (pairing code static)");
-            }
-            displayPairingCode();
+            Serial.println("Not paired yet - waiting for user to pair (pairing code static)");
           }
         }
+        // Keep the (static) pairing code on screen
+        displayPairingCode();
       }
     } else {
       // Debug timing checkpoint
@@ -1013,7 +2334,7 @@
       
       // Debug: Print state flags
       static unsigned long lastStateLog = 0;
-      if (millis() - lastStateLog > 10000) {
+      if (!isDisplayOff && millis() - lastStateLog > 10000) {
         Serial.print(F("State: menu="));
         Serial.print(inMenuMode);
         Serial.print(F(" scrsvr="));
@@ -1025,230 +2346,46 @@
         lastStateLog = millis();
       }
       
-      // Normal operation - fetch data less frequently during screensaver to save power
-      unsigned long configuredInterval = ganamosConfig.pollInterval > 0
-        ? (unsigned long)ganamosConfig.pollInterval
-        : DEFAULT_UPDATE_INTERVAL;
-      configuredInterval = max(configuredInterval, MIN_UPDATE_INTERVAL);
-      unsigned long updateInterval = isScreensaverActive ? 300000UL : configuredInterval;
+      // Normal operation - poll less often while idle to save power
+      unsigned long updateInterval = currentPollIntervalMs();
 #ifdef WOKWI_SIMULATOR
       // Keep simulator tests deterministic and completely separate from the live API.
       updateInterval = 0xFFFFFFFFUL;
 #endif
       
-      if (now - lastUpdate > updateInterval) {
+      if (!syncPending && !syncInFlight && (syncRequested || now - lastUpdate > updateInterval)) {
+        bool scheduled = !syncRequested;
+        syncRequested = false;
         lastUpdate = now;
-        unsigned long fetchStart = millis();
-        // Always restore idle radio state, including early returns and HTTP errors.
-        struct IdleRadioCleanup {
-          bool wasSleeping;
-          ~IdleRadioCleanup() {
-            if (wasSleeping) {
-              WiFi.disconnect(true);
-              WiFi.mode(WIFI_OFF);
-            }
-          }
-        } radioCleanup{isDisplayOff};
-        
-        // Reconnect and fetch in this same cycle; never leave the radio waiting
-        // for the next five-minute poll after a successful connection.
-        if (WiFi.status() != WL_CONNECTED) {
-          unsigned long backoffDelay = getWifiBackoffDelay();
-          
-          // Check if enough time has passed since last attempt
-          if (now - lastWifiReconnectAttempt < backoffDelay) {
-            // Not time yet - just skip this fetch cycle
-            return;
-          }
-          
-          wifiReconnectAttempts++;
-          lastWifiReconnectAttempt = now;
-          
-          Serial.print(F("📶 WiFi reconnect attempt #"));
-          Serial.print(wifiReconnectAttempts);
-          Serial.print(F(" (next in "));
-          Serial.print(getWifiBackoffDelay() / 1000);
-          Serial.println(F("s)"));
-          
-          // After many failures, suggest config portal
-          if (wifiReconnectAttempts >= WIFI_MAX_QUICK_RETRIES && wifiReconnectAttempts % 5 == 0) {
-            Serial.println(F("💡 Tip: Hold PRG button 5 seconds to enter WiFi setup"));
-          }
-          
-          WiFi.mode(WIFI_STA);
-          WiFi.begin();  // Try with saved credentials
-          
-          // Wait briefly to see if connection starts
-          unsigned long wifiWaitStart = millis();
-          while (WiFi.status() != WL_CONNECTED && millis() - wifiWaitStart < 3000) {
-            delay(100);
-            yield();
-          }
-          
-          if (WiFi.status() == WL_CONNECTED) {
-            Serial.println(F("✅ WiFi reconnected!"));
-            wifiReconnectAttempts = 0;
-            WiFi.setSleep(true);
-          } else {
-            Serial.println(F("❌ WiFi reconnect failed"));
-            WiFi.disconnect(true);
-            WiFi.mode(WIFI_OFF);  // Turn off to save power between attempts
-            lastSyncSucceeded = false;
-            return;
-          }
-        } else {
-          // Connected - reset retry counter
-          if (wifiReconnectAttempts > 0) {
-            wifiReconnectAttempts = 0;
-            Serial.println(F("✅ WiFi connection restored"));
-          }
+        if (scheduled && !isPaired && isDisplayOff) {
+          // Unpaired and asleep: nobody can be reading the code
+        } else if (scheduled && isScreensaverActive && isQuietHours()) {
+          // Nobody is looking and sounds are muted: skip idle polls overnight.
+          Serial.println(F("💤 Quiet hours - skipping idle poll"));
+        } else if (wifiReady() || wifiRequestConnect(now)) {
+          // Runs below as soon as we have an IP; never blocks waiting for WiFi.
+          syncPending = true;
         }
-        
-        extern int getLastHttpCode();
-        bool fetchSuccess = fetchGanamosConfig();
-        lastSyncSucceeded = fetchSuccess;
-        
-        // Log fetch timing
-        unsigned long fetchTime = millis() - fetchStart;
-        if (fetchTime > 100) {
-          Serial.print(F("SLOW FETCH: "));
-          Serial.print(fetchTime);
-          Serial.println(F("ms"));
-        }
-        
-        // If we got a 404, the saved pairing code is invalid - clear config and reset
-        if (!fetchSuccess) {
-          if (getLastHttpCode() == 404) {
-            consecutiveConfig404s++;
-            Serial.println("⚠️ Device config 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
-            if (consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
-              Serial.println("⚠️ Device not found after repeated attempts - clearing saved config");
-              clearDeviceConfig();
-              isPaired = false;
-              generatePairingCode();
-              // Turn display back on to show pairing code
-              VextON();
-              delay(100);
-              display.init();
-              displayPairingCode();
-              Serial.println("New pairing code generated: " + maskForLog(pairingCode));
-              consecutiveConfig404s = 0;
-              return; // Skip to next loop iteration
-            } else {
-              Serial.println("⚠️ Waiting for additional 404s before resetting.");
-            }
-          } else {
-            consecutiveConfig404s = 0;
-          }
-          // Don't return here - continue to button handling below
-        }
-        
-        consecutiveConfig404s = 0;
+      }
 
-        if (fetchSuccess) {
-          static int lastBalance = ganamosConfig.balance;
-          
-          // Sync economy: update local balance from server and sync pending spends
-          extern int getLocalCoins();
-          extern void setLocalCoins(int coins);
-          extern int syncPendingSpends();
-          extern void clearSyncedSpends();
-          extern int getPendingSpendCount();
-          
-          int serverCoins = ganamosConfig.coins;
-          int localCoins = getLocalCoins();
-          
-          // Sync pending spends FIRST before reconciling balance
-          int synced = syncPendingSpends();
-          if (synced > 0) {
-            Serial.println("✅ Synced " + String(synced) + " pending spends");
-            clearSyncedSpends();
-          }
-          
-          // Check how many pending spends are still unsynced
-          int remainingPending = getPendingSpendCount();
-          
-          // After sync attempt, reconcile local balance with server
-          // BUT only trust server if we have NO pending spends - otherwise our offline
-          // spending hasn't been acknowledged by the server yet!
-          if (serverCoins != localCoins) {
-            int diff = localCoins - serverCoins;
-            
-            if (remainingPending > 0) {
-              // DON'T trust server - we have unsynced spends that server doesn't know about
-              Serial.println("⏳ Balance mismatch but " + String(remainingPending) + " pending spends not synced yet");
-              Serial.println("   Local: " + String(localCoins) + ", Server: " + String(serverCoins));
-              Serial.println("   Keeping local balance until spends sync successfully");
-              // Don't call setLocalCoins - keep local balance as-is
-            } else if (diff > 0) {
-              // No pending spends, but local is higher - this shouldn't happen normally
-              // Could be corrupted data, so trust server
-              Serial.println("⚠️ Local balance higher than server by " + String(diff) + " coins (no pending spends)");
-              Serial.println("   This may indicate corrupted data - trusting server balance");
-              setLocalCoins(serverCoins);
-            } else {
-              // Server is higher - user earned coins while offline, safe to update
-              Serial.println("💰 Server balance higher by " + String(-diff) + " coins (earned while offline)");
-              setLocalCoins(serverCoins);
-            }
-          }
-          
-          // Apply time-based decay to pet stats
-          extern void applyTimeBasedDecay();
-          applyTimeBasedDecay();
-          
-          updatePetMood(ganamosConfig.btcPrice, ganamosConfig.balance);
-          cachedBatteryPct = getBatteryPercentage(); // Update cached battery value
-          
-          // Preserve the idle state before the celebration renderer wakes us.
-          if (ganamosConfig.balance > lastBalance && isScreensaverActive) {
-            wakeForNotification();
-          }
-          lastBalance = ganamosConfig.balance;
-
-          // Check for fix rejection notification
-          static String lastSeenRejectionId = "";
-          if (ganamosConfig.lastRejectionId.length() > 0 && 
-              ganamosConfig.lastRejectionId != lastSeenRejectionId) {
-              // New rejection detected!
-              lastSeenRejectionId = ganamosConfig.lastRejectionId;
-              triggerRejection(ganamosConfig.rejectionMessage);
-              }
-          
-          // Render based on power saving mode
-          if (isDisplayOff) {
-            // Display is completely OFF - just log (maximum power saving)
-            // DO NOT RENDER - display is powered off
-            Serial.println("💤💤 Display OFF: Balance=" + String(ganamosConfig.balance) + " Battery=" + String(cachedBatteryPct) + "%");
-          } else if (isLowBatteryWarningActive) {
-            // Low battery warning shares the brief notification timeout
-            renderLowBatteryWarning(display, cachedBatteryPct);
-          } else if (isBitcoinFactsActive && !isDisplayOff) {
-            // Bitcoin facts mode - rotate through 3 facts (20 seconds each)
-            unsigned long timeInFacts = now - bitcoinFactsStartTime;
-            int factSlot = (timeInFacts / 20000) % 3; // 0, 1, or 2
-            renderBitcoinFact(display, bitcoinFactsForSession[factSlot]);
-          } else if (isScreensaverActive && !isDisplayOff) {
-            // Animated screensaver - render it (only if display is ON and not turned off)
-            renderScreensaver(display, ganamosConfig.balance);
-            Serial.println("💤 Screensaver: Balance=" + String(ganamosConfig.balance) + " Battery=" + String(cachedBatteryPct) + "%");
-          } else if (onboardingStep > 0) {
-            // Onboarding active - render current step (don't overwrite with pet)
-            renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
-          } else {
-            // Normal mode - render pet
-            renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, cachedBatteryPct);
-            // Log battery voltage for debugging
-            Serial.println("Battery: " + String(getBatteryVoltage(), 2) + "V (" + String(cachedBatteryPct) + "%)");
-          }
+      if (syncPending) {
+        // The sync runs in the background (net_worker.h), so it no longer
+        // waits for a pause in button presses or an announcement to end.
+        if (wifiReady()) {
+          // The worker may be busy with a game score: then try on a later pass
+          if (startConfigSync() || !netWorkerBusy()) syncPending = false;
+        } else if (!wifiConnecting) {
+          // Connect attempt gave up (radio already turned off by wifiService)
+          syncPending = false;
+          syncAttempted = true;
+          lastSyncSucceeded = false;
+          syncFailStreak++;
+          Serial.println(F("❌ WiFi reconnect failed - sync skipped"));
         }
-        // If fetch failed, just continue - pet will show with cached data
       }
       
       // Apply decay even when offline (every minute)
-      static unsigned long lastDecayCheck = 0;
-      if (now - lastDecayCheck > 60000) { // Check every minute
-        extern void applyTimeBasedDecay();
+      if (now - lastDecayCheck >= DECAY_CHECK_INTERVAL_MS) {
         applyTimeBasedDecay();
         lastDecayCheck = now;
       }
@@ -1266,64 +2403,85 @@
         }
       }
 
-      // Keep updating the display based on current mode
-      extern bool showCelebration;
-      extern bool showNewJobNotification;
-      extern unsigned long newJobNotificationStart;
-      extern const unsigned long NEW_JOB_NOTIFICATION_DURATION;
-      extern void renderNewJobNotification(SSD1306Wire &display);
-      extern bool showRejection;
-      extern unsigned long rejectionStart;
-      extern void renderRejection(SSD1306Wire &display);
-      
+      // Check if the sats celebration should end (its light off with it)
+      if (showCelebration && (millis() - celebrationStart >= celebrationDuration)) {
+        showCelebration = false;
+        digitalWrite(RGB_LED, LOW);
+      }
+
+      // Check if the morning summary should end
+      if (showMorningSummary && (millis() - morningStart >= MORNING_DURATION)) {
+        showMorningSummary = false;
+        digitalWrite(RGB_LED, LOW);
+      }
+
       // Check if new job notification should end
-      if (showNewJobNotification && (millis() - newJobNotificationStart >= NEW_JOB_NOTIFICATION_DURATION)) {
+      if (showNewJobNotification && (millis() - newJobNotificationStart >= newJobDuration)) {
         showNewJobNotification = false;
         digitalWrite(RGB_LED, LOW);
       }
 
-      // NEW: Check if rejection notification should end (5 seconds)
+      // Check if rejection notification should end (5 seconds)
       if (showRejection && (millis() - rejectionStart >= 5000)) {
         showRejection = false;
         digitalWrite(RGB_LED, LOW);
       }
       
-      // Menu mode is handled separately in button handling section
-      if (!inMenuMode) {
+      // Menu mode is handled separately in button handling section.
+      // Each screen redraws only when its content key changes, on a slow
+      // self-heal refresh (static screens) or at ~8 fps (animated screens).
+      if (!inMenuMode && !homeHoldUi) {
         unsigned long renderStart = millis();
         if (isDisplayOff) {
           // Display is completely OFF - no rendering needed (maximum power saving)
-          // Just skip rendering entirely
         } else if (isLowBatteryWarningActive) {
-          renderLowBatteryWarning(display, cachedBatteryPct);
+          if (renderDue(renderKey(SCREEN_LOW_BATTERY, cachedBatteryPct), now, 250)) {  // the charge blinks
+            renderLowBatteryWarning(display, cachedBatteryPct);
+          }
         } else if (petWarning) {
-          if (petWarning == 3) renderDeathWarning(display, ganamosConfig.petName);
-          else if (petWarning == 1) renderHungerWarning(display, ganamosConfig.petName, petStats.fullness);
-          else renderSadnessWarning(display, ganamosConfig.petName, petStats.happiness);
+          int value = petWarning == 1 ? petStats.fullness : petStats.happiness;
+          if (renderDue(renderKey(SCREEN_PET_WARNING, ((uint32_t)petWarning << 8) | (value & 0xFF)), now, ANIMATED_FRAME_MS)) {
+            if (petWarning == 3) renderDeathWarning(display, ganamosConfig.petName);
+            else if (petWarning == 1) renderHungerWarning(display, ganamosConfig.petName, petStats.fullness);
+            else renderSadnessWarning(display, ganamosConfig.petName, petStats.happiness);
+          }
+        } else if (showMorningSummary) {
+          if (renderDue(renderKey(SCREEN_NEW_JOB, 1), now, ANIMATED_FRAME_MS)) {
+            renderMorningSummary(display);
+          }
         } else if (showNewJobNotification) {
-          // New job notification takes priority
-          renderNewJobNotification(display);
+          // New job notification takes priority (animated)
+          if (renderDue(renderKey(SCREEN_NEW_JOB, 0), now, ANIMATED_FRAME_MS)) {
+            renderNewJobNotification(display);
+          }
         } else if (showRejection) {
-          // NEW: Rejection notification
-          renderRejection(display);
+          if (renderDue(renderKey(SCREEN_REJECTION, 0), now, ANIMATED_FRAME_MS)) {
+            renderRejection(display);
+          }
         } else if (isBitcoinFactsActive) {
           unsigned long timeInFacts = now - bitcoinFactsStartTime;
           int factSlot = (timeInFacts / 20000) % 3;
-          renderBitcoinFact(display, bitcoinFactsForSession[factSlot]);
+          int fact = bitcoinFactsForSession[factSlot];
+          // Animated: about 8 frames a second
+          if (renderDue(renderKey(SCREEN_FACT, ((uint32_t)factSlot << 16) | (fact & 0xFFFF)), now, ANIMATED_FRAME_MS)) {
+            renderBitcoinFact(display, fact);
+          }
         } else if (isScreensaverActive) {
-          if (!isDisplayOff) {
-            static unsigned long lastScreensaverUpdate = 0;
-            if (now - lastScreensaverUpdate > 500) {
-              renderScreensaver(display, ganamosConfig.balance);
-              lastScreensaverUpdate = now;
-            }
+          if (renderDue(renderKey(SCREEN_SCREENSAVER, 0), now, 500)) {
+            renderScreensaver(display, ganamosConfig.balance);
           }
         } else if (showCelebration) {
-          renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, cachedBatteryPct);
+          if (renderDue(renderKey(SCREEN_CELEBRATION, 0), now, ANIMATED_FRAME_MS)) {
+            renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, cachedBatteryPct);
+          }
         } else if (onboardingStep > 0) {
-          // Onboarding active - don't overwrite, let button handler manage it
-          // Optionally re-render to keep it on screen:
-          renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
+          // Onboarding active: a press moves it on (button handler); otherwise
+          // each step moves on by itself once its animation has played
+          if (onboardingStepFinished(onboardingStep)) {
+            advanceOnboarding(false);
+          } else if (renderDue(renderKey(SCREEN_ONBOARDING, onboardingStep), now, ANIMATED_FRAME_MS)) {
+            renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
+          }
         } else {
           // Normal mode
           static unsigned long lastDisplayUpdate = 0;
@@ -1332,19 +2490,26 @@
           static int lastDisplayedHappiness = -1;
           static int lastDisplayedBattery = -1;
           
-          extern int getLocalCoins();
           int currentCoins = getLocalCoins();
           bool dataChanged = (currentCoins != lastDisplayedCoins ||
                             petStats.fullness != lastDisplayedFullness ||
                             petStats.happiness != lastDisplayedHappiness ||
                             cachedBatteryPct != lastDisplayedBattery);
+          const uint32_t petKey = renderKey(SCREEN_PET, 0);
+          bool screenChanged = lastRenderKey != petKey;
           
           // One frame per second keeps the pet feeling alive while halving idle
           // OLED transfers compared with the previous 500 ms refresh cadence.
-          bool animationUpdate = (now - lastDisplayUpdate > 1000);
+          // While syncing, refresh faster so the "..." indicator animates.
+          // While the pet plays a gesture or eats, redraw every 200 ms so no
+          // frame is skipped; otherwise once a second (the breath bob).
+          unsigned long frameMs = petAnimating() ? 200UL : ((syncPending || syncInFlight || wifiConnecting) ? 400UL : 1000UL);
+          bool animationUpdate = (now - lastDisplayUpdate >= frameMs);
           
-          if (dataChanged || animationUpdate) {
+          if (dataChanged || animationUpdate || screenChanged) {
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, cachedBatteryPct);
+            lastRenderKey = petKey;
+            lastRenderAt = now;
             lastDisplayUpdate = now;
             lastDisplayedCoins = currentCoins;
             lastDisplayedFullness = petStats.fullness;
@@ -1368,9 +2533,11 @@
       Serial.println(F("ms"));
     }
     
-    // Handle button presses
-    bool prgButtonState = digitalRead(BUTTON_PIN_PRG) == LOW;
-    bool externalButtonState = digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
+    serviceRoomInvites();
+
+    // Handle button presses (debounced levels; long-press timing unchanged)
+    bool prgButtonState, externalButtonState;
+    readButtons(prgButtonState, externalButtonState);
     bool currentButtonState = prgButtonState || externalButtonState;
 
     if (consumeButtonUntilRelease) {
@@ -1384,6 +2551,7 @@
       lastButtonPress = millis();
       notificationActive = notificationReturnToSleep = false;
       petWarning = 0;
+      invalidateRender();
       if (prgButtonState && externalButtonState) {
         lastButtonSource = BUTTON_SOURCE_BOTH;
         Serial.println(F("Both buttons pressed"));
@@ -1413,9 +2581,23 @@
       
       // Dismiss new job notification on any button press
       extern bool showNewJobNotification;
-      if (showNewJobNotification && !inMenuMode) {
+      if ((showNewJobNotification || showMorningSummary) && !inMenuMode) {
+        bool openJobs = showMorningSummary;  // "Good morning" press goes straight to Jobs
         showNewJobNotification = false;
+        showMorningSummary = false;
         digitalWrite(RGB_LED, LOW);
+        if (openJobs) {
+          soundStop();
+          playMenuSelectToneBlocking();
+          // The press that got us here is still down: the jobs list ignores
+          // it until release, so it can't also count as a tap there.
+          holdPressSwallow();
+          if (!wifiReady()) {
+            drawPortalStatus("Joining Wi-Fi...", nullptr);
+            wifiEnsureConnected(WIFI_CONNECT_TIMEOUT_MS + WIFI_FAST_CONNECT_TIMEOUT_MS);
+          }
+          handleJobsMenu(display);
+        }
         // Force immediate display update
         int batteryPct = getBatteryPercentage();
         renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
@@ -1439,19 +2621,32 @@
           display.setFont(ArialMT_Plain_10);
           display.setTextAlignment(TEXT_ALIGN_LEFT);
           
-          // Start WiFi reconnection in background (non-blocking)
-          if (WiFi.status() != WL_CONNECTED) {
+          // Start WiFi reconnection in background (non-blocking). A due poll
+          // waits for this connect instead of issuing its own WiFi.begin().
+          if (!wifiReady() && !wifiConnecting) {
             Serial.println(F("Starting WiFi reconnection..."));
-            WiFi.mode(WIFI_STA);
-            WiFi.begin();  // Uses saved credentials, connects in background
+            lastWifiReconnectAttempt = millis();
+            wifiStartConnect();
           }
         }
+        // Refresh right away on wake (the screen shows "..." meanwhile) so
+        // new sats and jobs appear without waiting for the next poll.
+        // Unpaired too: the server must see the pet to accept its code
+        if (!syncPending && !syncInFlight && (wifiReady() || wifiConnecting)) {
+          lastUpdate = millis();
+          syncPending = true;
+          syncAttempted = false;
+        }
         // Button handling is local, so modem sleep can remain enabled after wake.
-        if (WiFi.status() == WL_CONNECTED) WiFi.setSleep(true);
+        if (wifiReady()) WiFi.setSleep(WIFI_PS_MAX_MODEM);
         isDisplayOff = false;
         setOLEDContrast(NORMAL_BRIGHTNESS);
-        int batteryPct = getBatteryPercentage();
-        renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+        if (isPaired) {
+          int batteryPct = getBatteryPercentage();
+          renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+        } else {
+          displayPairingCode();
+        }
         Serial.println(F("Wake complete"));
         
         buttonPressed = false;
@@ -1461,9 +2656,43 @@
       }
     }
     
-    if (!currentButtonState && buttonPressed) {
-      unsigned long pressDuration = millis() - buttonPressTime;
+    // Home screen with no Wi-Fi: a hold sets up a new network. The line
+    // fills while it's held, then the screen says what letting go does, so
+    // it's clear it worked before the button comes up. (It still acts on
+    // release, so the 10 s factory-reset hold keeps working.)
+    if (buttonPressed && currentButtonState && !inMenuMode && isPaired && onboardingStep == 0 &&
+        !isDisplayOff && !isScreensaverActive && !isBitcoinFactsActive && !showNewJobNotification &&
+        !showMorningSummary && !isLowBatteryWarningActive && WiFi.status() != WL_CONNECTED && wifiLastConnectFailed) {
+      unsigned long held = millis() - buttonPressTime;
+      if (held >= 250 && held < VERY_LONG_PRESS) {
+        homeHoldUi = true;
+        if (held < HOLD_PRESS_MIN) {
+          drawHoldBar(display, held);
+        } else {
+          static unsigned long drawnAt = 0;
+          if (millis() - drawnAt >= 200) {
+            drawnAt = millis();
+            drawPortalStatus("Let go to join", "a new Wi-Fi");
+          }
+        }
+      }
+    }
+
+    // In the menu a hold counts as soon as the line fills, without waiting
+    // for release; the rest of that press is ignored. Elsewhere (home screen)
+    // presses are still measured on release, so the 10 s factory-reset hold
+    // and the WiFi-setup hold stay reachable.
+    bool menuHoldReached = buttonPressed && currentButtonState && inMenuMode &&
+                           onboardingStep == 0 &&
+                           millis() - buttonPressTime >= HOLD_PRESS_MIN;
+    if ((!currentButtonState && buttonPressed) || menuHoldReached) {
+      unsigned long pressDuration = menuHoldReached ? HOLD_PRESS_MIN : millis() - buttonPressTime;
       buttonPressed = false;
+      if (menuHoldReached) {
+        consumeButtonUntilRelease = true;
+        holdPressSwallow();     // nested screens ignore this press too
+        holdHintsNoteHold();
+      }
       ButtonSource triggeredSource = lastButtonSource;
       lastButtonSource = BUTTON_SOURCE_NONE;
 
@@ -1471,6 +2700,10 @@
       bool isHoldPress = (pressDuration >= HOLD_PRESS_MIN) && !isVeryLongPress;
       bool isShortPress = pressDuration <= SHORT_PRESS_MAX;
       
+      if (homeHoldUi) {
+        homeHoldUi = false;
+        invalidateRender();
+      }
       Serial.print(F("Button released - duration: "));
       Serial.print(pressDuration);
       Serial.println(F("ms"));
@@ -1487,28 +2720,15 @@
 
 // Handle onboarding navigation
       if (onboardingStep > 0) {
-        if (isShortPress) {
-          if (onboardingStep < 4) {
-            // Advance to next step
-            onboardingStep++;
-            playButtonChirp();
-            renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
-          } else {
-            // Last step - complete onboarding
-            onboardingStep = 0;
-            playMenuSelectTone();
-            // Go to normal pet screen
-            int batteryPct = getBatteryPercentage();
-            renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
-          }
-        }
+        if (isShortPress) advanceOnboarding(true);
         return; // Don't process other button actions during onboarding
       }
 
       if (inMenuMode) {
         if (isHoldPress) {
           int selectedOption = currentMenuOption;
-          playMenuSelectTone();
+          if (selectedOption == 3) playMenuSelectToneBlocking();  // Jobs screen blocks
+          else playMenuSelectTone();
           inMenuMode = false;
           currentMenuOption = 0;
 
@@ -1517,66 +2737,114 @@
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
           } else if (selectedOption == 1) {
-            bool inGameMenu = true;
-            int selectedGame = 0;
-            unsigned long lastGameInput = millis();
-
-            auto renderGameMenu = [&]() {
-              const char* gameOptions[] = {"Flappy Pet", "Pickle Practice", "Multiplayer", "Back"};
-              display.clear();
-              display.setFont(ArialMT_Plain_10);
-              display.setTextAlignment(TEXT_ALIGN_LEFT);
-              display.drawString(0, 0, "Choose game");
-              display.drawLine(0, 12, 127, 12);
-              for (int i = 0; i < 4; i++) {
-                display.drawString(4, 15 + i * 12,
-                  String(i == selectedGame ? "> " : "  ") + gameOptions[i]);
-              }
-              display.display();
-            };
-            renderGameMenu();
-
-            while (inGameMenu && millis() - lastGameInput < 30000) {
-              bool gameButtonDown = digitalRead(BUTTON_PIN_PRG) == LOW ||
-                                    digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-              if (gameButtonDown && !buttonPressed) {
-                buttonPressed = true;
-                buttonPressTime = millis();
-              }
-              if (!gameButtonDown && buttonPressed) {
-                unsigned long duration = millis() - buttonPressTime;
-                buttonPressed = false;
-                lastGameInput = millis();
-                lastButtonPress = lastGameInput;
-                if (duration <= SHORT_PRESS_MAX) {
-                  selectedGame = (selectedGame + 1) % 4;
-                  playButtonChirp();
-                  renderGameMenu();
-                } else if (duration >= HOLD_PRESS_MIN && duration < VERY_LONG_PRESS) {
-                  playMenuSelectTone();
-                  inGameMenu = false;
-                  if (selectedGame == 0) {
-                    handleLightningGame(display);
-                  } else if (selectedGame == 1) {
-                    handlePickleballPractice(display);
-                  } else if (selectedGame == 2) {
-#ifdef WOKWI_SIMULATOR
-                    display.clear();
-                    display.setTextAlignment(TEXT_ALIGN_CENTER);
-                    display.drawString(64, 22, "Multiplayer needs");
-                    display.drawString(64, 38, "physical devices");
-                    display.display();
-                    delay(1800);
-#else
-                    handlePickleballGame(display);
-#endif
-                  }
+            static const char* const GAME_OPTIONS[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Back"};
+            static const char* const MODE_OPTIONS[] = {"Solo", "Multiplayer", "Back"};
+            static const uint8_t GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER};
+            // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
+            // level; Back on the game list (or a menu timing out) goes home.
+            // After a solo game: "Play again" (the same game) or "All games"
+            // (the game list). Back on the Multiplayer menu returns to its Solo /
+            // Multiplayer list; Leave after a game with friends returns to
+            // the game list; a menu left to time out goes home.
+            bool goHome = false;
+            int game = 0, mode = 0;  // where each menu's cursor starts
+            while (!goHome) {
+              // Game time: checked each time the game list opens, never mid-round
+              if (!gameTimeGate(display)) break;
+              String gameTitle = gameTimeLimited() ? "Games: " + gameTimeLeftLabel() : String("Choose game");
+              game = runListMenu(gameTitle.c_str(), GAME_OPTIONS, 4, game);
+              if (game < 0) break;
+              mode = 0;
+              while (true) {
+                // Same choice for every game: play alone, or a room with friends
+                int pick = runListMenu(GAME_OPTIONS[game], MODE_OPTIONS, 3, mode);
+                if (pick == LIST_BACK) break;  // up to the game list
+                if (pick < 0) { goHome = true; break; }
+                mode = pick;
+                // Flappy Pet and Sat Catcher alone: how hard? (Picked once;
+                // Play again keeps it, and the cursor starts on the last pick)
+                if (mode == 0 && game != 1) {
+                  static const char* const DIFF_OPTIONS[] = {"Easy", "Medium", "Hard", "Back"};
+                  extern void setGameDifficulty(uint8_t level);
+                  extern uint8_t gameDifficulty();
+                  int diff = runListMenu(GAME_OPTIONS[game], DIFF_OPTIONS, 4, gameDifficulty());
+                  if (diff == LIST_BACK) continue;     // back to Solo / Multiplayer
+                  if (diff < 0) { goHome = true; break; }
+                  setGameDifficulty((uint8_t)diff);
                 }
+                playMenuSelectToneBlocking();  // Games run their own blocking loops
+                bool backToMenu = false;
+                bool toGameList = false;
+                gameTimeSessionStart();
+                if (mode == 0) {
+                  // Solo: each applies its own happiness and leaderboard
+                  static const char* const AFTER_OPTIONS[] = {"Play again", "All games"};
+                  bool firstRound = true;
+                  while (true) {
+                    bool played;
+                    char title[24];
+                    if (game == 1) {
+                      // Costs coins like every game; charged once the rally
+                      // has started (nobody pressing Ready costs nothing)
+                      extern void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available);
+                      if (getLocalCoins() < ganamosConfig.gameCost) {
+                        renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, getLocalCoins());
+                        played = false;
+                      } else {
+                        int streak = 0;
+                        handlePickleballPractice(display, firstRound, &streak, &played);
+                        if (played) spendCoinsLocal(ganamosConfig.gameCost, "pickleball");
+                        snprintf(title, sizeof(title), "Rally over: %d", streak);
+                      }
+                    } else {
+                      // 0: not enough coins (that screen was shown)
+                      played = (game == 0 ? handleLightningGame(display) : handleSatCatcherGame(display)) > 0;
+                      snprintf(title, sizeof(title), "%s", GAME_OPTIONS[game]);
+                    }
+                    firstRound = false;
+                    // Not played (no coins, or nobody pressed Ready): back to the games
+                    if (!played) { toGameList = true; break; }
+                    if (gameTimeUp()) break;  // the "time's up" screen comes next
+                    holdPressSwallow();  // a press already down when the menu opens doesn't count
+                    int pick = runListMenu(title, AFTER_OPTIONS, 2);
+                    if (pick == 0) {
+                      playMenuSelectToneBlocking();  // the game runs its own blocking loop
+                      continue;
+                    }
+                    toGameList = pick == 1;  // "All games"; a timeout goes home
+                    break;
+                  }
+                } else {
+#ifdef WOKWI_SIMULATOR
+                  display.clear();
+                  display.setTextAlignment(TEXT_ALIGN_CENTER);
+                  display.drawString(64, 22, "Friends games need");
+                  display.drawString(64, 38, "physical devices");
+                  display.display();
+                  delay(1800);
+#else
+                  uint8_t exitTo = FRIENDS_EXIT_HOME;
+                  applyGameHappinessBonus(runFriendsGame(display, GAME_IDS[game], &exitTo));
+                  backToMenu = exitTo == FRIENDS_EXIT_BACK;
+                  toGameList = exitTo == FRIENDS_EXIT_GAME_LIST;
+#endif
+                }
+                gameTimeSessionEnd();
+                if (gameTimeUp()) {
+                  // Used up the last of today's game time: say so, then home
+                  gameTimeAfterSession(display);
+                  goHome = true;
+                  break;
+                }
+                if (toGameList) break;
+                if (!backToMenu) { goHome = true; break; }
               }
-              renderHoldProgress();
-              esp_task_wdt_reset();
-              delay(20);
             }
+            // These screens ran their own loops for minutes without touching
+            // lastButtonPress, so the idle timers in loop() would otherwise see
+            // the pet as idle the whole time and dim, show facts and turn the
+            // display off in one pass: a black screen right after the game.
+            lastButtonPress = millis();
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
                   } else if (selectedOption == 2) {
@@ -1585,7 +2853,8 @@
             int foodOptionCount = getFoodOptionCount();
             int totalFoodItems = foodOptionCount + 1;  // +1 for Back option
             unsigned long lastFoodCycle = millis();
-            renderFoodSelectionMenu(display, selectedFood);
+            unsigned long foodPickedAt = millis(), lastFoodFrame = 0;
+            renderFoodSelectionMenu(display, selectedFood, 0);
 
             while (inFoodMenu) {
               esp_task_wdt_reset();
@@ -1596,28 +2865,19 @@
                 break;
               }
 
-              bool prgStateFood = digitalRead(BUTTON_PIN_PRG) == LOW;
-              bool externalStateFood = digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-              bool currentStateFood = prgStateFood || externalStateFood;
+              soundUpdate();
+              PressEvent foodEv = holdPressUpdate(anyButtonDown());
+              if (holdPressActive()) lastButtonPress = lastFoodCycle = millis();
 
-              if (currentStateFood && !buttonPressed) {
-                buttonPressed = true;
-                buttonPressTime = millis();
-                lastButtonPress = lastFoodCycle = buttonPressTime;
-              }
-
-              if (!currentStateFood && buttonPressed) {
-                unsigned long foodPressDuration = millis() - buttonPressTime;
-                buttonPressed = false;
-
-                bool foodShort = foodPressDuration <= SHORT_PRESS_MAX;
-                bool foodHold = (foodPressDuration >= HOLD_PRESS_MIN) && (foodPressDuration < VERY_LONG_PRESS);
+              if (foodEv != PRESS_NONE) {
+                bool foodShort = foodEv == PRESS_TAP;
+                bool foodHold = foodEv == PRESS_HOLD;
 
                 if (foodShort) {
                   selectedFood = (selectedFood + 1) % totalFoodItems;
                   lastFoodCycle = millis();
                   playButtonChirp();
-                  renderFoodSelectionMenu(display, selectedFood);
+                  foodPickedAt = millis();
                 } else if (foodHold) {
                   // Check if Back is selected
                   if (selectedFood == foodOptionCount) {
@@ -1627,7 +2887,7 @@
                   } else {
                     int foodCost = getFoodCostByIndex(selectedFood);
                     inFoodMenu = false;
-                    playMenuSelectTone();
+                    playMenuSelectToneBlocking();  // Result screen below blocks
                     
                     // Check local coin balance (not stale server balance)
                     extern int getLocalCoins();
@@ -1637,21 +2897,33 @@
                     if (hadEnoughCoins) {
                       success = handleFeedPet(selectedFood);
                     }
-                    renderFeedResult(display, success, selectedFood, hadEnoughCoins);
-                    delay(2500); // Show result for 2.5 seconds
+                    renderFeedResult(display, success, selectedFood, hadEnoughCoins);  // animated, ~3.5 s
                   }
                 }
               }
 
-              renderHoldProgress();
-              delay(45);
+              // The food hops and bobs: redraw, with the hold line on top
+              if (inFoodMenu && millis() - lastFoodFrame >= 50) {
+                lastFoodFrame = millis();
+                renderFoodSelectionMenu(display, selectedFood, lastFoodFrame - foodPickedAt, false);
+                holdPressDrawBar(display, false);
+                display.display();
+              } else {
+                holdPressDrawBar(display);
+              }
+              delay(20);
             }
 
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
           } else if (selectedOption == 3) {
-            // Jobs - browse open jobs from user's groups
-            extern void handleJobsMenu(SSD1306Wire &display);
+            // Jobs - browse open jobs from user's groups. If the radio is
+            // still (re)connecting after wake, wait for it here (user-initiated)
+            // instead of failing the fetch.
+            if (!wifiReady()) {
+              drawPortalStatus("Joining Wi-Fi...", nullptr);
+              wifiEnsureConnected(WIFI_CONNECT_TIMEOUT_MS + WIFI_FAST_CONNECT_TIMEOUT_MS);
+            }
             handleJobsMenu(display);
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
@@ -1688,7 +2960,7 @@
             // Hold press → WiFi setup (only if disconnected)
             if (WiFi.status() != WL_CONNECTED) {
               Serial.println(F("📶 Hold press + no WiFi - entering config portal"));
-              playMenuSelectTone();
+              playMenuSelectToneBlocking();
               enterWifiConfigPortal();
               int batteryPct = getBatteryPercentage();
               renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
@@ -1715,20 +2987,45 @@
     // If in menu mode, keep rendering menu
     if (inMenuMode) {
       static unsigned long lastMenuRender = 0;
-      if (millis() - lastMenuRender > 500) { // Update menu display every 500ms
+      // Not while the button is down: a redraw would wipe the hold line
+      if (!buttonPressed && millis() - lastMenuRender > 500) {
         renderMenu(display, currentMenuOption);
         lastMenuRender = millis();
       }
-      renderHoldProgress();
+      if (buttonPressed && !consumeButtonUntilRelease) {
+        drawHoldBar(display, millis() - buttonPressTime);
+      }
     }
     
-    // When both OLED and radio are off, light-sleep the CPU between button
-    // scans. Buttons wake via GPIO; the one-second timer services the watchdog
-    // and scheduled work. RAM is retained. Wokwi cannot validate current draw.
+    // Firmware updates: download while the pet sleeps, install when idle
+    if (isPaired) {
+      otaService(isDisplayOff, millis() - lastButtonPress, isQuietHours(), cachedBatteryPct, batteryCharging);
+    }
+    sleepBatteryCheck(millis());
+
+    // Asleep with the radio still on and nothing using it (e.g. a firmware
+    // download just finished): off, so the CPU can light-sleep
+    if (isDisplayOff && WiFi.getMode() != WIFI_OFF && !syncPending && !syncInFlight && !wifiConnecting &&
+        !otaBusy() && !netWorkerBusy()) {
+      wifiRadioOff();
+    }
+
+    // When both OLED and radio are off, light-sleep the CPU until the next
+    // scheduled job (poll / decay tick / battery sample). Buttons wake via
+    // GPIO. RAM is retained. Wokwi cannot validate current draw.
 #ifndef WOKWI_SIMULATOR
-    if (isDisplayOff && WiFi.getMode() == WIFI_OFF) {
-      esp_sleep_enable_timer_wakeup(1000000);
+    // On USB (charging) there's no battery to save: stay awake, so the
+    // battery keeps being measured and the charge shows when it's woken.
+    if (isDisplayOff && WiFi.getMode() == WIFI_OFF && !soundBusy() && !netWorkerBusy() && !batteryCharging) {
+      unsigned long sleepMs = msUntilNextScheduledJob(millis());
+      esp_sleep_enable_timer_wakeup((uint64_t)sleepMs * 1000ULL);
+      // An intentional sleep can exceed the 15 s task-watchdog timeout:
+      // unsubscribe for its duration and re-subscribe on wake.
+      esp_task_wdt_reset();
+      esp_task_wdt_delete(NULL);
       esp_light_sleep_start();
+      esp_task_wdt_add(NULL);
+      esp_task_wdt_reset();
     } else {
       delay(10);
     }
@@ -1737,209 +3034,48 @@
 #endif
   }
 
+  // User-initiated feedback tones play regardless of quiet hours (as before).
   void playButtonChirp() {
-    tone(BUZZER_PIN, 880, 80);
-    delay(60);
-    tone(BUZZER_PIN, 1319, 80);
-    delay(60);
-    noTone(BUZZER_PIN);
+    soundPlay(BUTTON_CHIRP, NOTE_COUNT(BUTTON_CHIRP), false);
   }
 
   void playMenuSelectTone() {
-    tone(BUZZER_PIN, 988, 100);
-    delay(90);
-    tone(BUZZER_PIN, 1319, 160);
-    delay(150);
-    noTone(BUZZER_PIN);
+    soundPlay(MENU_SELECT_TONE, NOTE_COUNT(MENU_SELECT_TONE), false);
   }
 
-  // Check if current time is during quiet hours (8pm-8am)
-  // Returns true if sounds should be suppressed
+  // Blocking variant for selections that hand control to a blocking screen
+  // (games, jobs, portal) which does not service soundUpdate().
+  void playMenuSelectToneBlocking() {
+    soundPlayBlocking(MENU_SELECT_TONE, NOTE_COUNT(MENU_SELECT_TONE), false);
+  }
+
+  // Check if current time is during quiet hours (local time; the family sets
+  // them in the app, default 8pm-8am; see config.cpp).
+  // Cheap and non-blocking: no SNTP wait. Returns false until time is valid.
   bool isQuietHours() {
+    time_t nowEpoch = time(nullptr);
+    if (nowEpoch < 1600000000) return false;  // Clock not yet synced
     struct tm timeinfo;
-    if (getLocalTime(&timeinfo, 10)) {  // 10ms timeout
-      int hour = timeinfo.tm_hour;
-      // Quiet hours: 8pm (20:00) to 8am (08:00)
-      return (hour >= 20 || hour < 8);
-    }
-    // If time not available, don't suppress sounds
-    return false;
+    localtime_r(&nowEpoch, &timeinfo);
+    return isQuietHourNow(timeinfo.tm_hour);
   }
 
   void playSadSound() {
-    if (isQuietHours()) return;  // Silent during quiet hours
-    tone(BUZZER_PIN, 659, 200);
-    delay(180);
-    tone(BUZZER_PIN, 587, 200);
-    delay(180);
-    tone(BUZZER_PIN, 523, 300);
-    delay(280);
-    noTone(BUZZER_PIN);
+    soundPlay(SAD_MELODY, NOTE_COUNT(SAD_MELODY));
   }
 
   void playDeathSound() {
-    if (isQuietHours()) return;  // Silent during quiet hours
-    tone(BUZZER_PIN, 523, 250);
-    delay(230);
-    tone(BUZZER_PIN, 440, 250);
-    delay(230);
-    tone(BUZZER_PIN, 349, 250);
-    delay(230);
-    tone(BUZZER_PIN, 262, 500);
-    delay(480);
-    noTone(BUZZER_PIN);
+    soundPlay(DEATH_MELODY, NOTE_COUNT(DEATH_MELODY));
   }
 
   void playLowBatterySound() {
-    if (isQuietHours()) return;  // Silent during quiet hours
-    tone(BUZZER_PIN, 880, 150);
-    delay(140);
-    tone(BUZZER_PIN, 659, 150);
-    delay(140);
-    tone(BUZZER_PIN, 440, 200);
-    delay(190);
-    noTone(BUZZER_PIN);
+    soundPlay(LOW_BATTERY_MELODY, NOTE_COUNT(LOW_BATTERY_MELODY));
   }
 
   void playNewJobChirp() {
-    if (isQuietHours()) return;  // Silent during quiet hours
-    // Distinct attention-getting chirp - two rising tones
-    tone(BUZZER_PIN, 784, 150);  // G5
-    delay(130);
-    tone(BUZZER_PIN, 988, 150);  // B5
-    delay(130);
-    tone(BUZZER_PIN, 1175, 200); // D6
-    delay(180);
-    noTone(BUZZER_PIN);
+    // Distinct attention-getting chirp - rising G5, B5, D6
+    soundPlay(NEW_JOB_CHIRP, NOTE_COUNT(NEW_JOB_CHIRP));
   }
-
-  void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    // Battery icon area (simple representation)
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 8, "Low Battery");
-    
-    // Large battery percentage
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 28, String(batteryPercent) + "%");
-    
-    // Instruction
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, "Please charge soon");
-    
-    display.display();
-  }
-
-  void renderDeathWarning(SSD1306Wire &display, String petName) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 4, petName + " died!");
-    
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 26, "Hunger and happiness");
-    display.drawString(64, 38, "reached zero.");
-    
-    display.drawString(64, 54, "Feed & play to revive!");
-    
-    display.display();
-  }
-
-  void renderHungerWarning(SSD1306Wire &display, String petName, int fullness) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 4, petName + " is hungry!");
-    
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 24, String(fullness) + "%");
-    
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, "Feed " + petName + " soon!");
-    
-    display.display();
-  }
-
-  void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    
-    display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 4, petName + " is sad!");
-    
-    display.setFont(ArialMT_Plain_24);
-    display.drawString(64, 24, String(happiness) + "%");
-    
-    display.setFont(ArialMT_Plain_10);
-    display.drawString(64, 54, "Play with " + petName + "!");
-    
-    display.display();
-  }
-
-    void renderOnboardingStep(SSD1306Wire &display, int step, String petName) {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.setFont(ArialMT_Plain_10);
-    
-    int textY = 4;
-    int lineHeight = 10;
-    
-    switch(step) {
-      case 1:
-        display.drawString(0, textY, petName + " is your");
-        textY += lineHeight;
-        display.drawString(0, textY, "new pet. It likes");
-        textY += lineHeight;
-        display.drawString(0, textY, "to play and eat.");
-        break;
-        
-      case 2:
-        display.drawString(0, textY, "Earn bitcoin by");
-        textY += lineHeight;
-        display.drawString(0, textY, "doing jobs. The sats");
-        textY += lineHeight;
-        display.drawString(0, textY, "you earn give coins");
-        textY += lineHeight;
-        display.drawString(0, textY, "to keep " + petName + " fed");
-        textY += lineHeight;
-        display.drawString(0, textY, "and happy.");
-        break;
-        
-      case 3:
-        display.drawString(0, textY, "Play games to keep");
-        textY += lineHeight;
-        display.drawString(0, textY, petName + " happy. If you");
-        textY += lineHeight;
-        display.drawString(0, textY, "don't play, happiness");
-        textY += lineHeight;
-        display.drawString(0, textY, "goes to zero after");
-        textY += lineHeight;
-        display.drawString(0, textY, "4 days.");
-        break;
-        
-      case 4:
-        display.drawString(0, textY, "Feed " + petName + " treats.");
-        textY += lineHeight;
-        display.drawString(0, textY, "If you don't feed");
-        textY += lineHeight;
-        display.drawString(0, textY, petName + ", fullness goes");
-        textY += lineHeight;
-        display.drawString(0, textY, "to zero after");
-        textY += lineHeight;
-        display.drawString(0, textY, "3 days.");
-        break;
-    }
-    
-    // Draw step indicator at bottom right
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(128, 54, String(step) + "/4");
-    
-    display.display();
-}
 
   void renderFactoryResetPrompt(int selectedOption) {
     display.clear();
@@ -1956,6 +3092,10 @@
       display.setFont(ArialMT_Plain_10);
       display.drawString(26, baseY + (i * 14), prefix + String(options[i]));
     }
+    // The firmware version, tucked away here (the 10 s hold) rather than on a
+    // screen kids use
+    display.setTextAlignment(TEXT_ALIGN_RIGHT);
+    display.drawString(127, 52, "v" FIRMWARE_VERSION);
 
     display.display();
   }
@@ -1970,8 +3110,10 @@
     renderFactoryResetPrompt(selectedOption);
 
     while (millis() - lastInteraction < timeoutMs) {
-      bool externalState = digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-      bool prgState = digitalRead(BUTTON_PIN_PRG) == LOW;
+      esp_task_wdt_reset();
+      soundUpdate();
+      bool prgState, externalState;
+      readButtons(prgState, externalState);
 
       if (prgState) {
         return false;
@@ -1996,7 +3138,7 @@
           renderFactoryResetPrompt(selectedOption);
         } else if (holdPress) {
           if (selectedOption == 1) {
-            playMenuSelectTone();
+            playMenuSelectToneBlocking();  // Device reboots right after
             return true;
           } else {
             playButtonChirp();
@@ -2009,20 +3151,6 @@
     }
 
     return false;
-  }
-
-  void handleForceSync() {
-    display.clear();
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 25, "Syncing...");
-    display.display();
-    
-    fetchGanamosConfig();
-    
-    display.clear();
-    display.drawString(64, 25, "Synced!");
-    display.display();
-    delay(1000);
   }
 
   void handleFactoryReset() {

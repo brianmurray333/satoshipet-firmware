@@ -14,55 +14,114 @@ extern void playFixRejectedSound();
 struct PetStats {
   int happiness;     // 0-100 (0 = sad, 100 = very happy)
   int fullness;      // 0-100 (0 = starving, 100 = full)
-  int age;           // in hours
-  bool sleeping;     // sleep cycle
-  unsigned long lastFeed;
-  unsigned long lastActivity;
-  unsigned long lastUpdate;  // For entropy/decay calculations
-  
-  // Time-based decay tracking (milliseconds since boot)
-  unsigned long lastFeedTimestamp;    // When last fed
-  unsigned long lastPlayTimestamp;    // When last played game
-  unsigned long lastDecayUpdate;      // When decay was last calculated
-  
-  // Real-world timestamps (Unix epoch) for persistence across reboots
-  time_t lastFeedEpoch;
-  time_t lastPlayEpoch;
+  unsigned long lastUpdate;  // millis() of the last in-session decay step
+  unsigned long lastActivity; // millis() of the last game played (written by the .ino; not read)
 };
+
+// Pet species, resolved once from ganamosConfig.petType ("bunny" and "rabbit"
+// share PET_BUNNY; unknown types fall back to PET_CAT).
+enum PetKind : uint8_t {
+  PET_CAT = 0,
+  PET_DOG,
+  PET_SQUIRREL,
+  PET_TURTLE,
+  PET_BUNNY,
+  PET_OWL,
+  PET_PANDA,
+  PET_FOX,
+  PET_BEAR,
+  PET_KIND_COUNT
+};
+PetKind petKindFromString(const String& petType);
 extern PetStats petStats;
 extern bool showCelebration;
 extern bool showNewJobNotification;
 extern unsigned long newJobNotificationStart;
 extern const unsigned long NEW_JOB_NOTIFICATION_DURATION;
+extern unsigned long newJobDuration;  // this one's length (longer when the title scrolls)
 extern bool showRejection;
 extern unsigned long rejectionStart;
 extern String rejectionMessage;
 
 void updatePetStats(int newBalance, int oldBalance);
-String getPetAnimation();
-const uint8_t* getCurrentPetSprite(String animation);
 
 void initPet(String petType);
-void updatePetMood(int price, int sats);
+void updatePetMood(int price, int sats); // no-op, kept for the .ino call site
 void applyTimeBasedDecay(); // Apply fullness/happiness decay based on elapsed time
 void savePetStats(); // Save stats to NVS
 void loadPetStats(); // Load stats from NVS
 void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPercent);
+// True while the pet plays a gesture, intro or eating: redraw every 200 ms.
+bool petAnimating();
 void renderScreensaver(SSD1306Wire &display, int satoshis);
 void renderMenu(SSD1306Wire &display, int menuOption); // 0=Home, 1=Play, 2=Feed
+// Animated, blocks ~3.5 s (a press skips it)
 void renderFeedResult(SSD1306Wire &display, bool success, int foodIndex, bool hadEnoughCoins);
-void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood); // 0=Lettuce, 1=Eggs, 2=Steak
+// The food picker; t = ms since the selection changed (the food hops), flush =
+// send it to the screen (false when something is drawn on top first)
+void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned long t = 1000, bool flush = true);
+// "Need more coins" with a wobbling jar (blocks ~3 s; a press skips it)
+void showNotEnoughCoins(SSD1306Wire &display, int need, int have);
 bool handleFeedPet(int foodIndex);
 int getFoodCostByIndex(int foodIndex);
 int getFoodFullnessPercent(int foodIndex);
 const char* getFoodNameByIndex(int foodIndex);
 int getFoodOptionCount();
 int handleLightningGame(SSD1306Wire &display); // Returns happiness increase (0 if failed)
+// Sat Catcher: tap to turn the pet around, catch falling sats, dodge rocks.
+// Applies its own happiness reward and leaderboard; returns the reward.
+int handleSatCatcherGame(SSD1306Wire &display);
+
+// Room turns: one run on the room's shared course (same seed for every player).
+// Return the score only: no coin cost, happiness or leaderboard.
+int playFlappyRoomTurn(SSD1306Wire &display, uint32_t seed);
+// One easy Flappy round with no coins or scores (setup, before pairing)
+int playFlappyPractice(SSD1306Wire &display);
+// While set, both room turns call this every frame with the running score
+// (game_rooms uses it to send live scores; it must return quickly).
+extern void (*roomTurnScoreHook)(int score);
+int playSatCatcherRoomTurn(SSD1306Wire &display, uint32_t seed);
+// Shared game-over: +10 happiness, score to the game's leaderboard (game is a
+// PetGame from economy.h), celebration on a top-5/personal best with a score
+// above 0 ("New High Score!" only for rank #1). Returns +10.
+int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);
 
 // Jobs feature
 void handleJobsMenu(SSD1306Wire &display);
-void triggerNewJobNotification(String title, int reward);
+// at: the job's posting time from the server (empty from older servers)
+void triggerNewJobNotification(String title, int reward, const String &at = "");
 void renderNewJobNotification(SSD1306Wire &display);
+// New jobs that arrive while pairing or during the first-time intro wait;
+// call this when the intro ends to show the one that came in.
+void releaseHeldNewJob();
+// Announce the next queued job when nothing else is showing (call every loop)
+void serviceNewJobQueue();
+// A payment the server says arrived (config "credits"): celebrated with its
+// own amount and reason, one at a time (pet_blob.cpp)
+void queueCreditCelebration(int amount, const String &reason);
+void serviceCreditQueue();
+// "Good morning": jobs posted overnight that are still open (count, sats)
+void triggerMorningSummary(int count, long sats);
+void renderMorningSummary(SSD1306Wire &display);
+extern bool showMorningSummary;
+extern unsigned long morningStart;
+extern const unsigned long MORNING_DURATION;
+// Just paired with the app: "<name> Connected!" on top, the pet hopping
+// happily in the middle with sparkles on both sides, the light blinking and a
+// happy tune. Blocks for about 4.5 s.
+void showPetConnected(SSD1306Wire &display, const String &petName);
+// Paired or unpaired: the next balance is taken in without a "sats earned" celebration
+void resetBalanceBaseline();
+// Onboarding after pairing: Earn, Eat, Play (animated; call every frame)
+#define ONBOARDING_STEP_COUNT 3
+void renderOnboardingStep(SSD1306Wire &display, int step, const String &petName);
+void onboardingBegin();                  // call when step 1 first shows
+bool onboardingStepFinished(int step);   // true once a step has played through
+// Warnings with the pet's sad/died animation and icons (animated; call every frame)
+void renderHungerWarning(SSD1306Wire &display, String petName, int fullness);
+void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness);
+void renderDeathWarning(SSD1306Wire &display, String petName);
+void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent);
 void triggerRejection(String message);
 void renderRejection(SSD1306Wire &display);
 
@@ -73,3 +132,7 @@ extern bool isBatteryCharging();
 extern float getBatteryVoltage();
 
 #endif
+
+// How long the current sats celebration lasts (longer when its text scrolls)
+extern unsigned long celebrationDuration;
+extern unsigned long celebrationStart;

@@ -18,19 +18,23 @@ unsigned long millis(){return tick;}
 void delay(int n){tick+=n;}
 bool notificationActive=false, notificationReturnToSleep=false;
 bool isDisplayOff=false,isScreensaverActive=false,isBitcoinFactsActive=false;
-bool isLowBatteryWarningActive=false,showCelebration=false,showNewJobNotification=false,showRejection=false;
-unsigned long notificationStarted=0;
+bool isLowBatteryWarningActive=false,showCelebration=false,showNewJobNotification=false,showMorningSummary=false,showRejection=false;
+unsigned long notificationStarted=0,celebrationStart=0,celebrationDuration=6000,newJobNotificationStart=0,newJobDuration=7000,morningStart=0;
+const unsigned long MORNING_DURATION=9500;
 const unsigned long NOTIFICATION_DURATION=6000;
 int petWarning=0, powered=0,led=0;
+bool syncInFlight=false;
+bool otaBusy(){return false;}
 const int NORMAL_BRIGHTNESS=255, RGB_LED=35, LOW=0, WIFI_OFF=0;
 void VextON(){powered=1;} void VextOFF(){powered=0;}
 void digitalWrite(int,int v){led=v;}
 void setOLEDContrast(int){}
 struct {void init(){}} display;
 struct Radio {bool off=false; void disconnect(bool){off=true;} void mode(int){off=true;}} WiFi;
+void wifiRadioOff(){WiFi.disconnect(true);WiFi.mode(WIFI_OFF);}
 '''
 code+=block('  void wakeForNotification()')+'\n'
-code+=block('        struct IdleRadioCleanup')+';\n'
+code+=block('    struct IdleRadioCleanup')+';\n'
 code+='void expire(unsigned long now){'+block('    if (notificationActive && now - notificationStarted')+'}\n'
 code+='bool consumeButtonUntilRelease=false;\nvoid consume(bool currentButtonState){'+block('    if (consumeButtonUntilRelease)')+'}\n'
 code+=r'''

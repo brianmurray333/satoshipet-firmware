@@ -1,88 +1,138 @@
 #include "pickleball.h"
+#include "game_time.h"
 #include "config.h"
 #include "button_handler.h"
+#include "sound.h"
+#include "hold_press.h"
+#include "ui_bits.h"
+#include "economy.h"
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
+#include <esp_wifi.h>
 #include <HTTPClient.h>
-#include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 
 // ============================================================================
 // Pickleball Game Implementation
 // ============================================================================
 
-// Global game state (accessible from ESP-NOW callback)
+// Global game state. Only the loop() task reads or writes it: the ESP-NOW
+// receive callback (WiFi task) just queues raw packets, which are applied by
+// pbProcessRx() from the game loop.
 static PickleballState pbState;
-struct PendingButtonPress { uint8_t playerIndex; uint32_t sequence; };
-static PendingButtonPress pbButtonQueue[8];
-static volatile uint8_t pbButtonQueueHead = 0;
-static volatile uint8_t pbButtonQueueTail = 0;
-static portMUX_TYPE pbButtonQueueMux = portMUX_INITIALIZER_UNLOCKED;
+
+// This device's STA MAC (filled at game start)
+static uint8_t pbMyMac[6] = {0, 0, 0, 0, 0, 0};
+
+// Countdown beep tracker (reset at every match start)
+static int pbLastBeep = -1;
+
+// ---- Pending button presses (host only; loop task only) ----
+struct PendingButtonPress { uint8_t playerIndex; uint32_t volleyId; };
+#define PB_PRESS_QUEUE_LEN 8
+static PendingButtonPress pbButtonQueue[PB_PRESS_QUEUE_LEN];
+static uint8_t pbButtonQueueHead = 0;
+static uint8_t pbButtonQueueTail = 0;
+
+static void flushButtonQueue() {
+  pbButtonQueueHead = 0;
+  pbButtonQueueTail = 0;
+}
+
+static bool queueButtonPress(uint8_t playerIndex, uint32_t volleyId) {
+  uint8_t next = (pbButtonQueueHead + 1) % PB_PRESS_QUEUE_LEN;
+  if (next == pbButtonQueueTail) return false;
+  pbButtonQueue[pbButtonQueueHead].playerIndex = playerIndex;
+  pbButtonQueue[pbButtonQueueHead].volleyId = volleyId;
+  pbButtonQueueHead = next;
+  return true;
+}
+
+static bool dequeueButtonPress(PendingButtonPress &press) {
+  if (pbButtonQueueTail == pbButtonQueueHead) return false;
+  press = pbButtonQueue[pbButtonQueueTail];
+  pbButtonQueueTail = (pbButtonQueueTail + 1) % PB_PRESS_QUEUE_LEN;
+  return true;
+}
 
 static int playerIndexForMac(const uint8_t *mac) {
-  for (int i = 0; i < pbState.playerCount; i++)
+  for (int i = 0; i < pbState.playerCount && i < MAX_GAME_PLAYERS; i++)
     if (memcmp(pbState.players[i].mac, mac, 6) == 0) return i;
   return -1;
 }
 
-static bool queueButtonPress(uint8_t playerIndex, uint32_t sequence) {
-  bool queued = false;
-  portENTER_CRITICAL(&pbButtonQueueMux);
-  uint8_t next = (pbButtonQueueHead + 1) % 8;
-  if (next != pbButtonQueueTail) {
-    pbButtonQueue[pbButtonQueueHead] = {playerIndex, sequence};
-    pbButtonQueueHead = next;
-    queued = true;
-  }
-  portEXIT_CRITICAL(&pbButtonQueueMux);
-  return queued;
+// Clients accept host messages only from players[0] (the lobby creator).
+static bool isFromHost(const uint8_t *mac) {
+  return pbState.playerCount > 0 && memcmp(pbState.players[0].mac, mac, 6) == 0;
 }
 
-static bool dequeueButtonPress(PendingButtonPress &press) {
-  bool found = false;
-  portENTER_CRITICAL(&pbButtonQueueMux);
-  if (pbButtonQueueTail != pbButtonQueueHead) {
-    press = pbButtonQueue[pbButtonQueueTail];
-    pbButtonQueueTail = (pbButtonQueueTail + 1) % 8;
-    found = true;
+static bool macIsZero(const uint8_t *mac) {
+  for (int i = 0; i < 6; i++) if (mac[i]) return false;
+  return true;
+}
+
+// With exactly 3 players the CPU takes the empty quadrant. Every pet computes
+// this from the same roster (room seats / GAME_START), so they all agree.
+static void pbSetupCpu() {
+  pbState.cpuActive = false;
+  if (pbState.playerCount != 3) return;
+  bool taken[2][2] = {{false, false}, {false, false}};
+  for (int i = 0; i < 3; i++) {
+    const ESPNowPlayer &p = pbState.players[i];
+    if (p.side > 1 || p.position > 1 || taken[p.side][p.position]) return;  // bad roster: no CPU
+    taken[p.side][p.position] = true;
   }
-  portEXIT_CRITICAL(&pbButtonQueueMux);
-  return found;
+  for (uint8_t side = 0; side < 2; side++) {
+    for (uint8_t pos = 0; pos < 2; pos++) {
+      if (!taken[side][pos]) {
+        pbState.cpuActive = true;
+        pbState.cpuSide = side;
+        pbState.cpuPosition = pos;
+        return;
+      }
+    }
+  }
+}
+
+static bool pbIsCpu(uint8_t idx) {
+  return pbState.cpuActive && idx == PB_CPU_IDX;
+}
+
+static bool pbValidTarget(uint8_t idx) {
+  return idx < pbState.playerCount || pbIsCpu(idx);
+}
+
+static uint8_t pbSideOf(uint8_t idx) {
+  return pbIsCpu(idx) ? pbState.cpuSide : pbState.players[idx].side;
+}
+
+static uint8_t mySide() {
+  return pbState.myPlayerIndex < MAX_GAME_PLAYERS
+    ? pbState.players[pbState.myPlayerIndex].side : 0;
 }
 
 // Forward declarations
 static void renderCourt(SSD1306Wire &display);
-static void renderLobby(SSD1306Wire &display);
-static void renderCountdown(SSD1306Wire &display, int secondsLeft);
+static void renderCountdown(SSD1306Wire &display, unsigned long elapsed);
 static void renderBallTravel(SSD1306Wire &display);
 static void renderBallLanded(SSD1306Wire &display);
 static void renderPointResult(SSD1306Wire &display);
-static void renderGameOver(SSD1306Wire &display);
+static void pbPlayerLabel(int i, char out[4]);
+static void pbNoteLanding();
+static void drawPaddle(SSD1306Wire &display, int px, int py, float deg);
+static void pbForgetLanding();
+static void renderGameOver(SSD1306Wire &display, unsigned long t);
 static void renderScore(SSD1306Wire &display);
-static bool pollLobbyState();
-static bool createGameOnServer();
-static bool joinGameOnServer(const String &gameId, const String &macAddr);
-static bool startCountdownOnServer();
-static void reportGameComplete();
-static void updateGameWager(uint16_t wagerAmount);
-static bool setWagerConsent(bool accepted);
-static void hostAdvanceGameState();
 static void sendGameStateToPlayers();
 static void handleLocalButtonPress();
-static void assignSidesForPlayerCount();
 static void awardPoint(uint8_t scoringSide, uint8_t reason);
+static void pbHostOutOfTurnPress(uint8_t playerIdx);
 
-// Sound effects (defined in main .ino)
+// Sound effects defined in main .ino (blocking, menu-only)
 extern void playButtonChirp();
 extern void playMenuSelectTone();
-extern bool isQuietHours();
-
-// Flag to suppress duplicate sats celebration after wager game
-bool suppressNextSatsCelebration = false;
-
-// Buzzer pin (defined in main .ino)
-#ifndef BUZZER_PIN
-#define BUZZER_PIN 48
-#endif
+extern void playMenuSelectToneBlocking();
+extern bool anyButtonDown();
 
 #ifndef RGB_LED
 #define RGB_LED 35
@@ -96,676 +146,851 @@ bool suppressNextSatsCelebration = false;
 #define BUTTON_PIN_EXTERNAL 2
 #endif
 
-// ---- Sound Effects ----
+// ============================================================================
+// Sound Effects (non-blocking; see sound.h). All respect quiet hours.
+// ============================================================================
 
-static void playPickleballHit() {
-  if (isQuietHours()) return;
-  tone(BUZZER_PIN, 1200, 40);
-  delay(30);
-  tone(BUZZER_PIN, 1600, 60);
-  delay(40);
-  noTone(BUZZER_PIN);
-}
+#define PB_NOTE_COUNT(a) ((uint8_t)(sizeof(a) / sizeof((a)[0])))
 
-static void playPickleballPoint() {
-  if (isQuietHours()) return;
-  tone(BUZZER_PIN, 880, 100);
-  delay(80);
-  tone(BUZZER_PIN, 1100, 100);
-  delay(80);
-  tone(BUZZER_PIN, 1320, 200);
-  delay(150);
-  noTone(BUZZER_PIN);
-}
+static const ToneNote PB_SND_HIT[]   = {{1200, 30}, {1600, 40}};
+static const ToneNote PB_SND_POINT[] = {{880, 80}, {1100, 80}, {1320, 150}};
+static const ToneNote PB_SND_MISS[]  = {{400, 120}, {300, 150}};
+static const ToneNote PB_SND_BEEP[]  = {{800, 80}};
+static const ToneNote PB_SND_GO[]    = {{1200, 150}};
+// The win jingle is the first PB_SND_WIN_NOTES notes of this tune.
+static const ToneNote PB_SND_VICTORY[] = {
+  {523, 100}, {659, 100}, {784, 100}, {1047, 150}, {784, 80}, {1047, 150},
+  {1319, 200}, {1568, 400}
+};
+#define PB_SND_WIN_NOTES 6
 
-static void playPickleballMiss() {
-  if (isQuietHours()) return;
-  tone(BUZZER_PIN, 400, 150);
-  delay(120);
-  tone(BUZZER_PIN, 300, 200);
-  delay(150);
-  noTone(BUZZER_PIN);
-}
+static void playPickleballHit()       { soundPlay(PB_SND_HIT, PB_NOTE_COUNT(PB_SND_HIT), false); }
+static void playPickleballPoint()     { soundPlay(PB_SND_POINT, PB_NOTE_COUNT(PB_SND_POINT), false); }
+static void playPickleballMiss()      { soundPlay(PB_SND_MISS, PB_NOTE_COUNT(PB_SND_MISS), false); }
+static void playCountdownBeep()       { soundPlay(PB_SND_BEEP, PB_NOTE_COUNT(PB_SND_BEEP), false); }
+static void playCountdownGo()         { soundPlay(PB_SND_GO, PB_NOTE_COUNT(PB_SND_GO), false); }
+static void playPickleballWin()       { soundPlay(PB_SND_VICTORY, PB_SND_WIN_NOTES, false); }
 
-static void playPickleballWin() {
-  int melody[] = {523, 659, 784, 1047, 784, 1047};
-  for (int i = 0; i < 6; i++) {
-    tone(BUZZER_PIN, melody[i], 120);
-    delay(100);
-    noTone(BUZZER_PIN);
-  }
-}
-
-static void playCountdownBeep() {
-  if (isQuietHours()) return;
-  tone(BUZZER_PIN, 800, 100);
-  delay(80);
-  noTone(BUZZER_PIN);
-}
-
-static void playCountdownGo() {
-  if (isQuietHours()) return;
-  tone(BUZZER_PIN, 1200, 200);
-  delay(150);
-  noTone(BUZZER_PIN);
-}
-
-static void playWagerVictoryFanfare() {
-  int melody[] = {523, 659, 784, 1047, 784, 1047, 1319, 1568};
-  int durations[] = {100, 100, 100, 150, 80, 150, 200, 400};
-  for (int i = 0; i < 8; i++) {
-    tone(BUZZER_PIN, melody[i], durations[i]);
-    delay(durations[i] - 20);
-    noTone(BUZZER_PIN);
-    delay(20);
+// delay() replacement that keeps the sound sequencer and watchdog serviced
+static void pbWait(unsigned long ms) {
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
   }
 }
 
 // ============================================================================
-// ESP-NOW Receive Callback
+// Input: both buttons debounced and combined into one logical button
 // ============================================================================
 
-void pickleballOnESPNowReceive(const uint8_t *mac, const uint8_t *data, int len) {
-  if (len < 1) return;
+struct PbInput {
+  DebouncedButton prg;
+  DebouncedButton ext;
+  bool down;
+};
+
+static void pbInputInit(PbInput &in) {
+  debounceInit(in.prg, BUTTON_PIN_PRG);
+  debounceInit(in.ext, BUTTON_PIN_EXTERNAL);
+  in.down = debounceIsDown(in.prg) || debounceIsDown(in.ext);
+}
+
+// True once per debounced press of either button (both together = one press)
+static bool pbInputPressed(PbInput &in, unsigned long now) {
+  debounceUpdate(in.prg, now);
+  debounceUpdate(in.ext, now);
+  bool d = debounceIsDown(in.prg) || debounceIsDown(in.ext);
+  bool edge = d && !in.down;
+  in.down = d;
+  return edge;
+}
+
+static bool pbRawButtonDown() {
+  return digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
+}
+
+// ============================================================================
+// Reliable host broadcasts (POINT_SCORED / GAME_OVER): 3 copies, same sequence
+// ============================================================================
+
+#define PB_RELIABLE_COPIES 3
+#define PB_RELIABLE_GAP_MS 30
+static uint8_t pbReliableBuf[32];
+static uint8_t pbReliableLen = 0;
+static uint8_t pbReliableRemaining = 0;
+static unsigned long pbReliableNextAt = 0;
+
+static void pbSendReliable(const void *msg, size_t len) {
+  espnowBroadcast((const uint8_t *)msg, len);
+  if (len > sizeof(pbReliableBuf)) { pbReliableRemaining = 0; return; }
+  memcpy(pbReliableBuf, msg, len);
+  pbReliableLen = (uint8_t)len;
+  pbReliableRemaining = PB_RELIABLE_COPIES - 1;
+  pbReliableNextAt = millis() + PB_RELIABLE_GAP_MS;
+}
+
+static void pbServiceReliable(unsigned long now) {
+  if (pbReliableRemaining && (long)(now - pbReliableNextAt) >= 0) {
+    espnowBroadcast(pbReliableBuf, pbReliableLen);
+    pbReliableRemaining--;
+    pbReliableNextAt = now + PB_RELIABLE_GAP_MS;
+  }
+}
+
+// Send any remaining copies now (before a blocking HTTP call)
+static void pbFlushReliable() {
+  while (pbReliableRemaining) {
+    delay(PB_RELIABLE_GAP_MS);
+    espnowBroadcast(pbReliableBuf, pbReliableLen);
+    pbReliableRemaining--;
+  }
+}
+
+// ============================================================================
+// Match transitions
+// ============================================================================
+
+// Enter COUNTDOWN for a freshly confirmed match (host after all ACKs, client
+// on accepted GAME_START). Clears all per-match volatile tracking.
+static void pbStartMatch(unsigned long now) {
+  pbState.phase = PB_PHASE_COUNTDOWN;
+  pbState.phaseStartTime = now;
+  pbState.volleyId = 0;
+  pbState.buttonPressCount = 0;
+  pbState.hitConfirmed = false;
+  pbState.confirmDeadline = 0;
+  pbState.volleyCount = 0;
+  pbState.lastHitSide = 255;
+  flushButtonQueue();
+  for (int i = 0; i < MAX_GAME_PLAYERS; i++) pbState.playerLastSeen[i] = now;
+  pbState.lastPresencePing = now;
+  pbState.lastHostRx = now;
+  pbLastBeep = -1;
+}
+
+// Enter GAME_OVER once (duplicate GAME_OVER packets are ignored) and play the
+// result sound. Sats move only when the server settles the room.
+static void pbEnterGameOver(uint8_t winnerSide) {
+  if (pbState.phase == PB_PHASE_GAME_OVER) return;
+  pbState.phase = PB_PHASE_GAME_OVER;
+  pbState.phaseStartTime = millis();
+  if (winnerSide == mySide()) playPickleballWin();
+  else playPickleballMiss();
+}
+
+// ============================================================================
+// ESP-NOW packet handling (loop task; packets queued by espnow_comm)
+// ============================================================================
+
+static void pbHandleHostPacket(const uint8_t *mac, const uint8_t *data, unsigned long now) {
+  int sender = playerIndexForMac(mac);
+  if (sender <= 0) return;  // unknown device, or our own MAC
   uint8_t msgType = data[0];
 
-  if (pbState.isHost) {
-    // HOST receives button presses from players
-    if (msgType == MSG_BUTTON_PRESS && len >= sizeof(ButtonPressMessage)) {
-      ButtonPressMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      int sender = playerIndexForMac(mac);
-      if (sender < 0 || msg.generation != pbState.matchGeneration ||
-          msg.sequence <= pbState.playerButtonSequence[sender]) return;
-      pbState.playerButtonSequence[sender] = msg.sequence;
-      pbState.playerLastSeen[sender] = millis();
-      queueButtonPress((uint8_t)sender, msg.sequence);
-      Serial.printf("🏓 Button press from verified player %d\n", sender);
+  if (msgType == MSG_BUTTON_PRESS) {
+    ButtonPressMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.generation != pbState.matchGeneration ||
+        msg.sequence <= pbState.playerButtonSequence[sender]) return;
+    pbState.playerButtonSequence[sender] = msg.sequence;
+    pbState.playerLastSeen[sender] = now;
+    // Presses count for the volley currently waiting on a hit; any other
+    // press while the ball is in play may be an extra one (see below)
+    if (pbState.phase == PB_PHASE_BALL_LANDED && msg.volleyId == pbState.volleyId) {
+      queueButtonPress((uint8_t)sender, msg.volleyId);
+    } else {
+      pbHostOutOfTurnPress((uint8_t)sender);
     }
-    else if (msgType == MSG_LOBBY_READY && len >= sizeof(LobbyReadyMessage)) {
-      LobbyReadyMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      if (msg.generation != pbState.matchGeneration) return;
-      // Mark player as connected
-      for (int i = 0; i < pbState.playerCount; i++) {
-        if (memcmp(pbState.players[i].mac, mac, 6) == 0) {
-          pbState.players[i].ready = true;
-          pbState.playerLastSeen[i] = millis();
-          Serial.printf("✅ Player %d ESP-NOW ready\n", i);
-          break;
-        }
-      }
-    }
-    else if (msgType == MSG_GAME_START_ACK && len >= sizeof(GameStartAckMessage)) {
-      GameStartAckMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      int sender = playerIndexForMac(mac);
-      if (sender >= 0 && msg.generation == pbState.matchGeneration) {
-        pbState.startAcknowledged[sender] = true;
-        pbState.playerLastSeen[sender] = millis();
-      }
-    }
-    else if (msgType == MSG_PONG && len >= sizeof(PingMessage)) {
-      PingMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      int sender = playerIndexForMac(mac);
-      if (sender >= 0 && msg.generation == pbState.matchGeneration)
-        pbState.playerLastSeen[sender] = millis();
-    }
-  } else {
-    // CLIENT receives game state from host
-    if (msgType == MSG_GAME_STATE && len >= sizeof(GameStateMessage)) {
-      GameStateMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      if (msg.generation != pbState.matchGeneration || msg.sequence <= pbState.lastReceivedSequence) return;
-      pbState.lastReceivedSequence = msg.sequence;
-      PickleballPhase newPhase = (PickleballPhase)msg.phase;
-      if (newPhase != pbState.phase) {
-        pbState.phaseStartTime = millis();
-        pbState.ballAnimFrame = 0;
-      }
-      pbState.phase = newPhase;
-      pbState.ballSide = msg.ballSide;
-      pbState.ballZone = msg.ballZone;
-      pbState.scoreLeft = msg.scoreLeft;
-      pbState.scoreRight = msg.scoreRight;
-      pbState.servingSide = msg.servingSide;
-      pbState.targetPlayerIdx = msg.targetPlayerIdx;
-      pbState.reactionDeadline = millis() + msg.reactionTimeMs;
-    }
-    else if (msgType == MSG_GAME_START && len >= sizeof(GameStartMessage)) {
-      GameStartMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      if (pbState.matchGeneration != 0 && msg.generation < pbState.matchGeneration) return;
-      pbState.matchGeneration = msg.generation;
-      pbState.lastReceivedSequence = msg.sequence;
-      pbState.myPlayerIndex = msg.yourIndex;
-      pbState.playerCount = msg.playerCount;
-      for (int i = 0; i < msg.playerCount && i < MAX_GAME_PLAYERS; i++) {
-        pbState.players[i].petInitial = msg.initials[i];
-        pbState.players[i].side = msg.sides[i];
-        pbState.players[i].position = msg.positions[i];
-      }
-      pbState.phase = PB_PHASE_COUNTDOWN;
-      pbState.phaseStartTime = millis();
-      GameStartAckMessage ack{MSG_GAME_START_ACK, pbState.matchGeneration, pbState.myPlayerIndex};
-      espnowSend(mac, (uint8_t*)&ack, sizeof(ack));
-      Serial.printf("🎮 Game starting! I'm player %d\n", msg.yourIndex);
-    }
-    else if (msgType == MSG_POINT_SCORED && len >= sizeof(PointScoredMessage)) {
-      PointScoredMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      if (msg.generation != pbState.matchGeneration || msg.sequence <= pbState.lastReceivedSequence) return;
-      pbState.lastReceivedSequence = msg.sequence;
-      pbState.scoreLeft = msg.scoreLeft;
-      pbState.scoreRight = msg.scoreRight;
-      pbState.lastPointWinner = msg.scoringSide;
-      pbState.lastPointReason = msg.reason;
-      pbState.phase = PB_PHASE_POINT_RESULT;
-      pbState.phaseStartTime = millis();
+  }
+  else if (msgType == MSG_LOBBY_READY) {
+    LobbyReadyMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.generation != pbState.matchGeneration) return;
+    if (!pbState.players[sender].ready) Serial.printf("Player %d ESP-NOW ready\n", sender);
+    pbState.players[sender].ready = true;
+    pbState.playerLastSeen[sender] = now;
+  }
+  else if (msgType == MSG_GAME_START_ACK) {
+    GameStartAckMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.generation != pbState.matchGeneration) return;
+    pbState.startAcknowledged[sender] = true;
+    pbState.playerLastSeen[sender] = now;
+  }
+  else if (msgType == MSG_PONG) {
+    PingMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.generation == pbState.matchGeneration) pbState.playerLastSeen[sender] = now;
+  }
+}
 
-      // Play sound based on whether our side scored
-      uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
-      if (msg.scoringSide == mySide) {
-        playPickleballPoint();
-      } else {
-        playPickleballMiss();
-      }
-    }
-    else if (msgType == MSG_GAME_OVER && len >= sizeof(GameOverMessage)) {
-      GameOverMessage msg;
-      memcpy(&msg, data, sizeof(msg));
-      if (msg.generation != pbState.matchGeneration || msg.sequence <= pbState.lastReceivedSequence) return;
-      pbState.lastReceivedSequence = msg.sequence;
-      pbState.scoreLeft = msg.scoreLeft;
-      pbState.scoreRight = msg.scoreRight;
-      pbState.phase = PB_PHASE_GAME_OVER;
-      pbState.phaseStartTime = millis();
+static void pbSendStartAck(const uint8_t *mac) {
+  GameStartAckMessage ack;
+  ack.type = MSG_GAME_START_ACK;
+  ack.generation = pbState.matchGeneration;
+  ack.playerIndex = pbState.myPlayerIndex;
+  espnowSend(mac, (uint8_t *)&ack, sizeof(ack));
+}
 
-      uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
-      bool iWon = (msg.winnerSide == mySide);
+static void pbHandleClientPacket(const uint8_t *mac, const uint8_t *data, unsigned long now) {
+  if (!isFromHost(mac)) return;
+  uint8_t msgType = data[0];
 
-      // Estimate wager result for display (host settles actual transfer)
-      if (pbState.wagerActive && pbState.wagerAmount > 0) {
-        pbState.wagerResult = iWon ? (int16_t)pbState.wagerAmount : -(int16_t)pbState.wagerAmount;
-      }
+  if (msgType == MSG_GAME_START) {
+    GameStartMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.playerCount < 2 || msg.playerCount > MAX_GAME_PLAYERS) return;
+    if (msg.yourIndex == 0 || msg.yourIndex >= msg.playerCount) return;
+    for (int i = 0; i < msg.playerCount; i++) {
+      if (msg.sides[i] > 1 || msg.positions[i] > 1) return;
+    }
+    if (pbState.matchGeneration != 0 && msg.generation < pbState.matchGeneration) return;
+    if (pbState.startReceived && msg.generation == pbState.matchGeneration) {
+      pbSendStartAck(mac);  // duplicate (our ACK was lost): re-ACK only
+      return;
+    }
+    if (pbState.phase != PB_PHASE_LOBBY && pbState.phase != PB_PHASE_ESPNOW_SYNC) return;
 
-      if (iWon) {
-        if (pbState.wagerActive && pbState.wagerAmount > 0) {
-          playWagerVictoryFanfare();
-        } else {
-          playPickleballWin();
-        }
-      } else {
-        playPickleballMiss();
-      }
+    pbState.matchGeneration = msg.generation;
+    pbState.lastReceivedSequence = msg.sequence;
+    pbState.myPlayerIndex = msg.yourIndex;
+    pbState.playerCount = msg.playerCount;
+    for (int i = 0; i < msg.playerCount; i++) {
+      pbState.players[i].petInitial = msg.initials[i];
+      pbState.players[i].side = msg.sides[i];
+      pbState.players[i].position = msg.positions[i];
     }
-    else if (msgType == MSG_PING) {
-      // Respond with pong
-      PingMessage pong;
-      pong.type = MSG_PONG;
-      pong.generation = pbState.matchGeneration;
-      pong.timestamp = millis();
-      espnowSend(mac, (uint8_t*)&pong, sizeof(pong));
+    pbSetupCpu();
+    pbState.startReceived = true;
+    pbStartMatch(now);
+    pbSendStartAck(mac);
+    Serial.printf("Game starting! I'm player %d of %d\n", msg.yourIndex, msg.playerCount);
+    return;
+  }
+
+  if (msgType == MSG_PING) {
+    PingMessage ping;
+    memcpy(&ping, data, sizeof(ping));
+    if (ping.generation != pbState.matchGeneration) return;
+    pbState.lastHostRx = now;
+    PingMessage pong;
+    pong.type = MSG_PONG;
+    pong.generation = pbState.matchGeneration;
+    pong.timestamp = now;
+    espnowSend(mac, (uint8_t *)&pong, sizeof(pong));
+    return;
+  }
+
+  // Everything below requires an accepted GAME_START for this generation
+  if (!pbState.startReceived) return;
+
+  if (msgType == MSG_GAME_STATE) {
+    GameStateMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.generation != pbState.matchGeneration || msg.sequence <= pbState.lastReceivedSequence) return;
+    // Host only broadcasts state for COUNTDOWN..BALL_LANDED
+    if (msg.phase < PB_PHASE_COUNTDOWN || msg.phase > PB_PHASE_BALL_LANDED) return;
+    if (!pbValidTarget(msg.targetPlayerIdx)) return;
+    if (msg.ballSide > 1 || msg.ballZone > 1 || msg.servingSide > 1) return;
+    if (pbState.phase == PB_PHASE_GAME_OVER) return;
+    pbState.lastReceivedSequence = msg.sequence;
+    pbState.lastHostRx = now;
+
+    PickleballPhase newPhase = (PickleballPhase)msg.phase;
+    if (newPhase != pbState.phase) {
+      pbState.phaseStartTime = now;
+      pbState.ballAnimFrame = 0;
     }
+    pbState.phase = newPhase;
+    pbState.ballSide = msg.ballSide;
+    pbState.ballZone = msg.ballZone;
+    pbState.scoreLeft = msg.scoreLeft;
+    pbState.scoreRight = msg.scoreRight;
+    pbState.servingSide = msg.servingSide;
+    pbState.targetPlayerIdx = msg.targetPlayerIdx;
+    pbState.volleyId = msg.volleyId;
+    pbState.reactionDeadline = now + msg.reactionTimeMs;
+  }
+  else if (msgType == MSG_POINT_SCORED) {
+    PointScoredMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    // Host sends 3 copies with one sequence; the sequence check drops repeats
+    if (msg.generation != pbState.matchGeneration || msg.sequence <= pbState.lastReceivedSequence) return;
+    if (msg.scoringSide > 1 || msg.reason > PB_MISS_DISCONNECTED) return;
+    if (pbState.phase == PB_PHASE_GAME_OVER) return;
+    pbState.lastReceivedSequence = msg.sequence;
+    pbState.lastHostRx = now;
+    pbState.scoreLeft = msg.scoreLeft;
+    pbState.scoreRight = msg.scoreRight;
+    pbState.lastPointWinner = msg.scoringSide;
+    pbState.lastPointReason = msg.reason;
+    pbState.phase = PB_PHASE_POINT_RESULT;
+    pbState.phaseStartTime = now;
+
+    if (msg.scoringSide == mySide()) playPickleballPoint();
+    else playPickleballMiss();
+  }
+  else if (msgType == MSG_GAME_OVER) {
+    GameOverMessage msg;
+    memcpy(&msg, data, sizeof(msg));
+    if (msg.generation != pbState.matchGeneration || msg.sequence <= pbState.lastReceivedSequence) return;
+    if (msg.winnerSide > 1) return;
+    pbState.lastReceivedSequence = msg.sequence;
+    pbState.lastHostRx = now;
+    pbState.scoreLeft = msg.scoreLeft;
+    pbState.scoreRight = msg.scoreRight;
+    pbEnterGameOver(msg.winnerSide);
+  }
+}
+
+// Drain the ESP-NOW receive queue (call from the game loop)
+static void pbProcessRx(unsigned long now) {
+  ESPNowRxPacket pkt;
+  uint8_t budget = ESPNOW_RX_QUEUE_LEN;
+  while (budget-- && espnowReceive(pkt)) {
+    if (pkt.len < 1) continue;   // lengths were validated per type on receive
+    if (pbState.isHost) pbHandleHostPacket(pkt.mac, pkt.data, now);
+    else pbHandleClientPacket(pkt.mac, pkt.data, now);
   }
 }
 
 // ============================================================================
-// Main Game Entry Point
+// Practice (offline, single player)
 // ============================================================================
 
-int handlePickleballPractice(SSD1306Wire &display) {
-  Serial.println(F("Starting Pickleball Practice!"));
-  pinMode(BUTTON_PIN_PRG, INPUT_PULLUP);
-  pinMode(BUTTON_PIN_EXTERNAL, INPUT_PULLUP);
+// pbWait() that keeps sampling the buttons (every 5 ms, through the shared
+// debounce). Returns true if a press began during the wait.
+static bool pbWaitWatch(PbInput &input, unsigned long ms) {
+  bool pressed = false;
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    if (pbInputPressed(input, millis())) pressed = true;
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  return pressed;
+}
 
-  uint8_t playerScore = 0;
-  uint8_t cpuScore = 0;
-  uint8_t volleyCount = 0;
+// Solo: a rally streak against the CPU, which returns every ball a little
+// faster each time. One missed return ends the game; the score (returns in a
+// row) goes to the Pickleball leaderboard like a Flappy score.
+static const int PB_SOLO_REACTION_MIN = 320;
+int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score);  // pet_blob.cpp  // solo keeps speeding up past the multiplayer floor
+
+// Before the first solo rally: a "How to play" card, then the rules acted
+// out on the court as a DEMO (tagged on every frame, so it can't be mistaken
+// for the game), then "Ready to play? Press to start". A press during the
+// card or demo jumps to the Ready screen; the rally only starts on a fresh
+// press there. "Play again" goes straight to the Ready screen.
+
+// The "DEMO" tag (inverted, top left) and the rule beside it
+static void pbDemoHeader(SSD1306Wire &display, const char *rule) {
+  display.setFont(ArialMT_Plain_10);
+  display.drawRect(0, 0, 31, 12);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.drawString(15, 0, "DEMO");
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.drawString(35, 0, rule);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+}
+
+// Waits for the button to be let go, then a new press. False after timeoutMs.
+static bool pbWaitFreshPress(unsigned long timeoutMs, void (*frame)(SSD1306Wire &, unsigned long), SSD1306Wire &display) {
+  unsigned long start = millis();
+  bool armed = !pbRawButtonDown();
+  long lastStep = -1;
+  while (millis() - start < timeoutMs) {
+    unsigned long t = millis() - start;
+    bool down = pbRawButtonDown();
+    if (!down) armed = true;
+    else if (armed && t > 250) return true;
+    long step = (long)(t / 50);
+    if (step != lastStep) { lastStep = step; frame(display, t); }
+    soundUpdate();
+    esp_task_wdt_reset();
+    delay(5);
+  }
+  return false;
+}
+
+static void pbReadyFrame(SSD1306Wire &display, unsigned long t) {
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  display.drawString(64, 2, "Ready to play?");
+  // a little paddle and ball bobbing between the lines
+  int bob = (int)((t / 120) % 8);
+  bob = bob < 4 ? bob : 8 - bob;
+  drawPaddle(display, 54, 46, 20.0f);
+  uiDot(display, 72, 38 - bob);
+  display.setFont(ArialMT_Plain_10);
+  if ((t / 500) % 2 == 0) display.drawString(64, 51, "Press to start");
+  display.display();
+}
+
+// Returns true to start the rally, false if nobody pressed for a minute
+static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
+  if (showDemo) {
+    auto drawDemoHeader = [&](const char *rule) { pbDemoHeader(display, rule); };
+    auto court = [&]() {
+      display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
+      display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
+      display.drawLine(PB_COURT_X, PB_COURT_MID_Y, PB_COURT_X + PB_COURT_W, PB_COURT_MID_Y);
+    };
+    // One acted-out rule: the ball comes in to zone y, the presses show, the
+    // paddle swings it back. Times are within the page.
+    auto act = [&](unsigned long t, int zoneY, int presses, const char *title) {
+      display.clear();
+      drawDemoHeader(title);
+      court();
+      const unsigned long IN_END = 1000, PRESS1 = 1350, PRESS2 = 1750;
+      unsigned long swingAt = presses == 1 ? PRESS1 + 150 : PRESS2 + 150;
+      int bx, by;
+      if (t < IN_END) {  // CPU's ball flies in, with an arc
+        float u = t / (float)IN_END;
+        bx = 99 + (int)((29 - 99) * u);
+        by = PB_COURT_MID_Y + (int)((zoneY - PB_COURT_MID_Y) * u) - (int)(10 * u * (1 - u));
+        if (t < 160) drawPaddle(display, 99 + 11, PB_COURT_MID_Y + 9, 60.0f - t * 0.4f);
+      } else if (t < swingAt) {  // waiting for the presses
+        bx = 29; by = zoneY;
+        int shown = t >= PRESS2 && presses == 2 ? 2 : t >= PRESS1 ? 1 : 0;
+        if (shown) {
+          // the press count pops up big beside the ball, the zone flashes
+          display.setFont(ArialMT_Plain_16);
+          display.drawString(46, zoneY - 9, String(shown));
+          display.setFont(ArialMT_Plain_10);
+          unsigned long since = t - (shown == 2 ? PRESS2 : PRESS1);
+          if (since < 90) {
+            int zy = zoneY < PB_COURT_MID_Y ? PB_COURT_Y : PB_COURT_MID_Y;
+            display.drawRect(PB_COURT_X + 2, zy + 2, PB_NET_X - PB_COURT_X - 4, PB_COURT_MID_Y - PB_COURT_Y - 4);
+          }
+        }
+      } else {  // swing and send it back
+        unsigned long st = t - swingAt;
+        float ang = st < 90 ? -60.0f + st * 0.66f : st < 300 ? min(45.0f, (st - 90) * 0.4f) : 999;
+        if (ang < 900) drawPaddle(display, 29 - 11, zoneY + 9, ang);
+        float u = min(1.0f, st / 850.0f);
+        bx = 29 + (int)((99 - 29) * u);
+        by = zoneY + (int)((PB_COURT_MID_Y - zoneY) * u) - (int)(10 * u * (1 - u));
+        if (st > 80 && st < 900) {
+          display.setFont(ArialMT_Plain_10);
+          display.drawString(80, PB_COURT_MID_Y - 6, "Nice!");
+        }
+      }
+      uiDot(display, bx, by);
+      display.display();
+    };
+
+
+    // Times within the how-to: card, two acted rules, the timing rule
+    // A little longer than before (it was over before it sank in)
+    const unsigned long CARD = 2000, PAGE_A = CARD, PAGE_B = CARD + 4000, PAGE_C = CARD + 8000, END = CARD + 11000;
+    unsigned long start = millis();
+    bool armed = !pbRawButtonDown();
+    long lastStep = -1;
+    int lastPressSound = -1;
+    while (true) {
+      unsigned long t = millis() - start;
+      if (t >= END) break;
+      bool down = pbRawButtonDown();
+      if (!down) armed = true;
+      else if (armed && t > 400) break;  // skip to the Ready screen
+      long step = (long)(t / 40);
+      if (step == lastStep) { soundUpdate(); esp_task_wdt_reset(); delay(5); continue; }
+      lastStep = step;
+      if (t < PAGE_A) {
+        display.clear();
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 6, "PICKLEBALL");
+        display.setFont(ArialMT_Plain_16);
+        display.drawString(64, 22, "How to play");
+        display.setFont(ArialMT_Plain_10);
+        display.drawString(64, 50, "Press to skip");
+        display.display();
+      } else if (t < PAGE_B) {
+        unsigned long pt = t - PAGE_A;
+        act(pt, 23, 1, "High ball: press 1x");
+        int snd = pt >= 1350 ? 1 : 0;
+        if (snd != lastPressSound && snd) playPickleballHit();
+        lastPressSound = snd;
+      } else if (t < PAGE_C) {
+        unsigned long pt = t - PAGE_B;
+        act(pt, 48, 2, "Low ball: press 2x");
+        int snd = pt >= 1750 ? 12 : pt >= 1350 ? 11 : 10;
+        if (snd != lastPressSound && snd > 10) playPickleballHit();
+        lastPressSound = snd;
+      } else {
+        display.clear();
+        pbDemoHeader(display, "One more rule");
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.setFont(ArialMT_Plain_16);
+        display.drawString(64, 18, "Wait for the ball");
+        display.drawString(64, 36, "to reach you");
+        display.display();
+      }
+      soundUpdate();
+      esp_task_wdt_reset();
+      delay(5);
+    }
+  }
+
+  // Ready? Starts only on a new press, so the player knows the game is on
+  if (!pbWaitFreshPress(60000, pbReadyFrame, display)) return false;
+  display.clear();
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_24);
+  display.drawString(64, 18, "GO!");
+  display.display();
+  playCountdownGo();
+  unsigned long goAt = millis();
+  while (millis() - goAt < 600) { soundUpdate(); esp_task_wdt_reset(); delay(5); }
+  return true;
+}
+
+// One rally, through the shared game-over/leaderboard screens. Returns the
+// happiness added; the streak goes to streakOut.
+static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, bool &started) {
+  Serial.println(F("Starting Pickleball solo (rally streak)"));
+
+  PbInput input;
+  pbInputInit(input);  // also configures both pins as INPUT_PULLUP
+
+  int streak = 0;           // returns in a row: the score
   bool ballAtPlayer = true;
-  unsigned long practiceStart = millis();
 
-  auto buttonDown = []() {
-    return digitalRead(BUTTON_PIN_PRG) == LOW ||
-           digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-  };
-
-  auto drawPracticeCourt = [&](bool ballVisible, uint8_t zone,
-                               uint8_t requiredPresses, const String &status,
-                               int ballX, int ballY) {
+  // swingSide: 0 = your paddle (left), 1 = the CPU's (right), -1 = none;
+  // swingDeg is its angle this frame, at the zone it hits from (swingY)
+  auto drawPracticeCourt = [&](bool ballVisible, uint8_t requiredPresses,
+                               const char *status, int ballX, int ballY,
+                               int swingSide = -1, float swingDeg = 0, int swingY = 0) {
+    char buf[20];
     display.clear();
     display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.drawString(2, 0, "YOU " + String(playerScore));
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(126, 0, "CPU " + String(cpuScore));
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    snprintf(buf, sizeof(buf), "Rally %d", streak);
+    display.drawString(64, 0, buf);
     display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
     display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
     display.drawLine(PB_COURT_X, PB_COURT_MID_Y,
                      PB_COURT_X + PB_COURT_W, PB_COURT_MID_Y);
+    if (swingSide == 0) drawPaddle(display, 29 - 11, swingY + 9, swingDeg);
+    if (swingSide == 1) drawPaddle(display, 99 + 11, swingY + 9, swingDeg);
     if (ballVisible) {
-      display.fillCircle(ballX, ballY, 2);
+      uiDot(display, ballX, ballY);
       if (ballAtPlayer && ballX == 29) {
         display.setTextAlignment(TEXT_ALIGN_CENTER);
         display.drawString(29, ballY - 7, requiredPresses == 1 ? "1" : "2");
       }
     }
-    if (status.length() > 0) {
+    if (status && status[0]) {
       display.setTextAlignment(TEXT_ALIGN_CENTER);
       display.drawString(64, 52, status);
     }
     display.display();
   };
 
-  display.clear();
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.setFont(ArialMT_Plain_16);
-  display.drawString(64, 8, "Pickle Practice");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 31, "Top zone: press once");
-  display.drawString(64, 44, "Bottom: press twice");
-  display.drawString(64, 56, "First to 6");
-  display.display();
-  delay(1800);
+  started = pbPracticeIntro(display, showDemo);
+  if (!started) {
+    streakOut = 0;
+    return 0;
+  }
 
-  while (buttonDown()) delay(10);
+  while (pbRawButtonDown()) {
+    esp_task_wdt_reset();
+    delay(10);
+  }
+  pbInputInit(input);
 
-  while (playerScore < PB_WINNING_SCORE && cpuScore < PB_WINNING_SCORE &&
-         millis() - practiceStart < 90000UL) {
+  bool missed = false;
+  const char *missLabel = "MISSED";
+  int lastHitY = PB_COURT_MID_Y;  // where the ball was last struck from (the serve: mid court)
+  while (!missed) {
     uint8_t zone = random(0, 2);
     uint8_t requiredPresses = zone == 0 ? 1 : 2;
 
     // Fly from the hitter to the receiving court. The small parabolic arc
-    // makes direction and timing legible without increasing the reaction
-    // window or doing more than eight OLED transfers per volley.
+    // makes direction and timing legible without doing more than eight OLED
+    // transfers per volley.
     const int startX = ballAtPlayer ? 99 : 29;
     const int endX = ballAtPlayer ? 29 : 99;
-    const int startY = PB_COURT_MID_Y;
+    const int startY = lastHitY;  // leaves from where it was hit
     const int endY = zone == 0 ? 23 : 48;
-    for (int frame = 1; frame <= 8; frame++) {
+    // While our return flies to the CPU and until it hits back, a press is
+    // an extra press and ends the rally. While the CPU's ball flies at us,
+    // an early press doesn't count (and isn't a fault).
+    bool extraPress = false;
+    for (int frame = 1; frame <= 8 && !extraPress; frame++) {
       int ballX = startX + ((endX - startX) * frame) / 8;
       int ballY = startY + ((endY - startY) * frame) / 8;
       int arc = (8 * frame * (8 - frame)) / 16;
       ballY -= arc;
-      drawPracticeCourt(true, zone, requiredPresses, "", ballX, ballY);
-      esp_task_wdt_reset();
-      delay(PB_BALL_TRAVEL_MS / 8);
+      // The hitter's paddle swings through the ball over the first frames
+      float swing = frame <= 1 ? -60.0f : frame == 2 ? 0.0f : frame == 3 ? 45.0f : 999.0f;
+      int side = swing > 900 ? -1 : (ballAtPlayer ? 1 : 0);
+      if (side == 1) swing = -swing;
+      drawPracticeCourt(true, requiredPresses, "", ballX, ballY, side, swing, startY);
+      bool pressed = pbWaitWatch(input, PB_BALL_TRAVEL_MS / 8);
+      if (pressed && !ballAtPlayer) extraPress = true;
     }
 
-    if (ballAtPlayer) {
-      unsigned long reactionWindow = max((int)PB_REACTION_TIME_MIN,
-        (int)PB_REACTION_TIME_START - (int)volleyCount * PB_REACTION_STEP);
-      unsigned long deadline = millis() + reactionWindow;
-      uint8_t pressCount = 0;
-      bool wasDown = false;
-      unsigned long confirmDeadline = 0;
-      drawPracticeCourt(true, zone, requiredPresses,
-                        requiredPresses == 1 ? "PRESS 1" : "PRESS 2",
-                        29, zone == 0 ? 23 : 48);
+    lastHitY = endY;
 
-      while (millis() < deadline || (confirmDeadline && millis() < confirmDeadline)) {
-        bool down = buttonDown();
-        if (down && !wasDown) {
-          pressCount++;
-          playPickleballHit();
-          if (pressCount == requiredPresses) {
-            confirmDeadline = millis() + PB_CONFIRM_WINDOW_MS;
-          }
+    if (!ballAtPlayer) {
+      // The CPU always returns, a little sooner as the rally grows.
+      if (!extraPress && pbWaitWatch(input, max(160, 520 - streak * 25))) extraPress = true;
+      if (extraPress) {
+        missed = true;
+        missLabel = "EXTRA PRESS";
+        break;
+      }
+      ballAtPlayer = true;
+      continue;
+    }
+
+    unsigned long reactionWindow = max(PB_SOLO_REACTION_MIN,
+      (int)PB_REACTION_TIME_START - streak * PB_REACTION_STEP);
+    unsigned long reactStart = millis();
+    uint8_t pressCount = 0;
+    unsigned long confirmStart = 0;
+    bool confirming = false;
+    drawPracticeCourt(true, requiredPresses,
+                      requiredPresses == 1 ? "PRESS 1" : "PRESS 2",
+                      29, zone == 0 ? 23 : 48);
+
+    while (true) {
+      unsigned long now = millis();
+      bool inWindow = now - reactStart < reactionWindow;
+      bool inConfirm = confirming && now - confirmStart < PB_CONFIRM_WINDOW_MS;
+      if (!inWindow && !inConfirm) break;
+      if (pbInputPressed(input, now)) {
+        pressCount++;
+        playPickleballHit();
+        if (pressCount == requiredPresses) {
+          confirming = true;
+          confirmStart = now;
         }
-        wasDown = down;
-        if (pressCount > requiredPresses) break;
-        esp_task_wdt_reset();
-        delay(10);
       }
+      if (pressCount > requiredPresses) break;
+      soundUpdate();
+      esp_task_wdt_reset();
+      delay(5);
+    }
 
-      if (pressCount == requiredPresses) {
-        volleyCount++;
-        ballAtPlayer = false;
-      } else {
-        cpuScore++;
-        volleyCount = 0;
-        drawPracticeCourt(false, zone, requiredPresses,
-                          pressCount > requiredPresses ? "TOO MANY" : "MISSED",
-                          0, 0);
-        playPickleballMiss();
-        delay(PB_POINT_DISPLAY_MS);
-        ballAtPlayer = true;
-      }
+    if (pressCount == requiredPresses) {
+      streak++;
+      ballAtPlayer = false;
     } else {
-      // CPU returns most balls, but occasionally misses so a practiced player
-      // can win. Longer rallies slightly increase its miss chance.
-      int missChance = min(38, 14 + (int)volleyCount * 3);
-      delay(max(180, 520 - (int)volleyCount * 25));
-      if (random(0, 100) < missChance) {
-        playerScore++;
-        volleyCount = 0;
-        drawPracticeCourt(false, zone, requiredPresses, "CPU MISSED", 0, 0);
-        playPickleballPoint();
-        delay(PB_POINT_DISPLAY_MS);
-        ballAtPlayer = true;
-      } else {
-        volleyCount++;
-        ballAtPlayer = true;
-      }
+      missed = true;
+      missLabel = pressCount > requiredPresses ? "TOO MANY" : "MISSED";
     }
   }
 
-  bool won = playerScore > cpuScore;
-  Serial.println("Pickleball practice complete! Score: " +
-                 String(playerScore) + "-" + String(cpuScore));
-  display.clear();
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.setFont(ArialMT_Plain_16);
-  display.drawString(64, 12, won ? "You win!" : "Practice over");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 36, "YOU " + String(playerScore) + " - " +
-                     String(cpuScore) + " CPU");
-  display.drawString(64, 52, "Offline / no wager");
-  display.display();
-  if (won) playPickleballWin();
-  else playPickleballMiss();
-  delay(1800);
-  return won ? 10 : 5;
+  Serial.printf("Pickleball rally over: %d returns\n", streak);
+  drawPracticeCourt(false, 1, missLabel, 0, 0);
+  playPickleballMiss();
+  pbWait(900);
+  soundStop();
+  while (pbRawButtonDown()) {  // don't carry a held press into the result screens
+    esp_task_wdt_reset();
+    delay(10);
+  }
+  streakOut = streak;
+  return finishGameWithScore(display, GAME_PICKLEBALL, streak);
 }
 
-int handlePickleballGame(SSD1306Wire &display) {
-  extern GanamosConfig ganamosConfig;
+// One solo rally (free: no coin cost). The caller offers "Play again" or the
+// game list afterwards, like every solo game. showDemo: the how-to on the
+// Ready screen (first rally only). *started is false when nobody pressed on
+// the Ready screen; *streak gets the returns.
+int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started) {
+  int s = 0;
+  bool st = false;
+  int happiness = pbPracticeRally(display, s, showDemo, st);
+  if (streak) *streak = s;
+  if (started) *started = st;
+  return happiness;
+}
 
-  // Initialize game state
-  memset(&pbState, 0, sizeof(pbState));
-  pbState.phase = PB_PHASE_LOBBY;
-  pbState.isHost = true;  // Assume host until we discover we're joining
-  pbState.myPlayerIndex = 0;
+// ============================================================================
+// Multiplayer
+// ============================================================================
+
+// Restores the radio on every exit path from handlePickleballRoomMatch():
+// ESP-NOW off; WiFi off again if the game turned it on, otherwise modem
+// sleep re-enabled (it is disabled during the game for ESP-NOW latency).
+// Defined in satoshi_pet_heltec.ino
+void wifiRadioOff();
+bool wifiReady();
+
+struct PbRadioSession {
+  bool wifiStartedByGame = false;
+  bool espnowActive = false;
+  ~PbRadioSession() {
+    soundStop();
+    if (espnowActive) espnowDeinit();
+    if (wifiStartedByGame) {
+      wifiRadioOff();  // also resets the WiFi state machine + shared TLS client
+    } else if (WiFi.getMode() != WIFI_OFF) {
+      WiFi.setSleep(true);
+    }
+    digitalWrite(RGB_LED, LOW);
+  }
+};
+
+static void pbShowMessage(SSD1306Wire &display, const char *line1, const char *line2) {
+  display.clear();
+  display.setFont(ArialMT_Plain_10);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (line1) display.drawString(64, line2 ? 18 : 25, line1);
+  if (line2) display.drawString(64, 34, line2);
+  display.display();
+}
+
+// Cheap fingerprint of everything static screens show; a change => redraw.
+static uint32_t pbRenderSignature(unsigned long now) {
+  uint32_t h = 2166136261u;
+  auto mix = [&h](uint32_t v) { h = (h ^ v) * 16777619u; };
+  mix(pbState.phase);
+  mix(pbState.playerCount);
+  mix(pbState.myPlayerIndex);
+  mix(pbState.isHost);
+  mix(pbState.scoreLeft);
+  mix(pbState.scoreRight);
+  mix(pbState.lastPointWinner);
+  mix(pbState.lastPointReason);
+  for (int i = 0; i < pbState.playerCount && i < MAX_GAME_PLAYERS; i++) {
+    mix((uint8_t)pbState.players[i].petInitial);
+    mix(pbState.players[i].side);
+    mix(pbState.players[i].position);
+  }
+  if (pbState.phase == PB_PHASE_COUNTDOWN) {
+    mix((now - pbState.phaseStartTime) / 1000);
+  }
+  return h;
+}
+
+static uint32_t pbRxAtStart = 0, pbOtherVersionAtStart = 0;
+
+// Why the pets never connected, in words a kid can act on: a pet on other
+// firmware (its packets are ignored), or nothing heard at all (another Wi-Fi
+// channel: on a mesh network two pets can sit on different ones; or too far)
+static void pbSyncFailText(const char *&l1, const char *&l2) {
+  if (espnowRxOtherVersionCount() != pbOtherVersionAtStart) {
+    l1 = "Other pet needs";
+    l2 = "a firmware update";
+  } else if (espnowRxAcceptedCount() == pbRxAtStart) {
+    l1 = "Can't hear your friend";
+    l2 = "Same Wi-Fi? Move closer";
+  } else {
+    l1 = "Couldn't connect";
+    l2 = "Move closer, try again";
+  }
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  esp_wifi_get_channel(&primary, &second);
+  Serial.printf("ESP-NOW sync failed: heard %lu packets, %lu from other firmware, channel %u, tx failed %lu\n",
+                (unsigned long)(espnowRxAcceptedCount() - pbRxAtStart),
+                (unsigned long)(espnowRxOtherVersionCount() - pbOtherVersionAtStart), (unsigned)primary,
+                (unsigned long)espnowTxFailedCount());
+}
+
+static void pbLogChannel() {
+  uint8_t primary = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
+    Serial.printf("ESP-NOW on WiFi channel %u (all players must share it)\n", (unsigned)primary);
+  }
+}
+
+int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster, uint8_t count,
+                              uint8_t myIndex, uint32_t matchGeneration, PbMatchOutcome &out) {
+  out = PbMatchOutcome{};
+  // Initialize game state (assignment, not memset: the struct holds Strings)
+  pbState = PickleballState{};
   pbState.phaseStartTime = millis();
+  flushButtonQueue();
+  pbReliableRemaining = 0;
+  pbLastBeep = -1;
 
-  // Check if we're joining an existing game (invite received via config)
-  extern String pendingPickleballGameId;
-  extern String pendingPickleballHostMac;
+  if (count < 2 || count > MAX_GAME_PLAYERS || myIndex >= count) return 0;
 
-  if (pendingPickleballGameId.length() > 0) {
-    pbState.isHost = false;
-    pbState.gameId = pendingPickleballGameId;
-    Serial.println("🏓 Joining existing game: " + pbState.gameId);
-  }
+  PbRadioSession radio;  // restores WiFi/ESP-NOW/LED on every return below
+  WiFi.macAddress(pbMyMac);
 
-  Serial.println(F("🏓 Starting Pickleball game..."));
-
-  // Ensure WiFi is available for lobby phase
-  if (WiFi.status() != WL_CONNECTED) {
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 20, "Connecting WiFi...");
-    display.display();
-
-    WiFi.mode(WIFI_STA);
-    WiFi.begin();
-
-    unsigned long wifiStart = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 8000) {
-      esp_task_wdt_reset();
-      delay(250);
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 20, "Connecting WiFi...");
-      int dots = ((millis() - wifiStart) / 500) % 4;
-      String dotStr = "";
-      for (int i = 0; i < dots; i++) dotStr += ".";
-      display.drawString(64, 35, dotStr);
-      display.display();
-    }
-
-    if (WiFi.status() != WL_CONNECTED) {
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 25, "WiFi failed");
-      display.drawString(64, 40, "Try again later");
-      display.display();
-      delay(2000);
-      return 0;
-    }
-    Serial.println(F("✅ WiFi connected for Pickleball"));
-  }
-
-  // Initialize ESP-NOW (works alongside WiFi STA)
+  // ESP-NOW works alongside the WiFi connection the room used
   if (!espnowInit()) {
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 25, "ESP-NOW init failed");
-    display.display();
-    delay(2000);
+    pbShowMessage(display, "Radio failed", "Try again");
+    pbWait(2000);
     return 0;
   }
+  radio.espnowActive = true;
+  WiFi.setSleep(false);  // modem sleep adds 100ms+ latency to ESP-NOW
+  pbLogChannel();
+  // To say why, if the other pets are never heard (see pbSyncFailText)
+  pbRxAtStart = espnowRxAcceptedCount();
+  pbOtherVersionAtStart = espnowRxOtherVersionCount();
 
-  // Set our receive callback
-  espnowSetReceiveCallback(pickleballOnESPNowReceive);
-
-  String myMac = espnowGetMacString();
-  Serial.println("My MAC: " + myMac);
-
-  // --- JOIN MODE: Join existing game from invite ---
-  if (!pbState.isHost) {
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 20, "Joining game...");
-    display.display();
-
-    if (!joinGameOnServer(pbState.gameId, myMac)) {
-      display.clear();
-      display.drawString(64, 25, "Failed to join");
-      display.drawString(64, 40, "game");
-      display.display();
-      delay(2000);
-      espnowDeinit();
-      return 0;
-    }
-
-    Serial.println("Joined game: " + pbState.gameId);
-    pbState.phase = PB_PHASE_LOBBY;
-    pbState.phaseStartTime = millis();
+  // Roster from the room, in seat order: the host (seat 0) is players[0]
+  for (uint8_t i = 0; i < count; i++) {
+    ESPNowPlayer &pl = pbState.players[i];
+    memcpy(pl.mac, roster[i].mac, 6);
+    pl.petInitial = roster[i].initial ? roster[i].initial : '?';
+    pl.petInitial2 = roster[i].initial ? roster[i].initial2 : 0;
+    pl.side = roster[i].side;
+    pl.position = roster[i].position;
+    if (i != myIndex && !macIsZero(pl.mac)) espnowAddPeer(pl.mac);
   }
-
-  // --- No invite: try to find an existing game first, then create ---
-  if (pbState.isHost) {
-    display.clear();
-    display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(64, 20, "Finding game...");
-    display.display();
-
-    // Try to find and join an existing lobby (wagerAmount=0 for discovery)
-    pbState.wagerAmount = 0;
-    if (!createGameOnServer()) {
-      display.clear();
-      display.drawString(64, 25, "Failed to connect");
-      display.display();
-      delay(2000);
-      espnowDeinit();
-      return 0;
-    }
-
-    if (!pbState.isHost) {
-      // Found and joined an existing game
-      Serial.println("🏓 Joined existing game: " + pbState.gameId);
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 20, "Found game!");
-      display.drawString(64, 35, String(pbState.playerCount) + " players");
-      display.display();
-      delay(800);
-    } else {
-      // No game found — we're hosting. Now ask about wager.
-      Serial.println("🏓 No existing game found, hosting new one: " + pbState.gameId);
-
-      const uint16_t wagerOptions[] = {0, 100, 500, 1000};
-      int wagerIdx = 0;
-      bool wagerSelected = false;
-      bool lastWagerBtn = false;
-      unsigned long wagerTimeout = millis() + 15000;
-
-      while (!wagerSelected && millis() < wagerTimeout) {
-        esp_task_wdt_reset();
-        display.clear();
-        display.setFont(ArialMT_Plain_16);
-        display.setTextAlignment(TEXT_ALIGN_CENTER);
-        display.drawString(64, 0, "WAGER?");
-
-        display.setFont(ArialMT_Plain_24);
-        if (wagerOptions[wagerIdx] == 0) {
-          display.drawString(64, 20, "FREE");
-        } else {
-          display.drawString(64, 20, String(wagerOptions[wagerIdx]));
-        }
-
-        display.setFont(ArialMT_Plain_10);
-        display.drawString(64, 50, "Tap=cycle  Hold=pick");
-        display.display();
-
-        bool btn = digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-
-        if (btn && !lastWagerBtn) {
-          unsigned long pressStart = millis();
-          while ((digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW)
-                 && millis() - pressStart < 2000) {
-            esp_task_wdt_reset();
-            delay(20);
-          }
-          unsigned long dur = millis() - pressStart;
-
-          if (dur >= 500) {
-            playMenuSelectTone();
-            wagerSelected = true;
-          } else {
-            playButtonChirp();
-            wagerIdx = (wagerIdx + 1) % 4;
-          }
-        }
-        lastWagerBtn = btn;
-        delay(30);
-      }
-
-      uint16_t selectedWager = wagerOptions[wagerIdx];
-      Serial.printf("🏓 Wager selected: %d sats\n", selectedWager);
-
-      // Transition game from "setup" to "lobby" (also sets wager)
-      pbState.wagerAmount = selectedWager;
-      updateGameWager(selectedWager);
-    }
-  }
-
-  // --- Wager acceptance screen for joiners ---
-  if (!pbState.isHost && pbState.wagerAmount > 0) {
-    bool wagerDecision = false;
-    bool wagerAccepted = false;
-    bool lastAccBtn = false;
-    unsigned long acceptTimeout = millis() + 15000;
-
-    while (!wagerDecision && millis() < acceptTimeout) {
-      esp_task_wdt_reset();
-      display.clear();
-      display.setFont(ArialMT_Plain_16);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 0, "WAGER");
-
-      display.setFont(ArialMT_Plain_24);
-      display.drawString(64, 18, String(pbState.wagerAmount));
-
-      display.setFont(ArialMT_Plain_10);
-      display.drawString(64, 46, "Hold=Accept  Tap=Decline");
-      display.display();
-
-      bool btn = digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-      if (btn && !lastAccBtn) {
-        unsigned long pressStart = millis();
-        while ((digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW)
-               && millis() - pressStart < 2000) {
-          esp_task_wdt_reset();
-          delay(20);
-        }
-        unsigned long dur = millis() - pressStart;
-        wagerDecision = true;
-        wagerAccepted = (dur >= 500);
-      }
-      lastAccBtn = btn;
-      delay(30);
-    }
-
-    if (!wagerAccepted) {
-      Serial.println(F("🏓 Wager declined, exiting game"));
-      setWagerConsent(false); // Removes this device from the lobby atomically.
-      display.clear();
-      display.setFont(ArialMT_Plain_10);
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 25, "Wager declined");
-      display.display();
-      delay(1500);
-      espnowDeinit();
-      return 0;
-    }
-
-    playMenuSelectTone();
-    if (!setWagerConsent(true)) {
-      display.clear();
-      display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawString(64, 25, "Could not accept wager");
-      display.display();
-      delay(1500);
-      espnowDeinit();
-      return 0;
-    }
-    Serial.printf("🏓 Wager of %d sats accepted\n", pbState.wagerAmount);
-  }
+  pbState.playerCount = count;
+  pbSetupCpu();
+  pbState.myPlayerIndex = myIndex;
+  pbState.isHost = (myIndex == 0);
+  pbState.players[myIndex].connected = true;
+  pbState.players[myIndex].ready = true;
+  pbState.matchGeneration = matchGeneration;
+  pbState.phase = PB_PHASE_ESPNOW_SYNC;
+  pbState.phaseStartTime = millis();
+  pbState.lastStateSend = 0;
+  Serial.printf("Pickleball room match: %u players, me %u (%s), gen %lu\n",
+                (unsigned)count, (unsigned)myIndex, pbState.isHost ? "host" : "client",
+                (unsigned long)matchGeneration);
 
   // ====================================================================
   // Main game loop (blocks until game ends or cancelled)
   // ====================================================================
 
   bool gameRunning = true;
+  const char *exitLine1 = nullptr;  // shown briefly when the game aborts
+  const char *exitLine2 = nullptr;
   unsigned long lastRender = 0;
-  const unsigned long RENDER_INTERVAL = 50; // 20 FPS
+  const unsigned long RENDER_INTERVAL = 50; // 20 FPS while the ball moves
+  uint32_t lastSignature = 0;
+  bool forceRedraw = true;
+
+  PbInput input;
+  pbInputInit(input);
 
   while (gameRunning) {
     unsigned long now = millis();
     esp_task_wdt_reset(); // Feed watchdog
+    soundUpdate();
 
-    // --- Check for local button press ---
-    bool prgBtn = digitalRead(BUTTON_PIN_PRG) == LOW;
-    bool extBtn = digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
-    static bool lastBtnState = false;
-    bool currentBtn = prgBtn || extBtn;
+    // --- Apply ESP-NOW packets queued by the WiFi-task callback ---
+    pbProcessRx(now);
 
-    if (currentBtn && !lastBtnState) {
-      // Button just pressed
+    // --- Check for local button press (debounced) ---
+    if (pbInputPressed(input, now)) {
       handleLocalButtonPress();
     }
-    lastBtnState = currentBtn;
 
     // --- Phase-specific logic ---
     switch (pbState.phase) {
-      case PB_PHASE_LOBBY: {
-        // Poll server for player list
-        if (now - pbState.lastLobbyPoll > PB_LOBBY_POLL_MS) {
-          pbState.lastLobbyPoll = now;
-          pollLobbyState();
-        }
-
-        // Check for lobby timeout (100 seconds)
-        if (now - pbState.phaseStartTime > 100000 && pbState.playerCount < 2) {
-          Serial.println(F("Lobby timed out"));
-          gameRunning = false;
-        }
-        break;
-      }
-
       case PB_PHASE_ESPNOW_SYNC: {
-        // Host: wait for all players to send LOBBY_READY via ESP-NOW
         if (pbState.isHost) {
+          // Host: wait for all players to send LOBBY_READY via ESP-NOW
           bool allReady = true;
           bool allStartAcknowledged = true;
           for (int i = 1; i < pbState.playerCount; i++) { // Skip host (idx 0)
@@ -785,19 +1010,19 @@ int handlePickleballGame(SSD1306Wire &display) {
 
           // Never begin with missing players. A dropped start packet is retried
           // until every client acknowledges the current match generation.
-          if (allReady && allStartAcknowledged) {
+          if (pbState.playerCount >= 2 && allReady && allStartAcknowledged) {
             Serial.println(F("ESP-NOW sync complete, starting countdown"));
-            pbState.phase = PB_PHASE_COUNTDOWN;
-            pbState.phaseStartTime = now;
+            pbStartMatch(now);
           } else if (allReady && now - pbState.lastStateSend > 250) {
             pbState.lastStateSend = now;
             // Send GAME_START to each player with their index
             GameStartMessage startMsg;
+            memset(&startMsg, 0, sizeof(startMsg));
             startMsg.type = MSG_GAME_START;
             startMsg.generation = pbState.matchGeneration;
             startMsg.sequence = ++pbState.sendSequence;
             startMsg.playerCount = pbState.playerCount;
-            for (int i = 0; i < pbState.playerCount; i++) {
+            for (int i = 0; i < pbState.playerCount && i < MAX_GAME_PLAYERS; i++) {
               startMsg.initials[i] = pbState.players[i].petInitial;
               startMsg.sides[i] = pbState.players[i].side;
               startMsg.positions[i] = pbState.players[i].position;
@@ -811,25 +1036,27 @@ int handlePickleballGame(SSD1306Wire &display) {
               }
             }
           }
-          if (now - pbState.phaseStartTime > 15000 && !(allReady && allStartAcknowledged)) {
+          if (pbState.phase == PB_PHASE_ESPNOW_SYNC && now - pbState.phaseStartTime > 15000) {
             Serial.println(F("ESP-NOW sync failed: missing ready/start acknowledgement"));
+            pbSyncFailText(exitLine1, exitLine2);
             gameRunning = false;
           }
         } else {
-          // Client: send LOBBY_READY and wait for GAME_START
-          if (now - pbState.lastStateSend > 500) {
+          // Client: send LOBBY_READY to the host and wait for GAME_START
+          if (now - pbState.lastStateSend > 500 && pbState.playerCount > 0) {
             pbState.lastStateSend = now;
             LobbyReadyMessage ready;
             ready.type = MSG_LOBBY_READY;
             ready.generation = pbState.matchGeneration;
             ready.playerIndex = pbState.myPlayerIndex;
             ready.petInitial = ganamosConfig.petName.charAt(0);
-            espnowBroadcast((uint8_t*)&ready, sizeof(ready));
+            espnowSend(pbState.players[0].mac, (uint8_t*)&ready, sizeof(ready));
           }
 
           // Timeout waiting for game start
           if (now - pbState.phaseStartTime > 15000) {
-            Serial.println(F("ESP-NOW sync timeout"));
+            Serial.println(F("ESP-NOW sync timeout (no GAME_START from host)"));
+            pbSyncFailText(exitLine1, exitLine2);
             gameRunning = false;
           }
         }
@@ -846,12 +1073,9 @@ int handlePickleballGame(SSD1306Wire &display) {
           pbState.phaseStartTime = now;
           pbState.servingSide = 0; // Left serves first
           playCountdownGo();
-        } else {
-          static int lastBeep = -1;
-          if (secondsLeft != lastBeep) {
-            lastBeep = secondsLeft;
-            playCountdownBeep();
-          }
+        } else if (secondsLeft != pbLastBeep) {
+          pbLastBeep = secondsLeft;
+          playCountdownBeep();
         }
         break;
       }
@@ -863,7 +1087,7 @@ int handlePickleballGame(SSD1306Wire &display) {
           pbState.ballSide = receiveSide;
           pbState.ballZone = random(0, 2); // 0=top, 1=bottom
 
-          // Find the target player
+          // Find the target player (the CPU counts when it holds that quadrant)
           pbState.targetPlayerIdx = 255; // Invalid
           for (int i = 0; i < pbState.playerCount; i++) {
             if (pbState.players[i].side == receiveSide &&
@@ -871,6 +1095,10 @@ int handlePickleballGame(SSD1306Wire &display) {
               pbState.targetPlayerIdx = i;
               break;
             }
+          }
+          if (pbState.targetPlayerIdx == 255 && pbState.cpuActive &&
+              pbState.cpuSide == receiveSide && pbState.cpuPosition == pbState.ballZone) {
+            pbState.targetPlayerIdx = PB_CPU_IDX;
           }
 
           // If only 1 player on receiving side (1v2 or 1v1), they're the target regardless of zone
@@ -883,13 +1111,22 @@ int handlePickleballGame(SSD1306Wire &display) {
             }
           }
 
-          // Reset button tracking for new volley
+          // Nobody on the receiving side (bad lobby assignment): can't play
+          if (pbState.targetPlayerIdx == 255) {
+            Serial.println(F("No player on receiving side; aborting game"));
+            exitLine1 = "Team setup error";
+            gameRunning = false;
+            break;
+          }
+
+          // New volley: presses tagged with an older volleyId are dropped
+          pbState.volleyId++;
           pbState.buttonPressCount = 0;
           pbState.hitConfirmed = false;
           pbState.confirmDeadline = 0;
 
           // Determine required presses: 1 for top zone, 2 for bottom zone
-          bool isSoloOnSide = true;
+          bool isSoloOnSide = !(pbState.cpuActive && pbState.cpuSide == receiveSide);
           for (int i = 0; i < pbState.playerCount; i++) {
             if (i != pbState.targetPlayerIdx &&
                 pbState.players[i].side == receiveSide) {
@@ -916,11 +1153,25 @@ int handlePickleballGame(SSD1306Wire &display) {
         if (pbState.isHost && (now - pbState.phaseStartTime > PB_BALL_TRAVEL_MS)) {
           pbState.phase = PB_PHASE_BALL_LANDED;
           pbState.phaseStartTime = now;
+          flushButtonQueue();  // only presses made while the ball is down count
 
           // Progressive difficulty: reaction window shrinks each volley
           int reactionMs = PB_REACTION_TIME_START - (pbState.volleyCount * PB_REACTION_STEP);
           if (reactionMs < PB_REACTION_TIME_MIN) reactionMs = PB_REACTION_TIME_MIN;
           pbState.reactionDeadline = now + reactionMs;
+
+          // CPU's ball: it returns most of them, a little less often as the
+          // rally speeds up, swinging somewhere inside the reaction window.
+          if (pbIsCpu(pbState.targetPlayerIdx)) {
+            int hitPct = PB_CPU_HIT_PCT_START - pbState.volleyCount * PB_CPU_HIT_PCT_STEP;
+            if (hitPct < PB_CPU_HIT_PCT_MIN) hitPct = PB_CPU_HIT_PCT_MIN;
+            pbState.cpuWillHit = (int)random(0, 100) < hitPct;
+            int latest = reactionMs - 150;
+            if (latest < 250) latest = 250;
+            pbState.cpuHitAt = now + random(200, latest);
+          } else {
+            pbState.cpuWillHit = false;
+          }
 
           sendGameStateToPlayers();
           playPickleballHit();
@@ -933,26 +1184,35 @@ int handlePickleballGame(SSD1306Wire &display) {
 
       case PB_PHASE_BALL_LANDED: {
         if (pbState.isHost) {
-          uint8_t targetSide = pbState.players[pbState.targetPlayerIdx].side;
+          if (!pbValidTarget(pbState.targetPlayerIdx)) {
+            // Should not happen (SERVING validates); re-serve safely
+            pbState.phase = PB_PHASE_SERVING;
+            pbState.phaseStartTime = now;
+            break;
+          }
+          uint8_t targetSide = pbSideOf(pbState.targetPlayerIdx);
 
-          // --- Handle incoming button press ---
+          // --- Handle incoming button presses for this volley ---
           PendingButtonPress pendingPress;
-          if (dequeueButtonPress(pendingPress)) {
+          while (pbState.phase == PB_PHASE_BALL_LANDED && dequeueButtonPress(pendingPress)) {
+            if (pendingPress.volleyId != pbState.volleyId) continue;   // stale
             uint8_t pressedIdx = pendingPress.playerIndex;
+            if (pressedIdx >= pbState.playerCount) continue;
             uint8_t presserSide = pbState.players[pressedIdx].side;
 
-            if (presserSide != targetSide) {
+            if (presserSide == pbState.lastHitSide) {
+              // Pressed again while their own return is still with the other side
+              awardPoint(1 - presserSide, PB_MISS_DOUBLE_FAULT);
+            } else if (presserSide != targetSide) {
               // Wrong side pressed — fault
               awardPoint(1 - presserSide, PB_MISS_WRONG_PLAYER);
             } else if (pbState.playerCount > 2 && pressedIdx != pbState.targetPlayerIdx) {
               // Doubles: wrong player on correct side
-              uint8_t scoringSide = 1 - targetSide;
-              awardPoint(scoringSide, PB_MISS_WRONG_PLAYER);
+              awardPoint(1 - targetSide, PB_MISS_WRONG_PLAYER);
             } else if (pbState.hitConfirmed) {
               // Already hit the required count — extra press is a fault
               pbState.hitConfirmed = false;
-              uint8_t scoringSide = 1 - targetSide;
-              awardPoint(scoringSide, PB_MISS_DOUBLE_FAULT);
+              awardPoint(1 - targetSide, PB_MISS_DOUBLE_FAULT);
             } else {
               pbState.buttonPressCount++;
 
@@ -962,27 +1222,37 @@ int handlePickleballGame(SSD1306Wire &display) {
                 pbState.confirmDeadline = now + PB_CONFIRM_WINDOW_MS;
                 playPickleballHit();
               } else if (pbState.buttonPressCount > pbState.requiredPresses) {
-                // Over-pressed before confirm even started (shouldn't happen, safety net)
-                uint8_t scoringSide = 1 - targetSide;
-                awardPoint(scoringSide, PB_MISS_DOUBLE_FAULT);
+                // Over-pressed before confirm even started (safety net)
+                awardPoint(1 - targetSide, PB_MISS_DOUBLE_FAULT);
               }
             }
           }
+          if (pbState.phase != PB_PHASE_BALL_LANDED) break;
+
+          // --- CPU's swing (host only) ---
+          if (pbIsCpu(pbState.targetPlayerIdx) && pbState.cpuWillHit && !pbState.hitConfirmed &&
+              (long)(now - pbState.cpuHitAt) >= 0) {
+            pbState.cpuWillHit = false;
+            pbState.hitConfirmed = true;
+            pbState.confirmDeadline = now + PB_CONFIRM_WINDOW_MS;
+            playPickleballHit();
+          }
 
           // --- Check confirm window expiry (successful hit!) ---
-          if (pbState.hitConfirmed && now >= pbState.confirmDeadline) {
+          if (pbState.hitConfirmed && (long)(now - pbState.confirmDeadline) >= 0) {
             pbState.hitConfirmed = false;
+            pbState.lastHitSide = targetSide;  // its presses are extra until returned
             pbState.volleyCount++;
             pbState.servingSide = targetSide;
             pbState.phase = PB_PHASE_SERVING;
             pbState.phaseStartTime = now;
             sendGameStateToPlayers();
+            break;
           }
 
           // --- Check reaction timeout (missed the ball) ---
-          if (!pbState.hitConfirmed && now > pbState.reactionDeadline) {
-            uint8_t scoringSide = 1 - targetSide;
-            awardPoint(scoringSide, PB_MISS_TIMEOUT);
+          if (!pbState.hitConfirmed && (long)(now - pbState.reactionDeadline) > 0) {
+            awardPoint(1 - targetSide, PB_MISS_TIMEOUT);
           }
         }
         break;
@@ -992,34 +1262,20 @@ int handlePickleballGame(SSD1306Wire &display) {
         if (now - pbState.phaseStartTime > PB_POINT_DISPLAY_MS) {
           // Check for game over
           if (pbState.scoreLeft >= PB_WINNING_SCORE || pbState.scoreRight >= PB_WINNING_SCORE) {
-            pbState.phase = PB_PHASE_GAME_OVER;
-            pbState.phaseStartTime = now;
-
+            uint8_t winnerSide = (pbState.scoreLeft >= PB_WINNING_SCORE) ? 0 : 1;
             if (pbState.isHost) {
-              // Send game over to all players
               GameOverMessage gameOver;
               gameOver.type = MSG_GAME_OVER;
               gameOver.generation = pbState.matchGeneration;
               gameOver.sequence = ++pbState.sendSequence;
-              gameOver.winnerSide = (pbState.scoreLeft >= PB_WINNING_SCORE) ? 0 : 1;
+              gameOver.winnerSide = winnerSide;
               gameOver.scoreLeft = pbState.scoreLeft;
               gameOver.scoreRight = pbState.scoreRight;
-              espnowBroadcast((uint8_t*)&gameOver, sizeof(gameOver));
-
-              // Report to server (also parses wager settlement)
-              reportGameComplete();
-
-              uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
-              if (gameOver.winnerSide == mySide) {
-                if (pbState.wagerResult > 0) {
-                  playWagerVictoryFanfare();
-                } else {
-                  playPickleballWin();
-                }
-              } else {
-                playPickleballMiss();
-              }
+              pbSendReliable(&gameOver, sizeof(gameOver));
+              pbFlushReliable();
             }
+            // Clients also get here on their own if every GAME_OVER copy is lost
+            pbEnterGameOver(winnerSide);
           } else {
             // Next serve
             pbState.phase = PB_PHASE_SERVING;
@@ -1030,20 +1286,14 @@ int handlePickleballGame(SSD1306Wire &display) {
       }
 
       case PB_PHASE_GAME_OVER: {
-        unsigned long gameOverDuration = (pbState.wagerResult != 0) ? 8000 : 5000;
-        if (now - pbState.phaseStartTime > gameOverDuration) {
+        if (now - pbState.phaseStartTime > 4000) {
           gameRunning = false;
         }
 
         // Blink LED for winner during game-over display
-        uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
         uint8_t winSide = (pbState.scoreLeft >= PB_WINNING_SCORE) ? 0 : 1;
-        if (winSide == mySide) {
-          if ((now - pbState.phaseStartTime) % 500 < 250) {
-            digitalWrite(RGB_LED, HIGH);
-          } else {
-            digitalWrite(RGB_LED, LOW);
-          }
+        if (winSide == mySide()) {
+          digitalWrite(RGB_LED, ((now - pbState.phaseStartTime) % 500 < 250) ? HIGH : LOW);
         }
         break;
       }
@@ -1057,93 +1307,135 @@ int handlePickleballGame(SSD1306Wire &display) {
       }
     }
 
-    if (pbState.isHost && pbState.phase >= PB_PHASE_COUNTDOWN &&
+    // --- Host: presence pings + disconnect detection ---
+    if (gameRunning && pbState.isHost && pbState.phase >= PB_PHASE_COUNTDOWN &&
         pbState.phase < PB_PHASE_GAME_OVER && now - pbState.lastPresencePing > 2000) {
       pbState.lastPresencePing = now;
-      PingMessage ping{MSG_PING, pbState.matchGeneration, now};
+      PingMessage ping;
+      ping.type = MSG_PING;
+      ping.generation = pbState.matchGeneration;
+      ping.timestamp = now;
       espnowBroadcast((uint8_t*)&ping, sizeof(ping));
       for (int i = 1; i < pbState.playerCount; i++) {
         if (pbState.playerLastSeen[i] != 0 && now - pbState.playerLastSeen[i] > 8000) {
-          Serial.printf("🏓 Player %d disconnected\n", i);
+          Serial.printf("Player %d disconnected\n", i);
           uint8_t disconnectedSide = pbState.players[i].side;
-          if (disconnectedSide == 0) pbState.scoreRight = PB_WINNING_SCORE;
-          else pbState.scoreLeft = PB_WINNING_SCORE;
+          // Other side wins: set it one short, then award the final point
+          if (disconnectedSide == 0) pbState.scoreRight = PB_WINNING_SCORE - 1;
+          else pbState.scoreLeft = PB_WINNING_SCORE - 1;
           awardPoint(1 - disconnectedSide, PB_MISS_DISCONNECTED);
           break;
         }
       }
     }
 
-    // --- Render ---
-    if (now - lastRender > RENDER_INTERVAL) {
-      lastRender = now;
+    // --- Client: host-loss detection ---
+    if (gameRunning && !pbState.isHost && pbState.startReceived &&
+        pbState.phase >= PB_PHASE_COUNTDOWN && pbState.phase < PB_PHASE_GAME_OVER &&
+        now - pbState.lastHostRx > PB_HOST_LOST_MS) {
+      Serial.println(F("Host lost: no packets for 5s"));
+      exitLine1 = "Host lost";
+      exitLine2 = "Game ended";
+      gameRunning = false;
+    }
 
-      display.clear();
+    pbServiceReliable(now);
 
-      switch (pbState.phase) {
-        case PB_PHASE_LOBBY:
-          renderLobby(display);
-          break;
-        case PB_PHASE_ESPNOW_SYNC:
-          display.setFont(ArialMT_Plain_10);
-          display.setTextAlignment(TEXT_ALIGN_CENTER);
-          display.drawString(64, 20, "Connecting...");
-          display.drawString(64, 35, String(pbState.playerCount) + " players");
-          break;
-        case PB_PHASE_COUNTDOWN:
-          renderCountdown(display, PB_COUNTDOWN_SECS - (int)((now - pbState.phaseStartTime) / 1000));
-          break;
-        case PB_PHASE_SERVING:
-        case PB_PHASE_BALL_TRAVEL:
-        case PB_PHASE_BALL_LANDED:
-          renderCourt(display);
-          renderScore(display);
-          if (pbState.phase == PB_PHASE_BALL_TRAVEL) renderBallTravel(display);
-          if (pbState.phase == PB_PHASE_BALL_LANDED) renderBallLanded(display);
-          break;
-        case PB_PHASE_POINT_RESULT:
-          renderCourt(display);
-          renderScore(display);
-          renderPointResult(display);
-          break;
-        case PB_PHASE_GAME_OVER:
-          renderGameOver(display);
-          break;
+    // --- Render: 20fps only while the ball moves; static screens on change ---
+    if (gameRunning) {
+      now = millis();
+      bool animated = (pbState.phase == PB_PHASE_BALL_TRAVEL ||
+                       pbState.phase == PB_PHASE_BALL_LANDED ||
+                       (pbState.phase == PB_PHASE_POINT_RESULT && now - pbState.phaseStartTime < 400) ||
+                       pbState.phase == PB_PHASE_ESPNOW_SYNC ||  // the dots travel
+                       pbState.phase == PB_PHASE_COUNTDOWN ||   // the ring shrinks each second
+                       pbState.phase == PB_PHASE_GAME_OVER);    // trophy and confetti, or the points
+      bool draw = false;
+      uint32_t sig = pbRenderSignature(now);
+      if (forceRedraw || sig != lastSignature) {
+        draw = true;
+      } else if (animated && now - lastRender >= RENDER_INTERVAL) {
+        draw = true;
       }
 
-      display.display();
+      if (draw) {
+        lastRender = now;
+        lastSignature = sig;
+        forceRedraw = false;
+
+        display.clear();
+
+        switch (pbState.phase) {
+          case PB_PHASE_ESPNOW_SYNC: {
+            // Two smiling pets with dots travelling between them
+            uiFace(display, 20, 28, 12, true);
+            uiFace(display, 108, 28, 12, true);
+            unsigned long at = now - pbState.phaseStartTime;
+            for (int k = 0; k < 3; k++) {
+              int x = 40 + (int)((at / 150 + k * 3) % 9) * 6;
+              if (x < 88) uiDot(display, x, 28);
+            }
+            char buf[24];
+            display.setFont(ArialMT_Plain_10);
+            display.setTextAlignment(TEXT_ALIGN_CENTER);
+            snprintf(buf, sizeof(buf), "Finding friends (%u)", (unsigned)pbState.playerCount);
+            display.drawString(64, 48, buf);
+            break;
+          }
+          case PB_PHASE_COUNTDOWN:
+            renderCountdown(display, now - pbState.phaseStartTime);
+            break;
+          case PB_PHASE_SERVING:
+          case PB_PHASE_BALL_TRAVEL:
+          case PB_PHASE_BALL_LANDED:
+            renderCourt(display);
+            renderScore(display);
+            if (pbState.phase == PB_PHASE_BALL_TRAVEL) renderBallTravel(display);
+            if (pbState.phase == PB_PHASE_BALL_LANDED) {
+              renderBallLanded(display);
+              pbNoteLanding();
+            }
+            break;
+          case PB_PHASE_POINT_RESULT:
+            pbForgetLanding();
+            renderCourt(display);
+            renderScore(display);
+            renderPointResult(display);
+            break;
+          case PB_PHASE_GAME_OVER:
+            renderGameOver(display, now - pbState.phaseStartTime);
+            break;
+        }
+
+        display.display();
+      }
     }
 
     delay(5); // Small yield
-    yield();
   }
 
-  // Clean up
-  espnowDeinit();
-  digitalWrite(RGB_LED, LOW);
-
-  // Suppress duplicate sats celebration if wager was involved
-  if (pbState.wagerResult != 0) {
-    suppressNextSatsCelebration = true;
+  if (exitLine1) {
+    pbShowMessage(display, exitLine1, exitLine2);
+    pbWait(1500);
   }
 
-  // Return happiness bonus. Wager pet coins arrive from the authoritative server
-  // ledger on the next config sync; crediting locally here would double-mint them.
+  // Bets are paid by the server once every pet's report agrees; won sats reach
+  // the pet through the next config sync. (Radio/ESP-NOW/LED cleanup happens in
+  // PbRadioSession's destructor.)
   if (pbState.phase == PB_PHASE_GAME_OVER) {
-    uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
     uint8_t winnerSide = (pbState.scoreLeft >= PB_WINNING_SCORE) ? 0 : 1;
-    if (winnerSide == mySide) {
-      return 30;
-    } else {
-      return 15;
-    }
+    out.finished = true;
+    out.winnerSide = winnerSide;
+    out.scoreLeft = pbState.scoreLeft;
+    out.scoreRight = pbState.scoreRight;
+    out.iWon = (winnerSide == mySide());
+    return out.iWon ? 30 : 15;
   }
-
   return 0;
 }
 
 // ============================================================================
-// Helper: Award a point
+// Helper: Award a point (host only)
 // ============================================================================
 
 static void awardPoint(uint8_t scoringSide, uint8_t reason) {
@@ -1157,6 +1449,9 @@ static void awardPoint(uint8_t scoringSide, uint8_t reason) {
   pbState.lastPointReason = reason;
   pbState.phase = PB_PHASE_POINT_RESULT;
   pbState.phaseStartTime = millis();
+  pbState.hitConfirmed = false;
+  pbState.lastHitSide = 255;
+  flushButtonQueue();
 
   // Reset rally volley count (difficulty resets each point)
   pbState.volleyCount = 0;
@@ -1164,7 +1459,7 @@ static void awardPoint(uint8_t scoringSide, uint8_t reason) {
   // Alternate serve
   pbState.servingSide = 1 - scoringSide;
 
-  // Send point scored to all players
+  // Send point scored to all players (3 copies, same sequence)
   PointScoredMessage msg;
   msg.type = MSG_POINT_SCORED;
   msg.generation = pbState.matchGeneration;
@@ -1173,51 +1468,55 @@ static void awardPoint(uint8_t scoringSide, uint8_t reason) {
   msg.scoreLeft = pbState.scoreLeft;
   msg.scoreRight = pbState.scoreRight;
   msg.reason = reason;
-  espnowBroadcast((uint8_t*)&msg, sizeof(msg));
+  pbSendReliable(&msg, sizeof(msg));
 
   // Sound on host
-  uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
-  if (scoringSide == mySide) {
+  if (scoringSide == mySide()) {
     playPickleballPoint();
   } else {
     playPickleballMiss();
   }
 
-  Serial.printf("🏓 Point! L:%d R:%d (reason:%d)\n", pbState.scoreLeft, pbState.scoreRight, reason);
+  Serial.printf("Point! L:%d R:%d (reason:%d)\n", pbState.scoreLeft, pbState.scoreRight, reason);
 }
 
 // ============================================================================
 // Button handling
 // ============================================================================
 
-static void handleLocalButtonPress() {
-  if (pbState.phase == PB_PHASE_LOBBY) {
-    // In lobby: host can start game if 2+ players
-    if (pbState.isHost && pbState.playerCount >= 2) {
-      pbState.lobbyStartRequested = true;
-      Serial.println(F("Host starting game..."));
-      if (startCountdownOnServer()) {
-        pbState.phase = PB_PHASE_ESPNOW_SYNC;
-        pbState.phaseStartTime = millis();
-      } else {
-        Serial.println(F("Host start rejected; remaining in lobby"));
-      }
-    }
-    return;
-  }
+// A press the host got outside the current volley's hit window while the
+// ball is in play (serve pause, ball flying, or another volley's window). If
+// the presser's side made the return that is still in flight, it is an extra
+// press: the point goes to the other side. Presses before the first hit of a
+// point, or while the ball flies toward the presser (an early swing), are
+// ignored as before.
+static void pbHostOutOfTurnPress(uint8_t playerIdx) {
+  if (!pbState.isHost || playerIdx >= pbState.playerCount) return;
+  if (pbState.phase != PB_PHASE_SERVING && pbState.phase != PB_PHASE_BALL_TRAVEL &&
+      pbState.phase != PB_PHASE_BALL_LANDED) return;
+  if (pbState.lastHitSide > 1 || pbState.players[playerIdx].side != pbState.lastHitSide) return;
+  Serial.printf("Extra press from player %u after their return\n", playerIdx);
+  awardPoint(1 - pbState.lastHitSide, PB_MISS_DOUBLE_FAULT);
+}
 
-  if (pbState.phase == PB_PHASE_BALL_LANDED) {
+static void handleLocalButtonPress() {
+  if (pbState.phase == PB_PHASE_BALL_LANDED || pbState.phase == PB_PHASE_SERVING ||
+      pbState.phase == PB_PHASE_BALL_TRAVEL) {
+    // Every press while the ball is in play goes to the host, which decides:
+    // a hit in this volley's window, an extra press (fault), or nothing
     if (pbState.isHost) {
       // Host handles own button press directly
-      queueButtonPress(pbState.myPlayerIndex, ++pbState.playerButtonSequence[pbState.myPlayerIndex]);
-    } else {
-      // Client: send button press to host
+      if (pbState.phase == PB_PHASE_BALL_LANDED) queueButtonPress(pbState.myPlayerIndex, pbState.volleyId);
+      else pbHostOutOfTurnPress(pbState.myPlayerIndex);
+    } else if (pbState.startReceived && pbState.playerCount > 0) {
+      // Client: send button press to host, tagged with the current volley
       ButtonPressMessage msg;
       msg.type = MSG_BUTTON_PRESS;
       msg.generation = pbState.matchGeneration;
       msg.sequence = ++pbState.playerButtonSequence[pbState.myPlayerIndex];
       msg.playerIndex = pbState.myPlayerIndex;
       msg.timestamp = millis();
+      msg.volleyId = pbState.volleyId;
       espnowSend(pbState.players[0].mac, (uint8_t*)&msg, sizeof(msg));
     }
     return;
@@ -1237,6 +1536,7 @@ static void handleLocalButtonPress() {
 static void sendGameStateToPlayers() {
   if (!pbState.isHost) return;
 
+  unsigned long now = millis();
   GameStateMessage msg;
   msg.type = MSG_GAME_STATE;
   msg.generation = pbState.matchGeneration;
@@ -1248,9 +1548,12 @@ static void sendGameStateToPlayers() {
   msg.scoreRight = pbState.scoreRight;
   msg.servingSide = pbState.servingSide;
   msg.targetPlayerIdx = pbState.targetPlayerIdx;
-  msg.reactionTimeMs = (pbState.reactionDeadline > millis())
-    ? (pbState.reactionDeadline - millis()) : 0;
-  msg.timestamp = millis();
+  long remaining = (long)(pbState.reactionDeadline - now);
+  if (remaining < 0) remaining = 0;
+  if (remaining > 65535) remaining = 65535;
+  msg.reactionTimeMs = (uint16_t)remaining;
+  msg.timestamp = now;
+  msg.volleyId = pbState.volleyId;
 
   espnowBroadcast((uint8_t*)&msg, sizeof(msg));
 }
@@ -1260,9 +1563,11 @@ static void sendGameStateToPlayers() {
 // ============================================================================
 
 static void renderScore(SSD1306Wire &display) {
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%u - %u", (unsigned)pbState.scoreLeft, (unsigned)pbState.scoreRight);
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 0, String(pbState.scoreLeft) + " - " + String(pbState.scoreRight));
+  display.drawString(64, 0, buf);
 }
 
 static void renderCourt(SSD1306Wire &display) {
@@ -1275,695 +1580,306 @@ static void renderCourt(SSD1306Wire &display) {
   }
 
   // Horizontal splits on each side (top/bottom zones)
-  // Left side split
   display.drawLine(PB_COURT_X, PB_COURT_MID_Y, PB_NET_X - 1, PB_COURT_MID_Y);
-  // Right side split
   display.drawLine(PB_NET_X + 1, PB_COURT_MID_Y, PB_COURT_X + PB_COURT_W - 1, PB_COURT_MID_Y);
 
   // Player initials in their zones
   display.setFont(ArialMT_Plain_10);
 
-  for (int i = 0; i < pbState.playerCount; i++) {
+  for (int i = 0; i < pbState.playerCount && i < MAX_GAME_PLAYERS; i++) {
     ESPNowPlayer &p = pbState.players[i];
-    int x, y;
+    int x = (p.side == 0)
+      ? PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2
+      : PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2;
+    int y = (p.position == 0) ? PB_COURT_Y + 4 : PB_COURT_MID_Y + 4;
 
-    if (p.side == 0) { // Left
-      x = PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2;
-    } else { // Right
-      x = PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2;
-    }
-
-    if (p.position == 0) { // Top
-      y = PB_COURT_Y + 4;
-    } else { // Bottom
-      y = PB_COURT_MID_Y + 4;
-    }
-
+    char label[4];
+    pbPlayerLabel(i, label);
     display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(x, y, String(p.petInitial));
+    display.drawString(x, y, label);
+  }
+  if (pbState.cpuActive) {
+    int x = (pbState.cpuSide == 0)
+      ? PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2
+      : PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2;
+    int y = (pbState.cpuPosition == 0) ? PB_COURT_Y + 4 : PB_COURT_MID_Y + 4;
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(x, y, "CPU");
   }
 
   // For solo player on a side: show "1" and "2" indicators
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
   for (uint8_t side = 0; side <= 1; side++) {
-    int playersOnSide = 0;
+    int playersOnSide = (pbState.cpuActive && pbState.cpuSide == side) ? 1 : 0;
     int soloIdx = -1;
-    for (int i = 0; i < pbState.playerCount; i++) {
+    for (int i = 0; i < pbState.playerCount && i < MAX_GAME_PLAYERS; i++) {
       if (pbState.players[i].side == side) {
         playersOnSide++;
         soloIdx = i;
       }
     }
 
-    if (playersOnSide == 1) {
-      // Show press count indicators
-      int baseX = (side == 0) ? PB_COURT_X + 5 : PB_COURT_X + PB_COURT_W - 12;
+    if (playersOnSide == 1 && soloIdx >= 0) {
+      // Beside the player's letter, on the net side (the outer edge is where
+      // the paddle swings)
+      int baseX = (side == 0) ? PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2 + 13
+                              : PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2 - 13;
       uint8_t playerPos = pbState.players[soloIdx].position;
 
-      // The zone matching the player's position = 1 press
-      // The other zone = 2 presses
-      display.setFont(ArialMT_Plain_10);
+      // The zone matching the player's position = 1 press, the other = 2
       if (playerPos == 0) {
-        // Player is in top: top=1 press, bottom=2 presses
-        display.drawString(baseX, PB_COURT_Y + 2, "1");
-        display.drawString(baseX, PB_COURT_MID_Y + 2, "2");
+        display.drawString(baseX, PB_COURT_Y + 4, "1");
+        display.drawString(baseX, PB_COURT_MID_Y + 4, "2");
       } else {
-        display.drawString(baseX, PB_COURT_Y + 2, "2");
-        display.drawString(baseX, PB_COURT_MID_Y + 2, "1");
+        display.drawString(baseX, PB_COURT_Y + 4, "2");
+        display.drawString(baseX, PB_COURT_MID_Y + 4, "1");
       }
     }
   }
 }
 
+// A pickleball paddle (head over handle), 9x13, drawn rotated about the end
+// of its handle; deg 0 = upright, positive tips the head clockwise.
+static const char *const PB_PADDLE[13] = {
+  "..#####..", ".#######.", "#########", "#########", "#########", "#########",
+  ".#######.", "..#####..", "...###...", "....#....", "....#....", "....#....", "....#...."};
+
+static void drawPaddle(SSD1306Wire &display, int px, int py, float deg) {
+  float a = deg * 0.0174533f, c = cosf(a), s = sinf(a);
+  for (int y = 0; y < 13; y++) {
+    for (int x = 0; x < 9; x++) {
+      if (PB_PADDLE[y][x] != '#') continue;
+      float dx = x - 4, dy = y - 12;
+      for (float ox = 0; ox < 1; ox += 0.5f) {
+        for (float oy = 0; oy < 1; oy += 0.5f) {
+          float rx = (dx + ox) * c - (dy + oy) * s, ry = (dx + ox) * s + (dy + oy) * c;
+          display.setPixel(px + (int)lroundf(rx), py + (int)lroundf(ry));
+        }
+      }
+    }
+  }
+}
+
+// Where the ball last waited to be hit (each pet notes it while drawing), so
+// the swing that sends it back comes from that zone. A serve has none.
+static int8_t pbLandSide = -1, pbLandZone = -1;
+static void pbNoteLanding() { pbLandSide = pbState.ballSide; pbLandZone = pbState.ballZone; }
+static void pbForgetLanding() { pbLandSide = pbLandZone = -1; }
+
 static void renderBallTravel(SSD1306Wire &display) {
-  // Animate ball from serving side's edge to the net, then from net to target zone
-  float progress = (float)(millis() - pbState.phaseStartTime) / PB_BALL_TRAVEL_MS;
+  // The hitter's paddle swings at the far edge of their side: back, through
+  // the ball (a little burst), follow-through. The ball leaves the paddle at
+  // contact and flies to the target zone on the other side.
+  unsigned long t = millis() - pbState.phaseStartTime;
+  const unsigned long CONTACT = 90;  // ms: paddle meets the ball
+  uint8_t from = pbState.servingSide;
+  int zoneH = PB_COURT_MID_Y - PB_COURT_Y;
+  int hitY = (pbLandSide == (int)from && pbLandZone >= 0)
+                 ? (pbLandZone == 0 ? PB_COURT_Y + zoneH / 2 : PB_COURT_MID_Y + zoneH / 2)
+                 : PB_COURT_Y + PB_COURT_H / 2;  // serve: from mid-height
+
+  if (t < 300) {
+    float ang = t < CONTACT ? -75.0f + 75.0f * t / CONTACT
+                            : min(45.0f, (t - CONTACT) * 45.0f / 120.0f);
+    if (from == 1) ang = -ang;
+    int px = from == 0 ? PB_COURT_X + 7 : PB_COURT_X + PB_COURT_W - 8;
+    drawPaddle(display, px, hitY + 9, ang);
+  }
+  int startX = from == 0 ? PB_COURT_X + 11 : PB_COURT_X + PB_COURT_W - 12;
+  int startY = hitY - 2;
+  if (t >= CONTACT - 10 && t < CONTACT + 110) {
+    for (int k = 0; k < 6; k++) {
+      float a = k * 1.0472f;
+      display.drawLine(startX + (int)(5 * cosf(a)), startY + (int)(5 * sinf(a)),
+                       startX + (int)(8 * cosf(a)), startY + (int)(8 * sinf(a)));
+    }
+  }
+
+  float progress = t <= CONTACT ? 0.0f : (float)(t - CONTACT) / (PB_BALL_TRAVEL_MS - CONTACT);
   if (progress > 1.0f) progress = 1.0f;
-
-  int startX, endX;
-  if (pbState.servingSide == 0) {
-    startX = PB_COURT_X + 10;  // Left side
-    endX = PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2; // Right zone center
-  } else {
-    startX = PB_COURT_X + PB_COURT_W - 10; // Right side
-    endX = PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2; // Left zone center
-  }
-
-  int targetY;
-  if (pbState.ballZone == 0) {
-    targetY = PB_COURT_Y + (PB_COURT_MID_Y - PB_COURT_Y) / 2;
-  } else {
-    targetY = PB_COURT_MID_Y + (PB_COURT_Y + PB_COURT_H - PB_COURT_MID_Y) / 2;
-  }
-
+  int endX = from == 0 ? PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2  // right zone centre
+                       : PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2;            // left zone centre
+  int targetY = pbState.ballZone == 0 ? PB_COURT_Y + zoneH / 2 : PB_COURT_MID_Y + zoneH / 2;
   int ballX = startX + (int)((endX - startX) * progress);
-  int startY = PB_COURT_Y + PB_COURT_H / 2; // Start from center height
-  // Keep top/bottom ambiguous for 60% of flight, then curve toward the zone.
+  int midY = PB_COURT_Y + PB_COURT_H / 2;
+  // Head to mid-height first (top/bottom stays a guess), then curve to the zone
   float reveal = progress <= 0.6f ? 0.0f : (progress - 0.6f) / 0.4f;
-  int ballY = startY + (int)((targetY - startY) * reveal);
+  int ballY = progress <= 0.6f ? startY + (int)((midY - startY) * (progress / 0.6f))
+                               : midY + (int)((targetY - midY) * reveal);
   ballY -= (int)(5.0f * 4.0f * progress * (1.0f - progress));
-
-  // Draw ball (filled circle)
-  display.fillCircle(ballX, ballY, 3);
+  uiBall(display, ballX, ballY, true);  // drawn from a pixel map: round at any spot
 }
 
 static void renderBallLanded(SSD1306Wire &display) {
   // Ball is in the target zone - flash it to indicate "HIT NOW!"
-  unsigned long elapsed = millis() - pbState.phaseStartTime;
+  unsigned long now = millis();
+  unsigned long elapsed = now - pbState.phaseStartTime;
   bool visible = (elapsed / 150) % 2 == 0; // Blink every 150ms
 
   if (visible) {
-    int zoneX;
-    if (pbState.ballSide == 0) {
-      zoneX = PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2;
-    } else {
-      zoneX = PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2;
-    }
+    int zoneX = (pbState.ballSide == 0)
+      ? PB_COURT_X + (PB_NET_X - PB_COURT_X) / 2
+      : PB_NET_X + (PB_COURT_X + PB_COURT_W - PB_NET_X) / 2;
+    int zoneY = (pbState.ballZone == 0)
+      ? PB_COURT_Y + (PB_COURT_MID_Y - PB_COURT_Y) / 2
+      : PB_COURT_MID_Y + (PB_COURT_Y + PB_COURT_H - PB_COURT_MID_Y) / 2;
 
-    int zoneY;
-    if (pbState.ballZone == 0) {
-      zoneY = PB_COURT_Y + (PB_COURT_MID_Y - PB_COURT_Y) / 2;
-    } else {
-      zoneY = PB_COURT_MID_Y + (PB_COURT_Y + PB_COURT_H - PB_COURT_MID_Y) / 2;
-    }
-
-    display.fillCircle(zoneX, zoneY, 4);
+    uiBall(display, zoneX, zoneY, true);  // a round ball, not a lumpy small circle
 
     // Show remaining time bar at bottom
-    unsigned long remaining = 0;
-    if (pbState.reactionDeadline > millis()) {
-      remaining = pbState.reactionDeadline - millis();
-    }
+    long remaining = (long)(pbState.reactionDeadline - now);
+    if (remaining < 0) remaining = 0;
     int currentReaction = PB_REACTION_TIME_START - (pbState.volleyCount * PB_REACTION_STEP);
     if (currentReaction < PB_REACTION_TIME_MIN) currentReaction = PB_REACTION_TIME_MIN;
     int barWidth = (int)((float)remaining / currentReaction * PB_COURT_W);
+    if (barWidth > PB_COURT_W) barWidth = PB_COURT_W;
     display.fillRect(PB_COURT_X, PB_COURT_Y + PB_COURT_H + 1, barWidth, 2);
   }
 }
 
-static void renderLobby(SSD1306Wire &display) {
-  display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 0, "PICKLEBALL");
-
-  display.setFont(ArialMT_Plain_10);
-
-  // Show wager info on same line as player count
-  String infoLine = "Players: " + String(pbState.playerCount) + "/4";
-  if (pbState.wagerAmount > 0) {
-    infoLine += "  " + String(pbState.wagerAmount) + " sats";
-  }
-  display.drawString(64, 17, infoLine);
-  if (pbState.isHost && pbState.roomCode.length() > 0 && pbState.wagerAmount == 0) {
-    display.drawString(64, 28, "Room " + pbState.roomCode);
-  }
-
-  // Show wager declined warning
-  if (pbState.wagerAmount > 0 && !pbState.wagerActive) {
-    display.drawString(64, 28, "Wager declined - FREE");
-  }
-
-  // Show player names
-  int nameY = (pbState.wagerAmount > 0 && !pbState.wagerActive) ? 39 : 38;
-  for (int i = 0; i < pbState.playerCount && i < 4; i++) {
-    String name = String(pbState.players[i].petInitial);
-    int x = 20 + (i * 30);
-    display.drawString(x, nameY, name);
-  }
-
-  // Show instruction
-  if (pbState.isHost) {
-    if (pbState.playerCount >= 2) {
-      display.drawString(64, 52, "Hold to START");
-    } else {
-      int elapsed = (millis() - pbState.phaseStartTime) / 1000;
-      display.drawString(64, 52, "Waiting... " + String(60 - elapsed) + "s");
-    }
-  } else {
-    display.drawString(64, 52, "Waiting for host...");
-  }
-}
-
-static void renderCountdown(SSD1306Wire &display, int secondsLeft) {
+// 3, 2, 1, GO!: each number pops in inside a ring that shrinks over its
+// second; GO! bursts out with rays
+static void renderCountdown(SSD1306Wire &display, unsigned long elapsed) {
   renderCourt(display);
   renderScore(display);
-
-  // Big countdown number in center
+  int secondsLeft = PB_COUNTDOWN_SECS - (int)(elapsed / 1000);
+  unsigned long st = elapsed % 1000;
+  const int cx = 64, cy = PB_COURT_MID_Y;
+  display.setColor(BLACK);
+  display.fillCircle(cx, cy, 22);
+  display.setColor(WHITE);
   display.setFont(ArialMT_Plain_24);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   if (secondsLeft > 0) {
-    display.drawString(64, 20, String(secondsLeft));
+    display.drawCircle(cx, cy, max(8, 22 - (int)(st * 14 / 1000)));
+    char buf[4];
+    snprintf(buf, sizeof(buf), "%d", secondsLeft);
+    display.drawString(cx, cy - 14 - (st < 120 ? 3 : 0), buf);
   } else {
-    display.drawString(64, 20, "GO!");
+    display.drawString(cx, cy - 14, "GO!");
+    for (int k = 0; k < 8; k++) {
+      float a = k * 0.785f;
+      int r0 = 24 + (int)(st / 40), r1 = r0 + 6;
+      display.drawLine(cx + (int)(cosf(a) * r0), cy + (int)(sinf(a) * r0 * 0.7f),
+                       cx + (int)(cosf(a) * r1), cy + (int)(sinf(a) * r1 * 0.7f));
+    }
+  }
+}
+
+// The letter(s) shown for player i: the first letter of the pet's name, or
+// the first two when another pet in the match shares the first ("Ch", "Co").
+static void pbPlayerLabel(int i, char out[4]) {
+  if (i == PB_CPU_IDX && pbState.cpuActive) { strcpy(out, "CPU"); return; }
+  if (i < 0 || i >= pbState.playerCount) { strcpy(out, "?"); return; }
+  const ESPNowPlayer &p = pbState.players[i];
+  out[0] = p.petInitial ? p.petInitial : '?';
+  out[1] = 0;
+  out[2] = 0;
+  if (!p.petInitial2) return;
+  for (int k = 0; k < pbState.playerCount && k < MAX_GAME_PLAYERS; k++) {
+    if (k != i && toupper((unsigned char)pbState.players[k].petInitial) == toupper((unsigned char)out[0])) {
+      out[1] = p.petInitial2;
+      return;
+    }
   }
 }
 
 static void renderPointResult(SSD1306Wire &display) {
-  // Flash the zone that was missed/hit
-  display.setFont(ArialMT_Plain_10);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-
-  String msg;
+  // A framed box pops up over the court: who missed (or what went wrong) in
+  // big letters, then which side scores and the new score.
+  char who[4];
+  pbPlayerLabel(pbState.targetPlayerIdx, who);
+  char head[24];
   if (pbState.lastPointReason == PB_MISS_TIMEOUT) {
-    msg = "Miss!";
+    snprintf(head, sizeof(head), "%s missed!", who);
   } else if (pbState.lastPointReason == PB_MISS_WRONG_PLAYER) {
-    msg = "Wrong player!";
+    snprintf(head, sizeof(head), "Wrong player!");
+  } else if (pbState.lastPointReason == PB_MISS_DISCONNECTED) {
+    snprintf(head, sizeof(head), "Player left!");
+  } else if (pbState.lastPointReason == PB_MISS_DOUBLE_FAULT) {
+    snprintf(head, sizeof(head), "Extra press!");
   } else {
-    msg = "Fault!";
+    snprintf(head, sizeof(head), "Fault!");
   }
+  char line2[28];
+  snprintf(line2, sizeof(line2), "%s scores  %u - %u", pbState.lastPointWinner == 0 ? "Left" : "Right",
+           (unsigned)pbState.scoreLeft, (unsigned)pbState.scoreRight);
 
-  // Show which side scored
-  String sideStr = (pbState.lastPointWinner == 0) ? "LEFT" : "RIGHT";
-  display.drawString(64, PB_COURT_Y + PB_COURT_H / 2 - 10, msg);
-  display.drawString(64, PB_COURT_Y + PB_COURT_H / 2 + 2, sideStr + " scores!");
-}
-
-static void renderGameOver(SSD1306Wire &display) {
   display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 2, "GAME OVER");
-
-  display.setFont(ArialMT_Plain_24);
-  display.drawString(64, 18, String(pbState.scoreLeft) + " - " + String(pbState.scoreRight));
-
+  int w = max(92, (int)display.getStringWidth(head) + 12);
   display.setFont(ArialMT_Plain_10);
-  uint8_t mySide = pbState.players[pbState.myPlayerIndex].side;
+  w = min(124, max(w, (int)display.getStringWidth(line2) + 12));
+  const int h = 34;
+
+  // Pops in over the first 160 ms
+  unsigned long t = millis() - pbState.phaseStartTime;
+  float s = t < 160 ? t / 160.0f : 1.0f;
+  int bw = max(4, (int)(w * s)), bh = max(4, (int)(h * s));
+  int x = 64 - bw / 2, y = PB_COURT_Y + PB_COURT_H / 2 - bh / 2;
+  display.setColor(BLACK);
+  display.fillRect(x - 1, y - 1, bw + 2, bh + 2);
+  display.setColor(WHITE);
+  display.drawRect(x, y, bw, bh);
+  if (bw > 6 && bh > 6) display.drawRect(x + 2, y + 2, bw - 4, bh - 4);
+  if (t < 160) return;
+
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.setFont(ArialMT_Plain_16);
+  if (display.getStringWidth(head) > w - 8) display.setFont(ArialMT_Plain_10);
+  display.drawString(64, y + 3, head);
+  display.setFont(ArialMT_Plain_10);
+  display.drawString(64, y + 20, line2);
+}
+
+// Game over. A win: a trophy drops in with confetti, "YOU WIN!" and the
+// score. A loss: "So close!" and each side's points filling in as balls, one
+// by one, yours stopping short.
+static void renderGameOver(SSD1306Wire &display, unsigned long t) {
   uint8_t winnerSide = (pbState.scoreLeft >= PB_WINNING_SCORE) ? 0 : 1;
-
-  if (winnerSide == mySide) {
-    if (pbState.wagerResult > 0) {
-      display.drawString(64, 46, "YOU WON " + String(pbState.wagerResult) + " SATS!");
-    } else {
-      display.drawString(64, 50, "YOU WIN!");
+  bool iWon = winnerSide == mySide();
+  int mine = mySide() == 0 ? pbState.scoreLeft : pbState.scoreRight;
+  int theirs = mySide() == 0 ? pbState.scoreRight : pbState.scoreLeft;
+  char score[12];
+  snprintf(score, sizeof(score), "%d-%d", mine, theirs);
+  if (iWon) {
+    int b = t < 400 ? (int)(-20 + (long)t / 20) : (int)(-2 * fabsf(sinf(t / 200.0f)));
+    uiTrophy(display, 6, 14 + b, true);
+    if (t > 400 && t < 2400) {
+      float sp = (t - 400) / 1000.0f;
+      for (int i = 0; i < 14; i++) {
+        float a = -3.1416f + i * 0.45f;
+        int px = 23 + (int)(cosf(a) * (20 + i % 4 * 5) * sp);
+        int py = 24 + (int)(sinf(a) * (18 + i % 3 * 5) * sp + 10 * sp * sp);
+        if (px < 0 || px > 48 || py < 0 || py > 63) continue;
+        if (i % 2) display.drawRect(px, py, 2, 2);
+        else uiSpark(display, px, py, 1);
+      }
     }
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(50, 4, "YOU WIN!");
+    display.setFont(ArialMT_Plain_24);
+    display.drawString(56, 26, score);
   } else {
-    if (pbState.wagerResult < 0) {
-      display.drawString(64, 46, "Lost " + String(-pbState.wagerResult) + " sats");
-    } else {
-      display.drawString(64, 50, "You lose");
-    }
-  }
-}
-
-// ============================================================================
-// Server Communication (HTTP during lobby phase only)
-// ============================================================================
-
-static bool createGameOnServer() {
-  extern GanamosConfig ganamosConfig;
-
-  WiFiClientSecure *client = new WiFiClientSecure;
-  if (!client) return false;
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  HTTPClient http;
-  String url = "https://www.ganamos.earth/api/game/pickleball/create";
-
-  if (!http.begin(*client, url)) {
-    delete client;
-    return false;
-  }
-
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-
-  StaticJsonDocument<256> doc;
-  doc["deviceId"] = ganamosConfig.deviceId;
-  doc["macAddress"] = espnowGetMacString();
-  doc["wagerAmount"] = pbState.wagerAmount;
-
-  String body;
-  serializeJson(doc, body);
-
-  int httpCode = http.POST(body);
-  bool success = false;
-
-  if (httpCode == 200) {
-    String payload = http.getString();
-    StaticJsonDocument<1024> resp;
-    if (deserializeJson(resp, payload) == DeserializationError::Ok) {
-      if (resp["success"]) {
-        pbState.gameId = resp["gameId"].as<String>();
-        pbState.roomCode = resp["roomCode"].as<String>();
-        String action = resp["action"].as<String>();
-
-        // Parse wager fields from response
-        uint16_t serverWager = resp["wagerAmount"] | 0;
-        String wagerStatus = resp["wagerStatus"].as<String>();
-        pbState.wagerAmount = serverWager;
-        pbState.wagerActive = (wagerStatus == "active" && serverWager > 0);
-
-        if (action == "join") {
-          // Server found an existing lobby — auto-joined
-          pbState.isHost = false;
-          pbState.myPlayerIndex = resp["playerIndex"] | 0;
-          pbState.phase = PB_PHASE_LOBBY;
-          pbState.phaseStartTime = millis();
-
-          bool wagerAccepted = resp["wagerAccepted"] | true;
-          if (!wagerAccepted) pbState.wagerActive = false;
-
-          JsonArray players = resp["players"];
-          pbState.playerCount = min((int)players.size(), MAX_GAME_PLAYERS);
-
-          for (int i = 0; i < pbState.playerCount; i++) {
-            JsonObject p = players[i];
-            String mac = p["macAddress"].as<String>();
-            espnowParseMac(mac, pbState.players[i].mac);
-
-            String initial = p["petInitial"].as<String>();
-            if (initial.length() > 0) {
-              pbState.players[i].petInitial = initial.charAt(0);
-            }
-
-            String pSide = p["side"].as<String>();
-            pbState.players[i].side = (pSide == "right") ? 1 : 0;
-
-            String pPos = p["position"].as<String>();
-            pbState.players[i].position = (pPos == "bottom") ? 1 : 0;
-
-            if (i != pbState.myPlayerIndex) {
-              espnowAddPeer(pbState.players[i].mac);
-            }
-          }
-
-          Serial.printf("🏓 Auto-joined existing game as player %d (wager: %d, active: %d)\n",
-            pbState.myPlayerIndex, pbState.wagerAmount, pbState.wagerActive);
-          success = true;
-        } else {
-          // We are the host — new game created
-          String myMac = espnowGetMacString();
-          espnowParseMac(myMac, pbState.players[0].mac);
-          pbState.players[0].petInitial = ganamosConfig.petName.charAt(0);
-          pbState.players[0].side = 0;     // Left
-          pbState.players[0].position = 0; // Top
-          pbState.players[0].connected = true;
-          pbState.players[0].ready = true;
-          pbState.playerCount = 1;
-          Serial.printf("🏓 Hosting new game (wager: %d, status: %s)\n",
-            pbState.wagerAmount, wagerStatus.c_str());
-          success = true;
-        }
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(64, 0, "So close!");
+    display.setFont(ArialMT_Plain_10);
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    int shown = (int)(t / 220);
+    const char *who[2] = {"You", "Them"};
+    int pts[2] = {min(mine, (int)PB_WINNING_SCORE), min(theirs, (int)PB_WINNING_SCORE)};
+    for (int r = 0; r < 2; r++) {
+      int y = 22 + r * 15;
+      display.drawString(4, y, who[r]);
+      for (int k = 0; k < PB_WINNING_SCORE; k++) {
+        bool on = k < pts[r] && k < shown;
+        uiBall(display, 48 + k * 13, y + 6 - ((on && k == shown - 1) ? 2 : 0), on);
       }
     }
-  }
-
-  http.end();
-  client->stop();
-  delete client;
-  return success;
-}
-
-static bool pollLobbyState() {
-  if (pbState.gameId.length() == 0) return false;
-  extern GanamosConfig ganamosConfig;
-
-  WiFiClientSecure *client = new WiFiClientSecure;
-  if (!client) return false;
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  HTTPClient http;
-  String url = "https://www.ganamos.earth/api/game/pickleball/state?gameId=" + pbState.gameId + "&deviceId=" + ganamosConfig.deviceId;
-
-  if (!http.begin(*client, url)) {
-    delete client;
-    return false;
-  }
-
-  http.setTimeout(5000);
-  int httpCode = http.GET();
-  bool updated = false;
-
-  if (httpCode == 200) {
-    String payload = http.getString();
-    StaticJsonDocument<1024> resp;
-    if (deserializeJson(resp, payload) == DeserializationError::Ok && resp["success"]) {
-
-      String status = resp["status"].as<String>();
-      if (status == "cancelled") {
-        pbState.phase = PB_PHASE_GAME_OVER; // Exit
-        http.end(); client->stop(); delete client;
-        return false;
-      }
-      pbState.matchGeneration = resp["matchGeneration"] | pbState.matchGeneration;
-      if (!pbState.isHost && status == "countdown" && pbState.phase == PB_PHASE_LOBBY) {
-        pbState.phase = PB_PHASE_ESPNOW_SYNC;
-        pbState.phaseStartTime = millis();
-        pbState.lastStateSend = 0;
-        Serial.println(F("🏓 Host started; switching to ESP-NOW sync"));
-      }
-
-      JsonArray players = resp["players"];
-      pbState.playerCount = min((int)players.size(), MAX_GAME_PLAYERS);
-
-      for (int i = 0; i < pbState.playerCount; i++) {
-        JsonObject p = players[i];
-        String mac = p["macAddress"].as<String>();
-        espnowParseMac(mac, pbState.players[i].mac);
-
-        String initial = p["petInitial"].as<String>();
-        if (initial.length() > 0) {
-          pbState.players[i].petInitial = initial.charAt(0);
-        }
-
-        String side = p["side"].as<String>();
-        pbState.players[i].side = (side == "right") ? 1 : 0;
-
-        String position = p["position"].as<String>();
-        pbState.players[i].position = (position == "bottom") ? 1 : 0;
-
-        // Add as ESP-NOW peer
-        espnowAddPeer(pbState.players[i].mac);
-      }
-
-      // Parse wager fields
-      uint16_t serverWager = resp["wagerAmount"] | 0;
-      String wagerStatus = resp["wagerStatus"].as<String>();
-      pbState.wagerAmount = serverWager;
-      pbState.wagerActive = (wagerStatus == "active" && serverWager > 0);
-
-      updated = true;
+    if (t > 1500) {
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawString(64, 52, score);
     }
-  }
-
-  http.end();
-  client->stop();
-  delete client;
-  return updated;
-}
-
-static bool joinGameOnServer(const String &gameId, const String &macAddr) {
-  extern GanamosConfig ganamosConfig;
-
-  WiFiClientSecure *client = new WiFiClientSecure;
-  if (!client) return false;
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  HTTPClient http;
-  String url = "https://www.ganamos.earth/api/game/pickleball/join";
-
-  if (!http.begin(*client, url)) {
-    delete client;
-    return false;
-  }
-
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-
-  StaticJsonDocument<256> doc;
-  doc["gameId"] = gameId;
-  doc["deviceId"] = ganamosConfig.deviceId;
-  doc["macAddress"] = macAddr;
-
-  String body;
-  serializeJson(doc, body);
-
-  int httpCode = http.POST(body);
-  bool success = false;
-
-  if (httpCode == 200) {
-    String payload = http.getString();
-    StaticJsonDocument<512> resp;
-    if (deserializeJson(resp, payload) == DeserializationError::Ok && resp["success"]) {
-      // Get our player assignment
-      pbState.myPlayerIndex = resp["playerIndex"] | 0;
-
-      String side = resp["side"].as<String>();
-      String position = resp["position"].as<String>();
-
-      // Parse wager fields
-      uint16_t serverWager = resp["wagerAmount"] | 0;
-      String wagerStatus = resp["wagerStatus"].as<String>();
-      bool wagerAccepted = resp["wagerAccepted"] | true;
-      pbState.wagerAmount = serverWager;
-      pbState.wagerActive = (wagerStatus == "active" && serverWager > 0 && wagerAccepted);
-
-      success = true;
-      Serial.printf("🏓 Joined as player %d (%s/%s) wager: %d accepted: %d\n",
-        pbState.myPlayerIndex, side.c_str(), position.c_str(), serverWager, wagerAccepted);
-
-      // Parse all players from response
-      JsonArray players = resp["players"];
-      pbState.playerCount = min((int)players.size(), MAX_GAME_PLAYERS);
-
-      for (int i = 0; i < pbState.playerCount; i++) {
-        JsonObject p = players[i];
-        String mac = p["macAddress"].as<String>();
-        espnowParseMac(mac, pbState.players[i].mac);
-
-        String initial = p["petInitial"].as<String>();
-        if (initial.length() > 0) {
-          pbState.players[i].petInitial = initial.charAt(0);
-        }
-
-        String pSide = p["side"].as<String>();
-        pbState.players[i].side = (pSide == "right") ? 1 : 0;
-
-        String pPos = p["position"].as<String>();
-        pbState.players[i].position = (pPos == "bottom") ? 1 : 0;
-
-        // Add all other players as ESP-NOW peers
-        if (i != pbState.myPlayerIndex) {
-          espnowAddPeer(pbState.players[i].mac);
-        }
-      }
-    }
-  }
-
-  http.end();
-  client->stop();
-  delete client;
-  return success;
-}
-
-static bool startCountdownOnServer() {
-  if (pbState.gameId.length() == 0) return false;
-  extern GanamosConfig ganamosConfig;
-
-  WiFiClientSecure *client = new WiFiClientSecure;
-  if (!client) return false;
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  HTTPClient http;
-  String url = "https://www.ganamos.earth/api/game/pickleball/state";
-
-  if (!http.begin(*client, url)) {
-    delete client;
-    return false;
-  }
-
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-
-  StaticJsonDocument<256> doc;
-  doc["gameId"] = pbState.gameId;
-  doc["deviceId"] = ganamosConfig.deviceId;
-  doc["action"] = "start_countdown";
-
-  String body;
-  serializeJson(doc, body);
-
-  int httpCode = http.POST(body);
-  if (httpCode == 200) {
-    StaticJsonDocument<256> resp;
-    if (deserializeJson(resp, http.getString()) == DeserializationError::Ok) {
-      pbState.matchGeneration = resp["matchGeneration"] | pbState.matchGeneration;
-    }
-  }
-  http.end();
-  client->stop();
-  delete client;
-  return httpCode == 200 && pbState.matchGeneration > 0;
-}
-
-static bool setWagerConsent(bool accepted) {
-  if (pbState.gameId.length() == 0) return false;
-  extern GanamosConfig ganamosConfig;
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(5000);
-  HTTPClient http;
-  if (!http.begin(client, "https://www.ganamos.earth/api/game/pickleball/state")) return false;
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-  StaticJsonDocument<256> doc;
-  doc["gameId"] = pbState.gameId;
-  doc["deviceId"] = ganamosConfig.deviceId;
-  doc["action"] = "wager_consent";
-  doc["accepted"] = accepted;
-  String body;
-  serializeJson(doc, body);
-  int code = http.POST(body);
-  http.end();
-  return code == 200;
-}
-
-static void updateGameWager(uint16_t wagerAmount) {
-  if (pbState.gameId.length() == 0) return;
-  extern GanamosConfig ganamosConfig;
-
-  WiFiClientSecure *client = new WiFiClientSecure;
-  if (!client) return;
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  HTTPClient http;
-  String url = "https://www.ganamos.earth/api/game/pickleball/state";
-
-  if (!http.begin(*client, url)) {
-    delete client;
-    return;
-  }
-
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-
-  StaticJsonDocument<256> doc;
-  doc["gameId"] = pbState.gameId;
-  doc["deviceId"] = ganamosConfig.deviceId;
-  doc["action"] = "set_wager";
-  doc["wagerAmount"] = wagerAmount;
-
-  String body;
-  serializeJson(doc, body);
-
-  int httpCode = http.POST(body);
-  if (httpCode == 200) {
-    pbState.wagerActive = true;
-    Serial.printf("🏓 Wager updated to %d sats on server\n", wagerAmount);
-  }
-
-  http.end();
-  client->stop();
-  delete client;
-}
-
-static void reportGameComplete() {
-  if (pbState.gameId.length() == 0) return;
-  extern GanamosConfig ganamosConfig;
-
-  WiFiClientSecure *client = new WiFiClientSecure;
-  if (!client) return;
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  HTTPClient http;
-  String url = "https://www.ganamos.earth/api/game/pickleball/complete";
-
-  if (!http.begin(*client, url)) {
-    delete client;
-    return;
-  }
-
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-
-  StaticJsonDocument<256> doc;
-  doc["gameId"] = pbState.gameId;
-  doc["deviceId"] = ganamosConfig.deviceId;
-  doc["scoreLeft"] = pbState.scoreLeft;
-  doc["scoreRight"] = pbState.scoreRight;
-  doc["winnerSide"] = (pbState.scoreLeft >= PB_WINNING_SCORE) ? "left" : "right";
-
-  String body;
-  serializeJson(doc, body);
-
-  int httpCode = http.POST(body);
-
-  if (httpCode == 200) {
-    String payload = http.getString();
-    StaticJsonDocument<1024> resp;
-    if (deserializeJson(resp, payload) == DeserializationError::Ok && resp["success"]) {
-      bool wagerSettled = resp["wagerSettled"] | false;
-      if (wagerSettled) {
-        // Find this device's user payout
-        extern GanamosConfig ganamosConfig;
-        JsonArray payoutsArr = resp["payouts"];
-        for (JsonObject payout : payoutsArr) {
-          // Match by payout's userId — we need to find our own userId
-          // The host's userId is in the players array
-          int amount = payout["amount"] | 0;
-          String petName = payout["petName"].as<String>();
-          // Check if this payout matches our device's pet name
-          if (petName == ganamosConfig.petName) {
-            pbState.wagerResult = amount;
-            Serial.printf("🏓 Wager result for us: %d sats\n", amount);
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  http.end();
-  client->stop();
-  delete client;
-}
-
-static void assignSidesForPlayerCount() {
-  // Assign players to sides based on count:
-  // 2 players: 1v1 (left top vs right top)
-  // 3 players: 1v2 (left top vs right top + right bottom)
-  // 4 players: 2v2 (left top + left bottom vs right top + right bottom)
-
-  switch (pbState.playerCount) {
-    case 2:
-      pbState.players[0].side = 0; pbState.players[0].position = 0; // Left top
-      pbState.players[1].side = 1; pbState.players[1].position = 0; // Right top
-      break;
-    case 3:
-      pbState.players[0].side = 0; pbState.players[0].position = 0; // Left top (solo)
-      pbState.players[1].side = 1; pbState.players[1].position = 0; // Right top
-      pbState.players[2].side = 1; pbState.players[2].position = 1; // Right bottom
-      break;
-    case 4:
-      pbState.players[0].side = 0; pbState.players[0].position = 0; // Left top
-      pbState.players[1].side = 0; pbState.players[1].position = 1; // Left bottom
-      pbState.players[2].side = 1; pbState.players[2].position = 0; // Right top
-      pbState.players[3].side = 1; pbState.players[3].position = 1; // Right bottom
-      break;
   }
 }
