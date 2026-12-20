@@ -17,6 +17,7 @@ struct PortalNet {
   bool secure;  // needs a password
   int channel = 0;            // from the scan, so joining needs no scan of its own
   uint8_t bssid[6] = {0};     // the strongest access point with this name
+  bool enterprise = false;    // needs a username and password (work/school): the pet can't join
 };
 
 static const size_t PORTAL_SSID_MAX = 32;  // 802.11 limit

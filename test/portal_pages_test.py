@@ -21,6 +21,11 @@ int main() {
   assert(has(p, "/join?s=%3Cscript%3Ex%3C%2Fscript%3E%22%27%26"));
   assert(has(p, "/join?s=Cafe&amp;open=1"));
   assert(has(p, "class='bars s3'") && has(p, "class='bars s2'") && has(p, "class='bars s1'"));
+  // A weak network says so; a work/school one is listed but can't be tapped
+  assert(has(p, "Weak here") && p.find("Weak here") > p.find("Cafe"));
+  { PortalNet ent{"Office", -40, true}; ent.enterprise = true;
+    std::string q = portalPageNetworks({ent}, false, "");
+    assert(has(q, "class='net off'") && has(q, "Won't work with the pet") && !has(q, "/join?s=Office")); }
   assert(has(p, "Don't see your network?") && has(p, "href='/scan'"));
   // "Search again" lives under "Don't see your network?", no refresh icon up top
   assert(!has(p, "aria-label='Refresh'") && has(p, "class='again'") && has(p, "<details>"));

@@ -93,8 +93,17 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
     p += "<p class='muted center'>No networks found yet.</p>";
   } else {
     for (const PortalNet &n : nets) {
+      // Work/school networks need a username too: listed (so nobody wonders
+      // where theirs went) but not tappable
+      if (n.enterprise) {
+        p += "<div class='net off'><span class='n'>" + portalHtmlEscape(n.ssid) +
+             "<span class='t'>Work or school login. Won't work with the pet.</span></span></div>";
+        continue;
+      }
       p += "<a class='net' href='/join?s=" + portalUrlEncode(n.ssid) + (n.secure ? "" : "&amp;open=1") + "'>";
-      p += "<span class='n'>" + portalHtmlEscape(n.ssid) + "</span>";
+      p += "<span class='n'>" + portalHtmlEscape(n.ssid);
+      if (bars(n.rssi) == 1) p += "<span class='t'>Weak here. Move the pet closer to the router.</span>";
+      p += "</span>";
       if (n.secure) p += LOCK_SVG;
       p += "<span class='bars s" + std::to_string(bars(n.rssi)) + "' aria-hidden='true'><i></i><i></i><i></i></span></a>";
     }
