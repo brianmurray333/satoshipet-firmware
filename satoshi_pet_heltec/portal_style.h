@@ -39,6 +39,7 @@ summary::-webkit-details-marker{display:none}
 summary:before{content:'+ '}
 details[open] summary:before{content:'\2212  '}
 label{display:block;margin:13px 0 5px;font-size:14px;font-weight:600}
+[data-l]::before{content:attr(data-l)}
 .pw{-webkit-text-security:disc;text-security:disc}
 input[type=text],input[type=password]{display:block;width:100%;height:48px;margin:0;padding:0 13px;border:1px solid var(--bd);border-radius:13px;background:var(--card);color:var(--fg);font:inherit;-webkit-appearance:none}
 input:focus{outline:0;border-color:var(--g);box-shadow:0 0 0 3px rgba(22,163,74,.2)}

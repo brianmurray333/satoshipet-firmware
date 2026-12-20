@@ -45,6 +45,9 @@ int main() {
   // No password field and no masking when it opens (iOS would offer a "strong
   // password" instead of the keyboard); "Hide password" masks it on request
   assert(!has(p, "class='pw'") && !has(p, "type='password'") && has(p, "Hide password") and has(p, "disabled>Join"));
+  // iOS reads the word "Password" in the page as a new account: it's drawn by CSS
+  assert(!has(p, ">Password<") && !has(p, ">Hide password<") && has(p, "data-l='Password'") && has(p, "one-time-code"));
+  assert(!has(portalPageNetworks(nets, false, ""), ">Password<"));
   p = portalPagePassword("Cafe", false);
   assert(!has(p, "class='pw'") && has(p, "no password"));
   p = portalPageConnecting(evil);
