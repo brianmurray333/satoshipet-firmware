@@ -151,6 +151,20 @@
   // True only after a connect attempt failed; the radio being off on purpose
   // (between polls, display off) is not a failure and shows no WiFi-off icon.
   bool wifiLastConnectFailed = false;
+  // Failed joins in a row (reset by a successful one). Away from home the
+  // saved network isn't there: retrying every few minutes empties the battery
+  // (each try scans for up to ~10 s). So check-ins back off, then stop, and
+  // only a press (the pet being woken) tries again; see wifiRequestConnect.
+  int wifiFailStreak = 0;
+  const int WIFI_SLOW_AFTER = 3;    // then a background try every 30 min
+  const int WIFI_PAUSE_AFTER = 6;   // then none until someone wakes the pet
+  const unsigned long WIFI_SLOW_RETRY_MS = 30UL * 60UL * 1000UL;
+  // When "Not now" was picked on the "Can't find Wi-Fi" prompt
+  unsigned long wifiPromptSnoozedAt = 0;
+  bool wifiPromptSnoozed = false;
+  // Holding on the home screen with no Wi-Fi: the hold line and then "Let go
+  // to join a new Wi-Fi" are on screen (the normal screens wait meanwhile)
+  bool homeHoldUi = false;
   bool wifiFastAttempt = false;
   unsigned long wifiConnectStart = 0;
   const unsigned long WIFI_CONNECT_TIMEOUT_MS = 10000;
@@ -255,6 +269,14 @@
   // The charge shown. While discharging it never creeps back up by a few
   // points (noise, or the cell recovering after a game): only a real rise of
   // 5+ points, or charging, moves it up.
+  // For the check-in: "&battMv=3871&battPct=62&chg=0" ("" with no cell), so
+  // Ganamos can chart how fast each pet drains
+  String batteryQuery() {
+    if (!batteryVoltageSampled || cachedBatteryVoltage < 2.5f) return "";
+    return "&battMv=" + String((int)roundf(cachedBatteryVoltage * 1000)) + "&battPct=" +
+           String(percentFromVoltage(cachedBatteryVoltage)) + "&chg=" + (batteryCharging ? "1" : "0");
+  }
+
   int getBatteryPercentage() {
     static int shown = -1;
     int pct = percentFromVoltage(getBatteryVoltage());
@@ -740,6 +762,13 @@
   // Start a connect for scheduled work, honoring exponential backoff.
   bool wifiRequestConnect(unsigned long now) {
     if (wifiConnecting) return true;
+    // The saved network keeps not being there (away from home): background
+    // tries slow to one every 30 min, then stop until the pet is woken
+    if (wifiFailStreak >= WIFI_PAUSE_AFTER) return false;
+    if (wifiFailStreak >= WIFI_SLOW_AFTER && lastWifiReconnectAttempt != 0 &&
+        now - lastWifiReconnectAttempt < WIFI_SLOW_RETRY_MS) {
+      return false;
+    }
     if (lastWifiReconnectAttempt != 0 && now - lastWifiReconnectAttempt < getWifiBackoffDelay()) {
       return false;
     }
@@ -767,6 +796,8 @@
     if (wifiReady()) {
       wifiConnecting = false;
       wifiReconnectAttempts = 0;
+      wifiFailStreak = 0;
+      wifiPromptSnoozed = false;
       Serial.print(F("✅ WiFi connected in "));
       Serial.print(now - wifiConnectStart);
       Serial.print(F("ms: "));
@@ -789,6 +820,9 @@
     if (elapsed > WIFI_CONNECT_TIMEOUT_MS) {
       Serial.println(F("❌ WiFi connect timed out"));
       wifiLastConnectFailed = true;
+      wifiFailStreak++;
+      if (wifiFailStreak == WIFI_SLOW_AFTER) Serial.println(F("📶 Wi-Fi keeps failing: trying every 30 min"));
+      if (wifiFailStreak == WIFI_PAUSE_AFTER) Serial.println(F("📶 Wi-Fi paused until the pet is woken"));
       wifiRadioOff();  // Save power until the next attempt
     }
   }
@@ -876,8 +910,18 @@
   // Time until the next scheduled job (poll, decay tick) for the light sleep
   // while the display is off. Not the battery sample: it waits for the
   // display to be on again (see loop()), so it mustn't wake the CPU.
+  // While asleep (screen off) the normal readings stop, so a pet left alone
+  // never noticed its cell running out and drained it far too low (2.5 V,
+  // which wears a LiPo). Every 30 min asleep it now takes a careful reading.
+  const unsigned long SLEEP_BATTERY_CHECK_MS = 30UL * 60UL * 1000UL;
+  const float SLEEP_CUTOFF_V = 3.40f;   // before the cliff: deep sleep until charged
+  unsigned long lastSleepBatteryCheck = 0;
+  int sleepLowReadings = 0;
+  void sleepBatteryCheck(unsigned long now);
+
   unsigned long msUntilNextScheduledJob(unsigned long now) {
     unsigned long next = msUntil(lastDecayCheck, DECAY_CHECK_INTERVAL_MS, now);
+    if (isDisplayOff) next = min(next, msUntil(lastSleepBatteryCheck, SLEEP_BATTERY_CHECK_MS, now) + 1);
     if (isPaired) {
       next = min(next, msUntil(lastUpdate, currentPollIntervalMs(), now) + 1);
     }
@@ -1304,6 +1348,69 @@
     esp_sleep_enable_ext1_wakeup((1ULL << BUTTON_PIN_PRG) | (1ULL << BUTTON_PIN_EXTERNAL), ESP_EXT1_WAKEUP_ANY_LOW);
     esp_sleep_enable_timer_wakeup((uint64_t)EMPTY_RECHECK_MIN * 60ULL * 1000000ULL);
     esp_deep_sleep_start();
+  }
+
+  // Every 30 min while asleep: a careful reading of the cell; at 3.40 V (twice
+  // in a row) deep sleep until charged, before the cliff where a LiPo gets
+  // damaged. Readings taken asleep have come out wrong before (far too low),
+  // so one is only trusted if it's close to the last trusted one: a pet that
+  // sleeps at ~2 mA can't lose more than a little in 30 minutes.
+  void sleepBatteryCheck(unsigned long now) {
+    static bool wasOff = false;
+    static float trustedV = 0;
+    if (!isDisplayOff || batteryCharging) {
+      wasOff = false;
+      sleepLowReadings = 0;
+      return;
+    }
+    if (!wasOff) {  // just went to sleep: start counting from the last awake reading
+      wasOff = true;
+      lastSleepBatteryCheck = now;
+      trustedV = cachedBatteryVoltage;
+      return;
+    }
+    if (now - lastSleepBatteryCheck < SLEEP_BATTERY_CHECK_MS) return;
+    lastSleepBatteryCheck = now;
+    extern bool soundBusy();
+    if (trustedV < 2.5f || WiFi.getMode() != WIFI_OFF || soundBusy() || netWorkerBusy()) return;
+
+    float v = readBatteryVoltsNow();
+    delay(200);
+    v = max(v, readBatteryVoltsNow());
+    bool trusted = v >= 2.8f && v >= trustedV - 0.15f && v <= trustedV + 0.15f;
+    Serial.printf("🔋 Asleep: %.2f V (last trusted %.2f V)%s\n", v, trustedV, trusted ? "" : " - looks wrong, ignored");
+    if (!trusted) return;
+    trustedV = v;
+    cachedBatteryVoltage = v;
+    sleepLowReadings = v < SLEEP_CUTOFF_V ? sleepLowReadings + 1 : 0;
+    if (sleepLowReadings >= 2) sleepUntilCharged(v, false);  // doesn't return
+  }
+
+  // Woken somewhere the saved Wi-Fi isn't (grandparents' house): after the
+  // second miss in a row, ask once whether to join a new network. "Not now"
+  // (or no answer) leaves it alone for 6 hours or until a join works.
+  void maybePromptForNewWifi() {
+    static int askedAtStreak = 0;
+    if (!isPaired || wifiFailStreak < 2 || wifiFailStreak == askedAtStreak) return;
+    if (isDisplayOff || isScreensaverActive || isBitcoinFactsActive || inMenuMode || onboardingStep > 0 ||
+        buttonPressed || homeHoldUi || showNewJobNotification || showMorningSummary || isLowBatteryWarningActive) {
+      return;
+    }
+    if (wifiPromptSnoozed && millis() - wifiPromptSnoozedAt < 6UL * 60UL * 60UL * 1000UL) return;
+    askedAtStreak = wifiFailStreak;
+    static const char* const OPTIONS[] = {"New Wi-Fi", "Not now"};
+    holdPressSwallow();
+    int pick = runListMenu("Can't find Wi-Fi", OPTIONS, 2, 0);
+    lastButtonPress = millis();
+    if (pick == 0) {
+      playMenuSelectToneBlocking();
+      enterWifiConfigPortal();
+    } else {
+      wifiPromptSnoozed = true;
+      wifiPromptSnoozedAt = millis();
+    }
+    consumeButtonUntilRelease = true;
+    invalidateRender();
   }
 
   // While it waits: the battery outline, filling and refilling when the
@@ -1983,6 +2090,7 @@
     serviceNewJobQueue();  // announce queued jobs one at a time
     serviceCreditQueue();  // then payments that arrived, one at a time
     wifiService();
+    maybePromptForNewWifi();
     netWorkerPoll();       // apply a background sync that finished
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
     static bool wifiDisabled = false;
@@ -2322,7 +2430,7 @@
       // Menu mode is handled separately in button handling section.
       // Each screen redraws only when its content key changes, on a slow
       // self-heal refresh (static screens) or at ~8 fps (animated screens).
-      if (!inMenuMode) {
+      if (!inMenuMode && !homeHoldUi) {
         unsigned long renderStart = millis();
         if (isDisplayOff) {
           // Display is completely OFF - no rendering needed (maximum power saving)
@@ -2548,6 +2656,28 @@
       }
     }
     
+    // Home screen with no Wi-Fi: a hold sets up a new network. The line
+    // fills while it's held, then the screen says what letting go does, so
+    // it's clear it worked before the button comes up. (It still acts on
+    // release, so the 10 s factory-reset hold keeps working.)
+    if (buttonPressed && currentButtonState && !inMenuMode && isPaired && onboardingStep == 0 &&
+        !isDisplayOff && !isScreensaverActive && !isBitcoinFactsActive && !showNewJobNotification &&
+        !showMorningSummary && !isLowBatteryWarningActive && WiFi.status() != WL_CONNECTED && wifiLastConnectFailed) {
+      unsigned long held = millis() - buttonPressTime;
+      if (held >= 250 && held < VERY_LONG_PRESS) {
+        homeHoldUi = true;
+        if (held < HOLD_PRESS_MIN) {
+          drawHoldBar(display, held);
+        } else {
+          static unsigned long drawnAt = 0;
+          if (millis() - drawnAt >= 200) {
+            drawnAt = millis();
+            drawPortalStatus("Let go to join", "a new Wi-Fi");
+          }
+        }
+      }
+    }
+
     // In the menu a hold counts as soon as the line fills, without waiting
     // for release; the rest of that press is ignored. Elsewhere (home screen)
     // presses are still measured on release, so the 10 s factory-reset hold
@@ -2570,6 +2700,10 @@
       bool isHoldPress = (pressDuration >= HOLD_PRESS_MIN) && !isVeryLongPress;
       bool isShortPress = pressDuration <= SHORT_PRESS_MAX;
       
+      if (homeHoldUi) {
+        homeHoldUi = false;
+        invalidateRender();
+      }
       Serial.print(F("Button released - duration: "));
       Serial.print(pressDuration);
       Serial.println(F("ms"));
@@ -2867,6 +3001,8 @@
     if (isPaired) {
       otaService(isDisplayOff, millis() - lastButtonPress, isQuietHours(), cachedBatteryPct, batteryCharging);
     }
+    sleepBatteryCheck(millis());
+
     // Asleep with the radio still on and nothing using it (e.g. a firmware
     // download just finished): off, so the CPU can light-sleep
     if (isDisplayOff && WiFi.getMode() != WIFI_OFF && !syncPending && !syncInFlight && !wifiConnecting &&

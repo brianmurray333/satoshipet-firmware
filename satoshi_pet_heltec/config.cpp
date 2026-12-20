@@ -775,7 +775,7 @@ static const int CONFIG_MAX_BYTES = 8192;
 
 NetRequest *configAddRequest(NetBatch &batch) {
   String path;
-  if (ganamosConfig.deviceId.length() > 0) path = "/api/device/config?deviceId=" + ganamosConfig.deviceId;
+  if (ganamosConfig.deviceId.length() > 0) path = "/api/device/config?deviceId=" + ganamosConfig.deviceId + batteryQuery();
   else if (pairingCode.length() > 0) path = "/api/device/config?pairingCode=" + pairingCode;
   else return nullptr;
   NetRequest *r = batch.add(path, false);
@@ -830,7 +830,7 @@ bool fetchGanamosConfig() {
   // fallback while pairing is still in progress (no deviceId yet, or the
   // deviceId was rejected and the device is not paired).
   if (haveDeviceId) {
-    ok = requestConfig(http, "/api/device/config?deviceId=" + ganamosConfig.deviceId);
+    ok = requestConfig(http, "/api/device/config?deviceId=" + ganamosConfig.deviceId + batteryQuery());
   }
   if (!ok && pairingCode.length() > 0 &&
       (!haveDeviceId || (lastHttpCode == 404 && !isPaired))) {
