@@ -50,6 +50,7 @@ static bool s_pageServed = false;
 enum PortalScreen { SCREEN_QR, SCREEN_PHONE, SCREEN_PICK };
 static PortalScreen s_screen = SCREEN_QR;
 static volatile int s_lastReason = 0;         // last station disconnect reason
+static volatile bool s_staAssociated = false; // the router let the pet in (address may still be missing)
 static volatile bool s_staDropped = false;    // a join attempt ended without success
 static unsigned long s_okSentAt = 0;          // when the phone was first told "ok"
 
@@ -329,10 +330,12 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   int attempts = 0, passwordFails = 0;
   int lastReason = 0;
   bool sawPasswordReason = false;
+  bool sawAssociated = false;
   while (!joined && attempts < JOIN_ATTEMPTS && millis() - start < CONNECT_TIMEOUT_MS) {
     attempts++;
     Serial.printf("Setup portal: joining %s (attempt %d)\n", s_joinSsid.c_str(), attempts);
     s_staDropped = false;
+    s_staAssociated = false;
     s_lastReason = 0;
     // First try straight to the access point the scan found: with its channel
     // and BSSID the radio doesn't scan every channel first, which takes it off
@@ -364,6 +367,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
     if (joined) break;
     lastReason = s_lastReason;
     if (isPasswordReason(lastReason)) sawPasswordReason = true;
+    if (s_staAssociated) sawAssociated = true;
     Serial.printf("Setup portal: attempt %d failed, reason %d, status %d, %s, %lu ms\n", attempts, lastReason,
                   (int)WiFi.status(), direct ? "direct" : "searched", millis() - tryStart);
     passwordFails = isPasswordReason(lastReason) ? passwordFails + 1 : 0;
@@ -391,7 +395,12 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   WiFi.disconnect(false);  // stop retrying; the access point stays up
   // Say what went wrong: the router answered and refused the password, or
   // the pet never got an answer (too far away, or the network went)
-  if (passwordFails >= 2 || sawPasswordReason) {
+  if (sawAssociated && !sawPasswordReason) {
+    // The password worked, but the router never handed the pet an address:
+    // usually a router that holds new devices until someone approves them
+    s_error = s_joinSsid + " let the pet in but didn't give it an address. "
+              "The router may need to approve new devices (check its app), then try again.";
+  } else if (passwordFails >= 2 || sawPasswordReason) {
     s_error = s_joinSsid + " didn't accept the password. Check it (capitals count). "
               "If it's right, the router may use a security setting the pet can't join.";
   } else if (lastReason == WIFI_REASON_NO_AP_FOUND) {
@@ -475,6 +484,15 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
     if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
       s_lastReason = info.wifi_sta_disconnected.reason;
       s_staDropped = true;
+    }
+    // Each step of a join, so a failed one shows how far it got
+    if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+      s_staAssociated = true;
+      Serial.printf("Portal %lu ms: joined the router (channel %d, security %d), waiting for an address\n", millis(),
+                    (int)info.wifi_sta_connected.channel, (int)info.wifi_sta_connected.authmode);
+    }
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      Serial.printf("Portal %lu ms: got address %s\n", millis(), IPAddress(info.got_ip.ip_info.ip.addr).toString().c_str());
     }
   });
 
