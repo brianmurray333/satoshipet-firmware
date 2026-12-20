@@ -10,6 +10,7 @@
 #include "ui_bits.h"
 #include "sound.h"
 #include "button_handler.h"
+#include "economy.h"  // the game ids
 
 extern bool anyButtonDown();
 extern void playButtonChirp();
@@ -17,7 +18,7 @@ extern void playMenuSelectTone();
 extern void playMenuSelectToneBlocking();
 extern void VextON();
 extern void VextOFF();
-extern int playFlappyPractice(SSD1306Wire &display);
+extern int playSetupPracticeGame(SSD1306Wire &display, uint8_t game);
 
 // ---- The egg ----
 
@@ -293,9 +294,18 @@ void runSetupWelcome(SSD1306Wire &d) {
       playMenuSelectTone();
       return;  // Hatch me: on to setup
     }
-    playMenuSelectToneBlocking();
-    PracticeResult r = {playFlappyPractice(d)};
-    uiAnimate(d, 4000, practiceDoneFrame, &r, 1500);
+    // Play: pick a game (the same list as after hatching), one free round,
+    // its game-over card, then a nudge to hatch
+    playMenuSelectTone();
+    static const char *const GAMES[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Back"};
+    static const uint8_t IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER};
+    holdPressSwallow();
+    int g = runListMenu("Choose game", GAMES, 4, 0);
+    if (g >= 0) {
+      playMenuSelectToneBlocking();
+      PracticeResult r = {playSetupPracticeGame(d, IDS[g])};
+      if (r.score >= 0) uiAnimate(d, 4000, practiceDoneFrame, &r, 1500);
+    }
     holdPressSwallow();
     sel = 0;  // back on Hatch me
     lastInput = shownAt = millis();
