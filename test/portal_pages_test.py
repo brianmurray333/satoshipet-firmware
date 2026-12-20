@@ -37,7 +37,9 @@ int main() {
   // Password page: SSID escaped in the heading and the hidden field
   p = portalPagePassword(evil, true);
   assert(!has(p, "<script>x") && has(p, "value='&lt;script&gt;"));
-  assert(has(p, "class='pw'") && !has(p, "type='password'") && has(p, "disabled>Join"));
+  // No password field and no masking when it opens (iOS would offer a "strong
+  // password" instead of the keyboard); "Hide password" masks it on request
+  assert(!has(p, "class='pw'") && !has(p, "type='password'") && has(p, "Hide password") and has(p, "disabled>Join"));
   p = portalPagePassword("Cafe", false);
   assert(!has(p, "class='pw'") && has(p, "no password"));
   p = portalPageConnecting(evil);
