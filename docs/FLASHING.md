@@ -29,7 +29,6 @@ This guide walks you through flashing the Satoshi Pet firmware to a Heltec WiFi 
 4. **Install Required Libraries**
    - Go to `Tools → Manage Libraries`
    - Install these libraries:
-     - **WiFiManager** by tzapu (version 2.0.x)
      - **ArduinoJson** by Benoit Blanchon (version 7.x)
    - Install the OLED library (provides `HT_SSD1306Wire.h`), which is not in
      the Arduino Library Manager. On Mac/Linux:
@@ -113,7 +112,7 @@ Make sure you installed the Heltec ESP32 board package, NOT the generic ESP32 pa
 ### Compilation errors
 
 1. Make sure all files are in the same folder as `satoshi_pet_heltec.ino`
-2. Make sure you installed both required libraries (WiFiManager, ArduinoJson)
+2. Make sure you installed the required library (ArduinoJson) and the OLED library
 3. Try `Sketch → Verify/Compile` first to see detailed errors
 
 ## First Boot

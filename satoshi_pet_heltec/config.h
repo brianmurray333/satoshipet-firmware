@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include "net_worker.h"
 
 // Forward declaration to avoid pulling HTTPClient into all includers
 class HTTPClient;
@@ -13,7 +14,9 @@ String generatePairingCode();
 
 bool saveDeviceConfig();
 bool loadDeviceConfig();
-bool markJobComplete(String jobId);
+// Sent by the background worker; idle(ctx, ms) keeps the caller's screen
+// animating meanwhile (see netRunAndWait)
+bool markJobComplete(String jobId, NetIdleFn idle = nullptr, void *ctx = nullptr);
 void clearDeviceConfig();
 
 struct GanamosConfig {
@@ -30,15 +33,26 @@ struct GanamosConfig {
   String lastPostTitle;      // Post title for fix rewards
   String lastSenderName;     // Sender name for internal transfers
   // Pet care costs (loaded from server but food uses FoodOption costs, heal unused)
-  int gameCost;        // Coins per game attempt (default: 100)
+  int gameCost;        // Coins per solo game (multiplayer is free)
   int gameReward;      // Happiness increase per successful game (default: 15)
   String lastRejectionId;    // ID of last rejected fix (to detect new rejections)
   String rejectionMessage;   // Message to show on rejection
   String rejectionPostTitle; // Post title for rejected fix
+  int openRooms = 0;         // Open game rooms this pet could join (family/groups)
 };
 
 extern GanamosConfig ganamosConfig;
 bool fetchGanamosConfig(); // Returns false on 404 (device not found)
+
+// Background config sync (net_worker.h): add the config request to a batch
+// (nullptr with neither a device id nor a pairing code), then apply its
+// response on the main loop. A response that was sent before another config
+// response got applied is stale and skipped.
+enum ConfigResult { CONFIG_APPLIED, CONFIG_FAILED, CONFIG_STALE };
+NetRequest *configAddRequest(NetBatch &batch);
+ConfigResult configApplyResponse(const NetRequest &r, uint32_t generationAtSend);
+uint32_t configGenerationNow();
+void netAddIdentity(NetRequest &r);  // X-Device-Id / X-Pairing-Code
 int getLastHttpCode(); // Get last HTTP response code (0 = connection error, 200 = success, 404 = not found, etc)
 
 struct LeaderboardEntry {
@@ -61,7 +75,11 @@ struct GameScoreResponse {
   LeaderboardEntry personalEntry;
 };
 
-bool submitGameScore(int score, GameScoreResponse &response, uint8_t game = 0);  // game: PetGame
+// A game score, sent by the background worker (net_worker.h) while the
+// game-over screen keeps animating: the request (nullptr without a device id)
+// and the server's answer read into `response`
+NetRequest *gameScoreAddRequest(NetBatch &batch, int score, uint8_t game);  // game: PetGame
+bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &response);
 
 // Balance and coins persistence to prevent false celebrations on restart
 int loadLastKnownBalance();
@@ -70,9 +88,15 @@ void saveLastKnownCoins(int coins);
 
 // Economy config parameters
 struct EconomyConfig {
-  // Decay rates (points per 24 hours)
+  // Decay rates (points per day; none during quiet hours, so a little
+  // faster while awake to the same daily total)
   float hungerDecayPer24h;
   float happinessDecayPer24h;
+  // Food prices (coins) for the snack, meal and feast of every pet; set by
+  // the server (config "foodCosts"), these are the built-in fallbacks
+  int foodCost[3];
+  // Happiness a paid job gives the pet
+  int jobHappiness;
 };
 
 extern EconomyConfig economyConfig;
@@ -89,11 +113,30 @@ struct Job {
   String groupName;   // Group name for context
 };
 
+// The newest job the pet has put on screen (announcement or Jobs list), as
+// its posting time: the morning summary leaves out jobs up to it
+void noteJobSeen(const String &postedAt);
+// The server lists each payment that arrived (credits): then only those are
+// celebrated, never a guess from the balance changing
+extern bool creditsSupported;
+// A balance has come from the server since boot (not just the saved one)
+extern bool balanceFromServer;
+bool jobAlreadySeen(const String &postedAt);
+
 extern Job cachedJobs[MAX_JOBS];
 extern int cachedJobCount;
 
+// The server lets this pet ask for more jobs (its owner has a linked parent)
+extern bool canAskForJobs;
+enum AskJobsResult { ASK_JOBS_SENT, ASK_JOBS_TOO_SOON, ASK_JOBS_FAILED };
+// Emails the owner's parents; sentTo gets who ("Brian & Annie")
+AskJobsResult askForMoreJobs(int openJobs, String &sentTo, NetIdleFn idle = nullptr, void *ctx = nullptr);
+
+// "&battMv=..&battPct=..&chg=0|1" for the check-in ("" with no cell reading)
+String batteryQuery();
+
 // Fetch jobs from server - returns true if successful
-bool fetchJobs();
+bool fetchJobs(NetIdleFn idle = nullptr, void *ctx = nullptr);  // the same, while "Finding jobs..." animates
 
 // Format sats with k/M suffix (e.g., 1500 -> "1.5k", 2000000 -> "2M")
 String formatSatsShort(int sats);
@@ -141,5 +184,12 @@ void clearWifiFastConnect();
 // calls WiFi.begin() while a connect is already pending. For user-initiated
 // network actions only.
 bool wifiEnsureConnected(unsigned long timeoutMs);
+
+// Per-device secret that authenticates game-room (bet) requests. The pet makes
+// it, keeps it in NVS and claims it with the server through the config request;
+// game requests send it as X-Device-Secret. Unpairing clears it.
+String gameSecret();
+bool hasGameSecret();   // claimed and accepted by the server
+void clearGameSecret();
 
 #endif

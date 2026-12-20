@@ -6,7 +6,7 @@ namespace {
   bool swallow = false;          // ignore the current press until release
   unsigned long pressStart = 0;
 
-  const uint8_t HINT_HOLDS = 3;  // hide hints after this many completed holds
+  const uint8_t HINT_HOLDS = 8;  // hide hints after this many completed holds
   int8_t holdsDone = -1;         // -1 = not loaded from NVS yet
 
   void loadHolds() {
