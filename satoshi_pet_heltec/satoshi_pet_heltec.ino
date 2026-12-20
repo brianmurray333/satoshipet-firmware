@@ -2382,6 +2382,9 @@
           }
           playHatchAnimation(display);
           showPetConnected(display, ganamosConfig.petName);
+          // Check in again straight away: the app's setup shows the egg
+          // until this second check-in, which says the pet has hatched
+          requestSyncSoon();
           
           // Start onboarding flow
           onboardingStep = 1;
