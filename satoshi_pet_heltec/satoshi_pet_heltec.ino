@@ -28,6 +28,7 @@
   #include <esp_system.h>  // esp_reset_reason()
   #include <esp_wifi.h>
   #include <driver/gpio.h>
+  #include <driver/rtc_io.h>  // button pull-ups that last through deep sleep
   #include <esp_timer.h>
   #include "sound.h"
   #include "hold_press.h"
@@ -1290,10 +1291,122 @@
     display.display();
     VextOFF();
     Serial.flush();
-    // Either button wakes it (both are pulled up, pressed = low)
+    // Either button wakes it (pressed = low). The normal pull-ups switch off
+    // in deep sleep, so the pins would float low and wake it at once: that
+    // flashed "Battery empty" over and over. Keep RTC pull-ups on instead.
+    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+    for (gpio_num_t pin : {(gpio_num_t)BUTTON_PIN_PRG, (gpio_num_t)BUTTON_PIN_EXTERNAL}) {
+      rtc_gpio_init(pin);
+      rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY);
+      rtc_gpio_pulldown_dis(pin);
+      rtc_gpio_pullup_en(pin);
+    }
     esp_sleep_enable_ext1_wakeup((1ULL << BUTTON_PIN_PRG) | (1ULL << BUTTON_PIN_EXTERNAL), ESP_EXT1_WAKEUP_ANY_LOW);
     esp_sleep_enable_timer_wakeup((uint64_t)EMPTY_RECHECK_MIN * 60ULL * 1000000ULL);
     esp_deep_sleep_start();
+  }
+
+  // While it waits: the battery outline, filling and refilling when the
+  // cell is rising (charging), empty and crossed out when it isn't
+  static void drawPowerWait(bool charging, float volts, unsigned long t) {
+    display.clear();
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawRect(44, 4, 36, 18);
+    display.fillRect(80, 9, 4, 8);
+    if (charging) {
+      int fill = (int)((t / 400) % 5);  // 0..4 bars, over and over
+      for (int k = 0; k < fill; k++) display.fillRect(47 + k * 8, 7, 6, 12);
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, 26, "Charging...");
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(64, 46, "Back soon!");
+    } else {
+      display.drawLine(49, 18, 75, 8);  // crossed out
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, 26, "Battery empty");
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(64, 46, "Plug me in to charge");
+    }
+    (void)volts;
+    display.display();
+  }
+
+  // Runs at boot, before Wi-Fi. Returns once the cell can take Wi-Fi: above
+  // 3.30 V normally, above 3.75 V after a brown-out (while charging the
+  // reading runs high, so it waits for a real margin). Plugged in, it shows
+  // "Charging..." (screen dims off after a minute; a press shows it again).
+  // Not plugged in (no rise in 2 minutes): deep sleep until charged.
+  void waitForPowerAtBoot() {
+    loadBatteryScale();
+    const bool brownedOut = esp_reset_reason() == ESP_RST_BROWNOUT;
+    const float need = brownedOut ? 3.75f : BATTERY_EMPTY_V;
+    float v = readBatteryVoltsNow();
+    delay(150);
+    v = max(v, readBatteryVoltsNow());
+    // ~0 V: on USB with no cell (or a loose lead): nothing to wait for
+    if (v < 2.5f || v >= need) return;
+
+    Serial.printf("🔋 Waiting for power at boot (%.2f V, need %.2f V%s)\n", v, need, brownedOut ? ", after a brown-out" : "");
+    if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
+    // Woken by the half-hourly check from an empty sleep: look quietly (no
+    // screen) and go back to sleep sooner if nothing's charging it
+    const bool quiet = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+    const unsigned long giveUpMs = quiet ? 30000UL : 120000UL;
+    if (!quiet) {
+      VextON();
+      delay(100);
+      display.init();
+      setOLEDContrast(NORMAL_BRIGHTNESS);
+    }
+    pinMode(BUTTON_PIN_PRG, INPUT_PULLUP);
+    pinMode(BUTTON_PIN_EXTERNAL, INPUT_PULLUP);
+
+    const unsigned long started = millis();
+    unsigned long lastRead = started, shownAt = started, aboveSince = 0;
+    float startV = v, lowest = v;
+    bool charging = brownedOut;  // a brown-out at this level means it's on USB
+    bool screenOn = !quiet;
+    while (true) {
+      unsigned long now = millis();
+      if (now - lastRead >= 3000) {
+        lastRead = now;
+        v = readBatteryVoltsNow();
+        lowest = min(lowest, v);
+        if (v - lowest >= 0.03f || v - startV >= 0.03f) charging = true;
+        // Enough, and staying enough for 20 s (not one high reading)
+        if (v >= need + 0.05f) {
+          if (!aboveSince) aboveSince = now;
+          if (now - aboveSince >= 20000) break;
+        } else {
+          aboveSince = 0;
+        }
+        // Not plugged in: nothing will change, so sleep properly
+        if (!charging && now - started >= giveUpMs) {
+          if (quiet) {
+            sleepUntilCharged(v, false);  // shows the empty screen briefly, then sleeps
+          }
+          if (!screenOn) { VextON(); delay(50); display.init(); }
+          sleepUntilCharged(v, true);  // doesn't return
+        }
+      }
+      bool pressed = digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
+      if (pressed) {
+        shownAt = now;
+        if (!screenOn) { VextON(); delay(50); display.init(); screenOn = true; }
+      }
+      if (screenOn && now - shownAt >= 60000) {
+        display.clear();
+        display.display();
+        VextOFF();
+        screenOn = false;
+      }
+      if (screenOn) drawPowerWait(charging, v, now - started);
+      delay(100);
+    }
+    Serial.printf("🔋 Enough power (%.2f V): starting\n", v);
+    if (!screenOn) { VextON(); delay(50); }
+    // The rest of boot sees a charging pet straight away
+    batteryCharging = charging;
   }
 
   void setup() {
@@ -1304,18 +1417,12 @@
     logResetReason();  // why the last run ended (crash, watchdog, low battery...)
     otaBegin();  // a new firmware that keeps failing goes back to the old one here
 
-    // An empty battery: no boot animation, no Wi-Fi (they'd brown it out and
-    // restart it in a loop); say so and sleep. Two readings, so one misread
-    // can't put a good pet to sleep. ~0 V is USB power with no battery.
-    {
-      loadBatteryScale();
-      float v1 = readBatteryVoltsNow();
-      delay(150);
-      float v2 = readBatteryVoltsNow();
-      if (v1 >= 2.5f && v2 >= 2.5f && v1 < BATTERY_EMPTY_V && v2 < BATTERY_EMPTY_V) {
-        sleepUntilCharged(max(v1, v2), false);
-      }
-    }
+    // Not enough power for Wi-Fi: an empty cell, or the last run ended in a
+    // brown-out (Wi-Fi pulled the cell under the board's limit). Plugged in,
+    // the charger lifts the reading over the "empty" line long before the cell
+    // can take a Wi-Fi burst, so starting then just resets it again, in a
+    // loop. Wait here with the radio off instead (waitForPowerAtBoot).
+    waitForPowerAtBoot();
 
     // Track WiFi link state from driver events (non-blocking connect logic).
     WiFi.onEvent(onWifiEvent);
