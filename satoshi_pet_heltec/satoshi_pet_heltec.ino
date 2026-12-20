@@ -22,6 +22,7 @@
 #include "net_worker.h"
 #include "ota_update.h"
 #include "version.h"
+#include "known_networks.h"
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
@@ -166,6 +167,9 @@
   // to join a new Wi-Fi" are on screen (the normal screens wait meanwhile)
   bool homeHoldUi = false;
   bool wifiFastAttempt = false;
+  // Looking for any of the pet's saved networks (known_networks.h) after the
+  // last one didn't answer: a scan, then a join of the strongest one in range
+  bool wifiScanningKnown = false;
   unsigned long wifiConnectStart = 0;
   const unsigned long WIFI_CONNECT_TIMEOUT_MS = 10000;
   const unsigned long WIFI_FAST_CONNECT_TIMEOUT_MS = 4000;
@@ -696,6 +700,8 @@
     otaCancel();                 // a firmware download starts over later
     netWorkerResetConnection();  // its kept-open connection dies with the radio
     ganamosHttpReset();
+    if (wifiScanningKnown) WiFi.scanDelete();
+    wifiScanningKnown = false;
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     wifiConnecting = false;
@@ -735,6 +741,13 @@
       memcpy(ssid, conf.sta.ssid, sizeof(conf.sta.ssid));
       memcpy(pass, conf.sta.password, sizeof(conf.sta.password));
     }
+    // Pets set up before several networks were remembered: the one the
+    // driver has becomes the first saved network
+    static bool seeded = false;
+    if (!seeded) {
+      seeded = true;
+      if (ssid[0] && knownNetsCount() == 0) knownNetsRemember(String(ssid), String(pass));
+    }
     uint8_t bssid[6];
     int32_t channel = 0;
     if (ssid[0] == '\0') {
@@ -747,8 +760,44 @@
     }
   #endif
     wifiDisconnectEvt = false;
+    wifiScanningKnown = false;
     wifiConnectStart = millis();
     wifiConnecting = true;
+  }
+
+  // The last network didn't answer and the pet knows others: scan (in the
+  // background) for whichever of them is here
+  void wifiStartKnownScan() {
+    WiFi.disconnect(false);
+    WiFi.scanDelete();
+    if (WiFi.scanNetworks(true) == WIFI_SCAN_FAILED) {
+      wifiBeginAttempt(false);  // couldn't scan: just try the last one
+      return;
+    }
+    Serial.println(F("📶 Looking for any saved Wi-Fi"));
+    wifiScanningKnown = true;
+    wifiFastAttempt = false;
+  }
+
+  // A finished scan: join the strongest saved network in range. False when
+  // none of them is here.
+  bool wifiJoinKnownFromScan(int found) {
+    const int MAX_SEEN = 24;
+    String ssids[MAX_SEEN];
+    int rssis[MAX_SEEN];
+    int n = std::min(found, MAX_SEEN);
+    for (int i = 0; i < n; i++) {
+      ssids[i] = WiFi.SSID(i);
+      rssis[i] = WiFi.RSSI(i);
+    }
+    WiFi.scanDelete();
+    int pick = knownNetsPick(ssids, rssis, n);
+    String ssid, pass;
+    if (pick < 0 || !knownNetsGet(pick, ssid, pass)) return false;
+    Serial.printf("📶 Joining saved Wi-Fi %s\n", ssid.c_str());
+    WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
+    pass = String();
+    return true;
   }
 
   // Start a background connect. No-op while connected or already connecting,
@@ -793,8 +842,22 @@
       return;
     }
     unsigned long now = millis();
+    if (wifiScanningKnown) {
+      int found = WiFi.scanComplete();
+      if (found == WIFI_SCAN_RUNNING && now - wifiConnectStart < WIFI_CONNECT_TIMEOUT_MS) return;
+      wifiScanningKnown = false;
+      if (found >= 0 && wifiJoinKnownFromScan(found)) {
+        // A fresh 8 s for this join
+        wifiDisconnectEvt = false;
+        wifiConnectStart = now - (WIFI_CONNECT_TIMEOUT_MS - 8000);
+        return;
+      }
+      if (found >= 0) Serial.println(F("📶 None of the saved Wi-Fi networks is here"));
+      wifiConnectStart = now - WIFI_CONNECT_TIMEOUT_MS - 1;  // fails just below
+    }
     if (wifiReady()) {
       wifiConnecting = false;
+      knownNetsRemember(WiFi.SSID(), WiFi.psk());  // the one joined goes first (no write if it already was)
       wifiReconnectAttempts = 0;
       wifiFailStreak = 0;
       wifiPromptSnoozed = false;
@@ -814,7 +877,11 @@
         (elapsed > WIFI_FAST_CONNECT_TIMEOUT_MS || (wifiDisconnectEvt && elapsed > 300))) {
       Serial.println(F("📶 Fast reconnect failed - falling back to full scan"));
       WiFi.disconnect(false);
-      wifiBeginAttempt(false);
+      if (knownNetsCount() > 1) {
+        wifiStartKnownScan();  // maybe it's somewhere else it knows
+      } else {
+        wifiBeginAttempt(false);
+      }
       return;
     }
     if (elapsed > WIFI_CONNECT_TIMEOUT_MS) {
@@ -3189,6 +3256,11 @@
     extern void clearEconomyData();
     clearDeviceConfig();
     clearEconomyData(); // Also clear economy/pending spends
+    // And every Wi-Fi network and password it knows: a reset pet may be
+    // given away, and it starts setup from the egg again
+    knownNetsClear();
+    clearWifiFastConnect();
+    WiFi.disconnect(true, true);
     
     display.clear();
     display.drawString(64, 20, "Reset complete!");

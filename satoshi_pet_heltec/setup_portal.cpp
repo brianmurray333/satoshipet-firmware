@@ -1,6 +1,7 @@
 #include "setup_portal.h"
 #include "portal_pages.h"
 #include "net_worker.h"
+#include "known_networks.h"
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <algorithm>
@@ -375,6 +376,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
     WiFi.disconnect(false);
     serviceFor(dns, server, 500);  // brief pause before the next attempt
   }
+  if (joined) knownNetsRemember(WiFi.SSID(), WiFi.psk());  // one of the pet's networks from now on
   s_joinPass.assign(s_joinPass.size(), '\0');  // don't leave it lying in RAM
   s_joinPass.clear();
   if (joined) {
