@@ -7,7 +7,11 @@
 #include <cstring>
 
 static const size_t MAX_LISTED = 15;
-static const unsigned long CONNECT_TIMEOUT_MS = 20000;
+static const unsigned long CONNECT_TIMEOUT_MS = 30000;
+// The first try goes straight to the access point the scan saw; if that
+// hasn't answered by now, search for the network instead (a mesh router can
+// have moved the pet to another unit, or that one is busy)
+static const unsigned long DIRECT_TRY_MS = 8000;
 
 // A small HTTP server that serves several connections at once. The core's
 // WebServer handles one connection at a time and waits up to 5 s for it to
@@ -63,13 +67,17 @@ static void collectScan(int n) {
     if (name.startsWith("SatoshiPet-Setup")) continue;  // another pet, never a home network
     std::string ssid(name.c_str());
     int rssi = WiFi.RSSI(i);
-    bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+    wifi_auth_mode_t auth = WiFi.encryptionType(i);
+    bool secure = auth != WIFI_AUTH_OPEN;
+    bool enterprise = auth == WIFI_AUTH_WPA2_ENTERPRISE || auth == WIFI_AUTH_WPA3_ENTERPRISE ||
+                      auth == WIFI_AUTH_WPA2_WPA3_ENTERPRISE || auth == WIFI_AUTH_WPA3_ENT_192;
     if (rssi > bestRssi) {
       bestRssi = rssi;
       s_bestChannel = WiFi.channel(i);
     }
     PortalNet net{ssid, rssi, secure};
     net.channel = WiFi.channel(i);
+    net.enterprise = enterprise;
     if (const uint8_t *b = WiFi.BSSID(i)) memcpy(net.bssid, b, 6);
     auto same = std::find_if(s_nets.begin(), s_nets.end(), [&](const PortalNet &x) { return x.ssid == ssid; });
     if (same != s_nets.end()) {
@@ -78,7 +86,11 @@ static void collectScan(int n) {
     }
     s_nets.push_back(net);
   }
-  std::sort(s_nets.begin(), s_nets.end(), [](const PortalNet &a, const PortalNet &b) { return a.rssi > b.rssi; });
+  // Best signal first; networks the pet can't join go last
+  std::sort(s_nets.begin(), s_nets.end(), [](const PortalNet &a, const PortalNet &b) {
+    if (a.enterprise != b.enterprise) return b.enterprise;
+    return a.rssi > b.rssi;
+  });
   if (s_nets.size() > MAX_LISTED) s_nets.resize(MAX_LISTED);
   WiFi.scanDelete();
 }
@@ -304,6 +316,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   bool joined = false;
   int attempts = 0, passwordFails = 0;
   int lastReason = 0;
+  bool sawPasswordReason = false;
   while (!joined && attempts < JOIN_ATTEMPTS && millis() - start < CONNECT_TIMEOUT_MS) {
     attempts++;
     Serial.printf("Setup portal: joining %s (attempt %d)\n", s_joinSsid.c_str(), attempts);
@@ -318,12 +331,14 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
       if (n.ssid == s_joinSsid && n.channel > 0) seen = &n;
     }
     const char *pass = s_joinPass.empty() ? nullptr : s_joinPass.c_str();
-    if (attempts == 1 && seen) {
+    bool direct = attempts == 1 && seen;
+    if (direct) {
       WiFi.begin(s_joinSsid.c_str(), pass, seen->channel, seen->bssid);
     } else {
       WiFi.begin(s_joinSsid.c_str(), pass);
     }
-    while (millis() - start < CONNECT_TIMEOUT_MS) {
+    unsigned long tryStart = millis();
+    while (millis() - start < CONNECT_TIMEOUT_MS && !(direct && millis() - tryStart > DIRECT_TRY_MS)) {
       dns.processNextRequest();
       serviceHttp(server);
       if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
@@ -336,6 +351,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
     }
     if (joined) break;
     lastReason = s_lastReason;
+    if (isPasswordReason(lastReason)) sawPasswordReason = true;
     Serial.printf("Setup portal: attempt %d failed, reason %d\n", attempts, lastReason);
     passwordFails = isPasswordReason(lastReason) ? passwordFails + 1 : 0;
     if (passwordFails >= 2) break;
@@ -360,12 +376,15 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   s_joinState = JOIN_FAILED;
   Serial.println(F("Setup portal: join failed"));
   WiFi.disconnect(false);  // stop retrying; the access point stays up
-  if (passwordFails >= 2) {
-    s_error = "Couldn't join " + s_joinSsid + ". The password looks wrong; try again.";
+  // Say what went wrong: the router answered and refused the password, or
+  // the pet never got an answer (too far away, or the network went)
+  if (passwordFails >= 2 || sawPasswordReason) {
+    s_error = s_joinSsid + " didn't accept the password. Check it (capitals count). "
+              "If it's right, the router may use a security setting the pet can't join.";
   } else if (lastReason == WIFI_REASON_NO_AP_FOUND) {
     s_error = "Couldn't find " + s_joinSsid + ". It needs to be a 2.4 GHz network in range of the pet.";
   } else {
-    s_error = "Couldn't join " + s_joinSsid + ". Check the password and try again.";
+    s_error = "Couldn't reach " + s_joinSsid + ". Move the pet closer to the router and try again.";
   }
   // The network name is long now (it has the pet's own code), so it gets
   // the second line to itself

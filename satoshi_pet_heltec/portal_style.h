@@ -24,6 +24,8 @@ h2{margin:0;font-size:16px;line-height:1.4;font-weight:700}
 .net:active{background:var(--soft)}
 .net .n{flex:1;overflow-wrap:anywhere}
 .net svg{width:14px;height:14px;color:var(--mu);flex:none}
+.net .t{display:block;color:var(--mu);font-size:13px;font-weight:500}
+.net.off{opacity:.6}
 .bars{display:flex;align-items:flex-end;gap:2px;height:14px;flex:none}
 .bars i{display:block;width:4px;border-radius:1px;background:var(--bd)}
 .bars i:nth-child(1){height:5px}.bars i:nth-child(2){height:9px}.bars i:nth-child(3){height:14px}
