@@ -653,7 +653,9 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
 
 // One rally, through the shared game-over/leaderboard screens. Returns the
 // happiness added; the streak goes to streakOut.
-static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, bool &started) {
+// finish: false before the pet is set up (no happiness, no game-over card
+// here: the caller shows its own).
+static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, bool &started, bool finish = true) {
   Serial.println(F("Starting Pickleball solo (rally streak)"));
 
   PbInput input;
@@ -799,6 +801,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     delay(10);
   }
   streakOut = streak;
+  if (!finish) return 0;
   return finishGameWithScore(display, GAME_PICKLEBALL, streak);
 }
 
@@ -806,10 +809,10 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
 // game list afterwards, like every solo game. showDemo: the how-to on the
 // Ready screen (first rally only). *started is false when nobody pressed on
 // the Ready screen; *streak gets the returns.
-int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started) {
+int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started, bool finish) {
   int s = 0;
   bool st = false;
-  int happiness = pbPracticeRally(display, s, showDemo, st);
+  int happiness = pbPracticeRally(display, s, showDemo, st, finish);
   if (streak) *streak = s;
   if (started) *started = st;
   return happiness;

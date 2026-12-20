@@ -159,6 +159,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
 // One rally; showDemo plays the how-to first. *started is false when nobody
 // pressed on the Ready screen; *streak gets the returns. The caller offers
 // "Play again" / "Menu" afterwards.
-int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started);
+// finish false: just the rally (no happiness or game-over card), for before setup
+int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started, bool finish = true);
 
 #endif

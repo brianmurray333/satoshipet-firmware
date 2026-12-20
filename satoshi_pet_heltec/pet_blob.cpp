@@ -3484,13 +3484,13 @@ int handleSatCatcherGame(SSD1306Wire &display) {
 // game-over card as a real game. Returns the score, or -1 if no round was
 // played (Pickleball left before the rally started).
 int playSetupPracticeGame(SSD1306Wire &display, uint8_t game) {
-  extern int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started);
+  extern int handlePickleballPractice(SSD1306Wire &display, bool showDemo, int *streak, bool *started, bool finish);
   uint8_t was = s_gameDifficulty;
   s_gameDifficulty = 0;
   int score = 0;
   if (game == GAME_PICKLEBALL) {
     bool started = false;
-    handlePickleballPractice(display, true, &score, &started);
+    handlePickleballPractice(display, true, &score, &started, false);  // its own game-over is skipped
     if (!started) score = -1;
   } else if (game == GAME_SATCATCHER) {
     courseRngSeed(0);
