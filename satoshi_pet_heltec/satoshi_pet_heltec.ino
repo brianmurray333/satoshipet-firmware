@@ -1343,8 +1343,10 @@
     float v = readBatteryVoltsNow();
     delay(150);
     v = max(v, readBatteryVoltsNow());
-    // ~0 V: on USB with no cell (or a loose lead): nothing to wait for
-    if (v < 2.5f || v >= need) return;
+    // Below 2.5 V usually means USB with no cell (or a loose lead): nothing to
+    // wait for. Not after a brown-out though: then it's a deeply drained cell
+    // (a charger trickles it below ~3 V, so it reads low for a while)
+    if ((v < 2.5f && !brownedOut) || v >= need) return;
 
     Serial.printf("🔋 Waiting for power at boot (%.2f V, need %.2f V%s)\n", v, need, brownedOut ? ", after a brown-out" : "");
     if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
