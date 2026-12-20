@@ -68,6 +68,8 @@ static void collectScan(int n) {
     std::string ssid(name.c_str());
     int rssi = WiFi.RSSI(i);
     wifi_auth_mode_t auth = WiFi.encryptionType(i);
+    // Security type and channel per network, for working out why a join fails
+    Serial.printf("Scan: %s ch %d %d dBm security %d\n", name.c_str(), WiFi.channel(i), WiFi.RSSI(i), (int)auth);
     bool secure = auth != WIFI_AUTH_OPEN;
     bool enterprise = auth == WIFI_AUTH_WPA2_ENTERPRISE || auth == WIFI_AUTH_WPA3_ENTERPRISE ||
                       auth == WIFI_AUTH_WPA2_WPA3_ENTERPRISE || auth == WIFI_AUTH_WPA3_ENT_192;
@@ -352,7 +354,8 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
     if (joined) break;
     lastReason = s_lastReason;
     if (isPasswordReason(lastReason)) sawPasswordReason = true;
-    Serial.printf("Setup portal: attempt %d failed, reason %d\n", attempts, lastReason);
+    Serial.printf("Setup portal: attempt %d failed, reason %d, status %d, %s, %lu ms\n", attempts, lastReason,
+                  (int)WiFi.status(), direct ? "direct" : "searched", millis() - tryStart);
     passwordFails = isPasswordReason(lastReason) ? passwordFails + 1 : 0;
     if (passwordFails >= 2) break;
     WiFi.disconnect(false);
