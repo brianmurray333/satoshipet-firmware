@@ -97,12 +97,12 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
       // where theirs went) but not tappable
       if (n.enterprise) {
         p += "<div class='net off'><span class='n'>" + portalHtmlEscape(n.ssid) +
-             "<span class='t'>Work or school login. Won't work with the pet.</span></span></div>";
+             "<span class='t'>Needs a work login. Won't work.</span></span></div>";
         continue;
       }
       p += "<a class='net' href='/join?s=" + portalUrlEncode(n.ssid) + (n.secure ? "" : "&amp;open=1") + "'>";
       p += "<span class='n'>" + portalHtmlEscape(n.ssid);
-      if (bars(n.rssi) == 1) p += "<span class='t'>Weak here. Move the pet closer to the router.</span>";
+      if (bars(n.rssi) == 1) p += "<span class='t'>Weak here. Move the pet closer.</span>";
       p += "</span>";
       if (n.secure) p += LOCK_SVG;
       p += "<span class='bars s" + std::to_string(bars(n.rssi)) + "' aria-hidden='true'><i></i><i></i><i></i></span></a>";
