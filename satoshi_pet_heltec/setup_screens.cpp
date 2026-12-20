@@ -136,6 +136,23 @@ void drawWifiQrScreen(SSD1306Wire &d, const String &apName, bool retry) {
   }
 }
 
+// The QR link has been opened: the egg rocks and slowly cracks while the
+// grown-up finishes on the phone (it hatches once the pet is paired)
+void drawScannedEggScreen(SSD1306Wire &d, unsigned long t) {
+  d.clear();
+  // Rocks for a moment every couple of seconds
+  unsigned long ph = t % 2200;
+  float tilt = ph < 700 ? 0.16f * sinf(ph / 70.0f) * (1.0f - ph / 700.0f) : 0;
+  int crack = (int)min(3UL, t / 15000UL);
+  drawSetupEgg(d, 30, 34, 15, tilt, crack, 0);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(56, 8, "Hatching!");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(56, 30, "Finish on");
+  d.drawString(56, 42, "the phone");
+}
+
 void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
   d.clear();
   String url = "https://ganamos.earth/pet/" + code;
