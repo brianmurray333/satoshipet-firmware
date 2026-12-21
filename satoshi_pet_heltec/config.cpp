@@ -248,12 +248,13 @@ bool fetchJobs(NetIdleFn idle, void *ctx) {
 }
 
 // "Ask for more jobs": the server emails the owner's parents (one ask an hour)
-AskJobsResult askForMoreJobs(int openJobs, String &sentTo, NetIdleFn idle, void *ctx) {
+AskJobsResult askForMoreJobs(int openJobs, const char *sticker, String &sentTo, NetIdleFn idle, void *ctx) {
   sentTo = "";
   if (ganamosConfig.deviceId.length() == 0 || WiFi.status() != WL_CONNECTED) return ASK_JOBS_FAILED;
 
   JsonDocument doc;
   doc["openJobs"] = openJobs;
+  if (sticker) doc["sticker"] = sticker;  // an id the server checks against its list
   String payload;
   serializeJson(doc, payload);
 

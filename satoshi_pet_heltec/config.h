@@ -131,7 +131,8 @@ extern int cachedJobCount;
 extern bool canAskForJobs;
 enum AskJobsResult { ASK_JOBS_SENT, ASK_JOBS_TOO_SOON, ASK_JOBS_FAILED };
 // Emails the owner's parents; sentTo gets who ("Brian & Annie")
-AskJobsResult askForMoreJobs(int openJobs, String &sentTo, NetIdleFn idle = nullptr, void *ctx = nullptr);
+// sticker: a stickers.h id ("ma", ...) or nullptr for none
+AskJobsResult askForMoreJobs(int openJobs, const char *sticker, String &sentTo, NetIdleFn idle = nullptr, void *ctx = nullptr);
 
 // "&battMv=..&battPct=..&chg=0|1" for the check-in ("" with no cell reading)
 String batteryQuery();
