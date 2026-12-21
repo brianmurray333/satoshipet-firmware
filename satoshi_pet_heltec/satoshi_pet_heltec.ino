@@ -8,6 +8,7 @@
   #include <time.h>
   #include "config.h"
   #include "pet_blob.h"
+#include "shop.h"
   #include "economy.h"
   #include "button_handler.h"
 #include "setup_screens.h"
@@ -2969,7 +2970,8 @@
             bool inFoodMenu = true;
             int selectedFood = 0;
             int foodOptionCount = getFoodOptionCount();
-            int totalFoodItems = foodOptionCount + 1;  // +1 for Back option
+            int shopIndex = foodOptionCount;          // "Hats & more"
+            int totalFoodItems = foodOptionCount + 2;  // + the shop and Back
             unsigned long lastFoodCycle = millis();
             unsigned long foodPickedAt = millis(), lastFoodFrame = 0;
             renderFoodSelectionMenu(display, selectedFood, 0);
@@ -2997,11 +2999,15 @@
                   playButtonChirp();
                   foodPickedAt = millis();
                 } else if (foodHold) {
-                  // Check if Back is selected
-                  if (selectedFood == foodOptionCount) {
+                  if (selectedFood == foodOptionCount + 1) {
                     // Back selected - exit food menu
                     playMenuSelectTone();
                     inFoodMenu = false;
+                  } else if (selectedFood == shopIndex) {
+                    // The shop: hats and accessories, paid in sats to bitcoin developers
+                    playMenuSelectTone();
+                    inFoodMenu = false;
+                    runPetShop(display);
                   } else {
                     int foodCost = getFoodCostByIndex(selectedFood);
                     inFoodMenu = false;

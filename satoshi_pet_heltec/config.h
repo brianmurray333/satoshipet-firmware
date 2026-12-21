@@ -23,6 +23,7 @@ struct GanamosConfig {
   String deviceId;
   String petName;
   String petType;
+  String wearing;       // shop item the pet wears ("" for none), from config
   String userName;
   int balance;
   int coins;           // Pet coins for pet care (separate from balance)

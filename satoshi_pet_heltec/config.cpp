@@ -611,7 +611,7 @@ static void configFilter(JsonDocument &filter) {
   filter["success"] = true;
   JsonObject f = filter["config"].to<JsonObject>();
   const char* const fields[] = {
-    "deviceId", "petName", "petType", "userName", "balance", "coins", "btcPrice",
+    "deviceId", "petName", "petType", "wearing", "userName", "balance", "coins", "btcPrice",
     "pollInterval", "lastMessage", "lastMessageType", "lastPostTitle",
     "lastSenderName", "gameCost", "gameReward", "lastRejectionId",
     "rejectionMessage", "rejectionPostTitle", "hungerDecayPer24h",
@@ -658,6 +658,8 @@ static bool applyConfigDoc(JsonDocument &doc) {
   }
   if (config["petName"].is<const char*>()) assignIfChanged(ganamosConfig.petName, config["petName"]);
   if (config["petType"].is<const char*>()) assignIfChanged(ganamosConfig.petType, config["petType"]);
+  // The shop item it wears, or null / absent (older servers) for none
+  assignIfChanged(ganamosConfig.wearing, config["wearing"]);
   assignIfChanged(ganamosConfig.userName, config["userName"]);
   if (config["balance"].is<int>()) balanceFromServer = true;
   ganamosConfig.balance = config["balance"] | ganamosConfig.balance;
@@ -873,6 +875,7 @@ bool saveDeviceConfig() {
   preferences.putString("deviceId", ganamosConfig.deviceId);
   preferences.putString("petName", ganamosConfig.petName);
   preferences.putString("petType", ganamosConfig.petType);
+  preferences.putString("wearing", ganamosConfig.wearing);
   preferences.putString("pairingCode", pairingCode);
   preferences.putBool("isPaired", true);
   // Save last known balance, coins, and BTC price to prevent false celebrations and show $0
@@ -904,6 +907,7 @@ bool loadDeviceConfig() {
     ganamosConfig.deviceId = storedDeviceId;
     ganamosConfig.petName = preferences.getString("petName", "");
     ganamosConfig.petType = preferences.getString("petType", "");
+    ganamosConfig.wearing = preferences.getString("wearing", "");
     pairingCode = storedPairingCode;
     // Load last known balance, coins, and BTC price to prevent false celebrations and show $0
     ganamosConfig.balance = storedBalance;
