@@ -23,7 +23,6 @@ struct GanamosConfig {
   String deviceId;
   String petName;
   String petType;
-  String wearing;       // shop item the pet wears ("" for none), from config
   String userName;
   int balance;
   int coins;           // Pet coins for pet care (separate from balance)
@@ -40,6 +39,7 @@ struct GanamosConfig {
   String rejectionMessage;   // Message to show on rejection
   String rejectionPostTitle; // Post title for rejected fix
   int openRooms = 0;         // Open game rooms this pet could join (family/groups)
+  String wearing;            // shop item the pet wears ("" for none), from config
 };
 
 extern GanamosConfig ganamosConfig;
