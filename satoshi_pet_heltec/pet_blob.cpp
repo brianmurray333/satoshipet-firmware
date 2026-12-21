@@ -74,6 +74,13 @@ const uint8_t *petStateFrame(int state, int index, int &w, int &h) {
   return a.frames[index];
 }
 PetKind petKindNow() { return currentPetKind(); }
+// Idle frame `index` of any pet kind (the versus screen draws other players' pets)
+const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h) {
+  const PetSpriteAnim &a = getPetSpriteAnim(kind, (PetAnimationState)0);
+  w = a.width;
+  h = a.height;
+  return a.frames[constrain(index, 0, a.frameCount - 1)];
+}
 int petStateFrameCount(int state) {
   return getPetSpriteAnim(currentPetKind(), (PetAnimationState)state).frameCount;
 }

@@ -51,13 +51,8 @@ static const int MONTHLY_WINDOW = 6;
 
 struct PetAnchors { int w, h, cx, top, eye, neck; };
 
-static PetAnchors anchorsNow() {
-  static const uint8_t *cachedFor = nullptr;
-  static PetAnchors a;
-  int w, h;
-  const uint8_t *f = petStateFrame(0, 0, w, h);
-  if (f == cachedFor) return a;
-  cachedFor = f;
+static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
+  PetAnchors a;
   int rb = (w + 7) >> 3;
   auto on = [&](int x, int y) { return (pgm_read_byte(f + y * rb + (x >> 3)) >> (x & 7)) & 1; };
   int minx = w, maxx = 0, maxy = 0;
@@ -70,7 +65,6 @@ static PetAnchors anchorsNow() {
     for (int x = cx - 3; x <= cx + 3; x++)
       if (x >= 0 && x < w && on(x, y)) { top = y; break; }
   float eyeAt = 0.40f;
-  PetKind k = petKindNow();
   if (k == PET_OWL) eyeAt = 0.30f;
   else if (k == PET_BUNNY) eyeAt = 0.55f;
   else if (k == PET_DOG) eyeAt = 0.36f;
@@ -82,6 +76,17 @@ static PetAnchors anchorsNow() {
   a.eye = top + (int)roundf((maxy - top) * eyeAt);
   // The owl has a body under its head: neck things go under the head
   a.neck = k == PET_OWL ? top + (int)roundf((maxy - top) * 0.55f) : maxy;
+  return a;
+}
+
+static PetAnchors anchorsNow() {
+  static const uint8_t *cachedFor = nullptr;
+  static PetAnchors a;
+  int w, h;
+  const uint8_t *f = petStateFrame(0, 0, w, h);
+  if (f == cachedFor) return a;
+  cachedFor = f;
+  a = measureAnchors(f, w, h, petKindNow());
   return a;
 }
 
@@ -109,6 +114,29 @@ static void artPosition(const ShopItemArt &art, const PetAnchors &a, int petX, i
   if (art.wear == WEAR_HEAD) y = petY + a.top - art.h + 4;
   else if (art.wear == WEAR_EYES) y = petY + a.eye - 5 + art.dy;
   else y = petY + a.neck + art.dy;
+}
+
+void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh) {
+  extern const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h);
+  memset(buf, 0, bw * bh);
+  auto put = [&](int x, int y, uint8_t v) { if (x >= 0 && x < bw && y >= 0 && y < bh) buf[y * bw + x] = v; };
+  int w, h;
+  const uint8_t *f = petKindFrame(kind, 0, w, h);
+  int rb = (w + 7) >> 3, px = (bw - w) / 2, py = bh - h;
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+      if ((pgm_read_byte(f + y * rb + (x >> 3)) >> (x & 7)) & 1) put(px + x, py + y, 1);
+  const ShopItemArt *art = itemId && itemId[0] ? artFor(itemId) : nullptr;
+  if (!art) return;
+  int x, y;
+  artPosition(*art, measureAnchors(f, w, h, kind), px, py, x, y);
+  int irb = (art->w + 7) >> 3;
+  for (int pass = 0; pass < 2; pass++) {
+    const uint8_t *bits = pass == 0 ? art->mask : art->on;
+    for (int j = 0; j < art->h; j++)
+      for (int i = 0; i < art->w; i++)
+        if ((pgm_read_byte(bits + j * irb + (i >> 3)) >> (i & 7)) & 1) put(x + i, y + j, pass);
+  }
 }
 
 void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {

@@ -258,7 +258,7 @@ ITEMS = [
     ("snorkel", "Snorkel", "WEAR_EYES", 0.70, 0, -12, snorkel),
     ("schoolcap", "School cap", "WEAR_HEAD", 0.66, 2, 0, schoolcap),
     ("witch", "Witch hat", "WEAR_HEAD", 0.70, 0, 0, witch),
-    ("leafscarf", "Leaf scarf", "WEAR_NECK", 0.80, 4, -6, leafscarf),
+    ("leafscarf", "Leaf scarf", "WEAR_NECK", 1.0, 2, -9, leafscarf),
 ]
 
 

@@ -8,6 +8,7 @@
 #include "pickleball.h"
 #include "pet_blob.h"
 #include "espnow_comm.h"
+#include "versus.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
@@ -39,6 +40,8 @@ struct RoomPlayer {
   int32_t payout = 0;
   uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
   bool hasMac = false;
+  PetKind kind = PET_CAT;     // for the versus screen
+  char wearing[16] = "";
 };
 
 struct Room {
@@ -140,6 +143,8 @@ static void parseRoom(JsonVariantConst r, Room &room) {
     pl.payout = p["payout"] | 0;
     const char *mac = p["mac"] | "";
     pl.hasMac = mac[0] && espnowParseMac(mac, pl.mac);
+    pl.kind = petKindFromString(String(p["petType"] | "cat"));
+    copyStr(pl.wearing, sizeof(pl.wearing), p["wearing"] | "");
   }
 }
 
@@ -871,6 +876,32 @@ static bool confirmLeave(SSD1306Wire &d, const Room &room) {
     delay(25);
   }
   return false;
+}
+
+// The versus screen, once per game (not again after a reboot or a menu exit
+// back into the same room)
+static void showVersusOnce(SSD1306Wire &d, const Room &room) {
+  extern PetKind petKindNow();
+  static char shownFor[56] = "";
+  char key[56];
+  snprintf(key, sizeof(key), "%s/%lu", room.id, (unsigned long)room.generation);
+  if (strcmp(shownFor, key) == 0) return;
+  copyStr(shownFor, sizeof(shownFor), key);
+  // You first, then the others (at most four in all)
+  VsPlayer vp[4];
+  int n = 0;
+  for (int pass = 0; pass < 2; pass++)
+    for (int i = 0; i < room.count && n < 4; i++) {
+      const RoomPlayer &pl = room.players[i];
+      if (pl.isYou != (pass == 0)) continue;
+      VsPlayer &v = vp[n++];
+      // Your own pet as it is right now; the others as the server says
+      v.kind = pl.isYou ? petKindNow() : pl.kind;
+      copyStr(v.wearing, sizeof(v.wearing), pl.isYou ? ganamosConfig.wearing.c_str() : pl.wearing);
+      copyStr(v.name, sizeof(v.name), pl.name);
+      v.isYou = pl.isYou;
+    }
+  runVersusScreen(d, vp, n);
 }
 
 enum LobbyResult { LOBBY_STARTED, LOBBY_LEFT, LOBBY_ENDED };
@@ -1650,6 +1681,7 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
     }
     bool again = false;
     if (isStatus(room, "playing")) {
+      showVersusOnce(d, room);
       bonus += room.game == GAME_PICKLEBALL ? playPickleball(d, room, again) : playTurns(d, room, again);
     } else if (isStatus(room, "finished")) {
       if (room.game != GAME_PICKLEBALL) bonus += showTurnResults(d, room, again);
