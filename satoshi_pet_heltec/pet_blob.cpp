@@ -3339,6 +3339,12 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   int score = 0;
   int lives = 3;
   unsigned long hurtUntil = 0;   // brief blink after a rock hit
+  unsigned long caughtAt = 0;    // last catch: the HUD coin spins and the score jumps
+  // "+1" pops up where a sat was caught and floats up for a moment
+  const int MAX_POPS = 4;
+  const unsigned long POP_MS = 650;
+  struct Pop { int x, y; unsigned long at; bool on; };
+  Pop pops[MAX_POPS] = {};
   unsigned long nextSpawn = millis() + 600;
   unsigned long lastFrame = millis();
   int spawned = 0;  // items dropped so far (shared-course difficulty)
@@ -3391,7 +3397,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
           items[i].rock = courseRandom(0, 100) < rockChance;
           items[i].x = courseRandom(0, 128 - ITEM);
           spawned++;
-          items[i].y = 12 - ITEM;
+          items[i].y = 18 - ITEM;  // below the score row
           break;
         }
       }
@@ -3415,7 +3421,14 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
           }
         } else {
           score++;
+          caughtAt = now;
           soundPlay(SC_CATCH, 2, false);
+          int slot = 0;  // reuse the oldest popup if all are showing
+          for (int p = 0; p < MAX_POPS; p++) {
+            if (!pops[p].on) { slot = p; break; }
+            if (pops[p].at < pops[slot].at) slot = p;
+          }
+          pops[slot] = {(int)it.x + ITEM / 2, PET_Y - 2, now, true};
         }
       } else if (it.y > GROUND_Y) {
         it.active = false;  // landed
@@ -3424,10 +3437,23 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
 
     // Draw
     display.clear();
-    display.setFont(ArialMT_Plain_10);
+    // Score: a coin with a big readable count beside it. On a catch the coin
+    // spins and the number hops up a pixel so the change is easy to see.
+    bool justCaught = caughtAt && now - caughtAt < 300;
+    display.drawXbm(0, 4, 8, 8, bitcoin_spin_frames[justCaught ? (now / 60) % 4 : 0]);
+    display.setFont(ArialMT_Plain_16);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.drawXbm(0, 1, 8, 8, bitcoin_spin_frames[0]);
-    display.drawString(11, -1, String(score));
+    display.drawString(11, justCaught ? -3 : -2, String(score));
+    display.setFont(ArialMT_Plain_10);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    for (int p = 0; p < MAX_POPS; p++) {
+      if (!pops[p].on) continue;
+      unsigned long age = now - pops[p].at;
+      if (age >= POP_MS) { pops[p].on = false; continue; }
+      int px = constrain(pops[p].x, 8, 120);
+      display.drawString(px, pops[p].y - 12 - (int)(age * 16 / POP_MS), "+1");
+    }
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
     for (int l = 0; l < lives; l++) display.drawXbm(120 - l * 9, 2, 7, 6, SC_HEART);
     display.drawLine(0, GROUND_Y + 1, 127, GROUND_Y + 1);
 
