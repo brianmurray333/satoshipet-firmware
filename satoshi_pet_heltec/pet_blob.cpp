@@ -30,6 +30,7 @@ extern bool lastSyncSucceeded;
 #include "menu_icons.h"
 #include "button_handler.h"
 #include "stickers.h"
+#include "shop.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -72,6 +73,7 @@ const uint8_t *petStateFrame(int state, int index, int &w, int &h) {
   if (index < 0) index = 0;
   return a.frames[index];
 }
+PetKind petKindNow() { return currentPetKind(); }
 int petStateFrameCount(int state) {
   return getPetSpriteAnim(currentPetKind(), (PetAnimationState)state).frameCount;
 }
@@ -1669,6 +1671,8 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   int spriteX = centreX - anim.width / 2;
   int spriteY = 64 - anim.height + petBreathOffset(millis());
   display.drawXbm(spriteX, spriteY, anim.width, anim.height, sprite);
+  // The shop item it wears, on the idle animation (not while eating or sad)
+  if (currentAnimState == ANIM_DEFAULT) drawWornItem(display, ganamosConfig.wearing, spriteX, spriteY);
   if (currentAnimState == ANIM_EAT && eatFoodIndex >= 0) {
     // Held in its mouth, smaller with each bite: whole, 2 bites, 3, crumbs
     static const int8_t COLS_LEFT[EAT_ANIM_TOTAL_LOOPS] = {16, 16, 11, 6, 3};
@@ -2460,27 +2464,38 @@ static void drawFoodIllustration(SSD1306Wire &display, int foodIndex) {
 // bar; the food on the right hops when it's picked, then bobs; its price with
 // a ₿ coin, and four blocks for how filling it is. t = ms since this food was
 // picked (redrawn while the menu is open).
+// The foods, then "Hats & more" (the shop), then Back: five rows of 12 px
 void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned long t, bool flush) {
-  bool isBack = selectedFood == FOOD_OPTION_COUNT;
+  const int SHOP_ROW = FOOD_OPTION_COUNT, BACK_ROW = FOOD_OPTION_COUNT + 1;
+  bool isBack = selectedFood == BACK_ROW;
+  bool isShop = selectedFood == SHOP_ROW;
   display.clear();
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
-  for (int i = 0; i <= FOOD_OPTION_COUNT; i++) {
-    int y = i * 16;
+  for (int i = 0; i <= BACK_ROW; i++) {
+    int y = i * 13;
     bool on = i == selectedFood;
-    if (on) display.fillRect(0, y, 64, 15);
+    if (on) display.fillRect(0, y, 64, 12);
     display.setColor(on ? BLACK : WHITE);
-    if (i == FOOD_OPTION_COUNT) {
-      display.drawLine(4, y + 8, 8, y + 4);
-      display.drawLine(4, y + 8, 8, y + 12);
-      display.drawHorizontalLine(4, y + 8, 7);
-      display.drawString(15, y + 2, "Back");
+    if (i == BACK_ROW) {
+      display.drawLine(4, y + 6, 8, y + 2);
+      display.drawLine(4, y + 6, 8, y + 10);
+      display.drawHorizontalLine(4, y + 6, 7);
+      display.drawString(15, y, "Back");
+    } else if (i == SHOP_ROW) {
+      display.drawString(4, y, "Hats & more");
     } else {
-      display.drawString(4, y + 2, getFoodOption(i).name);
+      display.drawString(4, y, getFoodOption(i).name);
     }
     display.setColor(WHITE);
   }
-  if (!isBack) {
+  if (isShop) {
+    int hop = t < 300 ? (int)(-6 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
+    drawShopIcon(display, 96, 22 + hop);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(96, 40, "Shop");
+    display.drawString(96, 51, "for bitcoin");
+  } else if (!isBack) {
     const FoodOption &option = getFoodOption(clampFoodIndex(selectedFood));
     int hop = t < 300 ? (int)(-8 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
     display.drawXbm(72, hop, 48, 48, option.bitmap);
