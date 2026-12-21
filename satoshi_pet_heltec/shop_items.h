@@ -43,10 +43,10 @@ static const ShopItemArt SHOP_ITEM_ART[] = {
   {"crown", "Crown", 27, 19, WEAR_HEAD, 0, 0, SHOP_CROWN_ON, SHOP_CROWN_MASK},
   {"party", "Party hat", 24, 27, WEAR_HEAD, 0, 0, SHOP_PARTY_ON, SHOP_PARTY_MASK},
   {"beanie", "Beanie", 31, 21, WEAR_HEAD, 0, 0, SHOP_BEANIE_ON, SHOP_BEANIE_MASK},
-  {"cowboy", "Cowboy hat", 40, 23, WEAR_HEAD, 0, 0, SHOP_COWBOY_ON, SHOP_COWBOY_MASK},
+  {"cowboy", "Cowboy", 40, 23, WEAR_HEAD, 0, 0, SHOP_COWBOY_ON, SHOP_COWBOY_MASK},
   {"wizard", "Wizard hat", 34, 26, WEAR_HEAD, 0, 0, SHOP_WIZARD_ON, SHOP_WIZARD_MASK},
-  {"shades", "Sunglasses", 37, 12, WEAR_EYES, 0, 0, SHOP_SHADES_ON, SHOP_SHADES_MASK},
-  {"heartglasses", "Heart glasses", 37, 13, WEAR_EYES, 0, 0, SHOP_HEARTGLASSES_ON, SHOP_HEARTGLASSES_MASK},
+  {"shades", "Shades", 37, 12, WEAR_EYES, 0, 0, SHOP_SHADES_ON, SHOP_SHADES_MASK},
+  {"heartglasses", "Hearts", 37, 13, WEAR_EYES, 0, 0, SHOP_HEARTGLASSES_ON, SHOP_HEARTGLASSES_MASK},
   {"bowtie", "Bow tie", 24, 13, WEAR_NECK, 0, -4, SHOP_BOWTIE_ON, SHOP_BOWTIE_MASK},
   {"scarf", "Scarf", 42, 19, WEAR_NECK, 4, -6, SHOP_SCARF_ON, SHOP_SCARF_MASK},
 };
