@@ -25,6 +25,7 @@ enum NetKind : uint8_t {
   NET_KIND_SCORE = 2,  // a game score someone is waiting to see
   NET_KIND_WAIT = 4,   // netRunAndWait()
   NET_KIND_ROOMS = 8,  // a game room's background poll
+  NET_KIND_JOBS = 16,  // the job list's background refresh
 };
 
 // Request tags (NetRequest::tag), so each module finds its own results

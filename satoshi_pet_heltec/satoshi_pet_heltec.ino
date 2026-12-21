@@ -2192,15 +2192,104 @@
     renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
   }
 
+// The Shop: foods, then this window's monthly items, the starters and
+// anything else owned (shop.cpp), then Back. From the menu and from the
+// "New in the Shop!" alert.
+void runShopMenu() {
+  shopOpened();   // the menu's Shop sparkle stops until next month's item
+  bool inFoodMenu = true;
+  int selectedFood = 0;
+  int foodOptionCount = getFoodOptionCount();
+  // The Shop: foods, then hats and accessories, then Back
+  int shopItems = shopItemCount();
+  int backIndex = foodOptionCount + shopItems;
+  int totalFoodItems = backIndex + 1;
+  unsigned long lastFoodCycle = millis();
+  unsigned long foodPickedAt = millis(), lastFoodFrame = 0;
+  renderFoodSelectionMenu(display, selectedFood, 0);
+
+  while (inFoodMenu) {
+    esp_task_wdt_reset();
+    unsigned long now = millis();
+
+    if (now - lastFoodCycle > 30000) { // 30 seconds timeout (was 10)
+      inFoodMenu = false;
+      break;
+    }
+
+    soundUpdate();
+    PressEvent foodEv = holdPressUpdate(anyButtonDown());
+    if (holdPressActive()) lastButtonPress = lastFoodCycle = millis();
+
+    if (foodEv != PRESS_NONE) {
+      bool foodShort = foodEv == PRESS_TAP;
+      bool foodHold = foodEv == PRESS_HOLD;
+
+      if (foodShort) {
+        selectedFood = (selectedFood + 1) % totalFoodItems;
+        lastFoodCycle = millis();
+        playButtonChirp();
+        foodPickedAt = millis();
+      } else if (foodHold) {
+        if (selectedFood == backIndex) {
+          // Back selected - exit food menu
+          playMenuSelectTone();
+          inFoodMenu = false;
+        } else if (selectedFood >= foodOptionCount) {
+          // A hat or accessory: buy it (sats to bitcoin developers),
+          // or put it on / take it off; then back to the list
+          playMenuSelectTone();
+          runShopItem(display, selectedFood - foodOptionCount);
+          lastFoodCycle = foodPickedAt = millis();
+        } else {
+          int foodCost = getFoodCostByIndex(selectedFood);
+          inFoodMenu = false;
+          playMenuSelectToneBlocking();  // Result screen below blocks
+          
+          // Check local coin balance (not stale server balance)
+          extern int getLocalCoins();
+          int localCoins = getLocalCoins();
+          bool hadEnoughCoins = localCoins >= foodCost;
+          bool success = false;
+          if (hadEnoughCoins) {
+            success = handleFeedPet(selectedFood);
+          }
+          renderFeedResult(display, success, selectedFood, hadEnoughCoins);  // animated, ~3.5 s
+        }
+      }
+    }
+
+    // The food hops and bobs: redraw, with the hold line on top
+    if (inFoodMenu && millis() - lastFoodFrame >= 50) {
+      lastFoodFrame = millis();
+      renderFoodSelectionMenu(display, selectedFood, lastFoodFrame - foodPickedAt, false);
+      holdPressDrawBar(display, false);
+      display.display();
+    } else {
+      holdPressDrawBar(display);
+    }
+    delay(20);
+  }
+}
+
   void loop() {
     esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
     serialCommands();
     soundUpdate();
     serviceNewJobQueue();  // announce queued jobs one at a time
     serviceCreditQueue();  // then payments that arrived, one at a time
+    // This month's new shop item, once: a press opens the Shop
+    if (shopAlertPending() && shopAlertAllowed()) {
+      wakeForNotification();
+      if (runShopNewAlert(display)) runShopMenu();
+      lastButtonPress = millis();
+      invalidateRender();
+      renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+    }
     wifiService();
     maybePromptForNewWifi();
     netWorkerPoll();       // apply a background sync that finished
+    jobsRefreshService(!isDisplayOff && !isScreensaverActive);   // keep the job list fresh
     // Ensure WiFi stays off if we're in offline mode (prevents background blocking)
     static bool wifiDisabled = false;
     if (!wifiDisabled && !wifiConnecting && !netWorkerBusy() && WiFi.status() != WL_CONNECTED) {
@@ -2967,80 +3056,7 @@
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
                   } else if (selectedOption == 2) {
-            bool inFoodMenu = true;
-            int selectedFood = 0;
-            int foodOptionCount = getFoodOptionCount();
-            // The Shop: foods, then hats and accessories, then Back
-            int shopItems = shopItemCount();
-            int backIndex = foodOptionCount + shopItems;
-            int totalFoodItems = backIndex + 1;
-            unsigned long lastFoodCycle = millis();
-            unsigned long foodPickedAt = millis(), lastFoodFrame = 0;
-            renderFoodSelectionMenu(display, selectedFood, 0);
-
-            while (inFoodMenu) {
-              esp_task_wdt_reset();
-              unsigned long now = millis();
-
-              if (now - lastFoodCycle > 30000) { // 30 seconds timeout (was 10)
-                inFoodMenu = false;
-                break;
-              }
-
-              soundUpdate();
-              PressEvent foodEv = holdPressUpdate(anyButtonDown());
-              if (holdPressActive()) lastButtonPress = lastFoodCycle = millis();
-
-              if (foodEv != PRESS_NONE) {
-                bool foodShort = foodEv == PRESS_TAP;
-                bool foodHold = foodEv == PRESS_HOLD;
-
-                if (foodShort) {
-                  selectedFood = (selectedFood + 1) % totalFoodItems;
-                  lastFoodCycle = millis();
-                  playButtonChirp();
-                  foodPickedAt = millis();
-                } else if (foodHold) {
-                  if (selectedFood == backIndex) {
-                    // Back selected - exit food menu
-                    playMenuSelectTone();
-                    inFoodMenu = false;
-                  } else if (selectedFood >= foodOptionCount) {
-                    // A hat or accessory: buy it (sats to bitcoin developers),
-                    // or put it on / take it off; then back to the list
-                    playMenuSelectTone();
-                    runShopItem(display, selectedFood - foodOptionCount);
-                    lastFoodCycle = foodPickedAt = millis();
-                  } else {
-                    int foodCost = getFoodCostByIndex(selectedFood);
-                    inFoodMenu = false;
-                    playMenuSelectToneBlocking();  // Result screen below blocks
-                    
-                    // Check local coin balance (not stale server balance)
-                    extern int getLocalCoins();
-                    int localCoins = getLocalCoins();
-                    bool hadEnoughCoins = localCoins >= foodCost;
-                    bool success = false;
-                    if (hadEnoughCoins) {
-                      success = handleFeedPet(selectedFood);
-                    }
-                    renderFeedResult(display, success, selectedFood, hadEnoughCoins);  // animated, ~3.5 s
-                  }
-                }
-              }
-
-              // The food hops and bobs: redraw, with the hold line on top
-              if (inFoodMenu && millis() - lastFoodFrame >= 50) {
-                lastFoodFrame = millis();
-                renderFoodSelectionMenu(display, selectedFood, lastFoodFrame - foodPickedAt, false);
-                holdPressDrawBar(display, false);
-                display.display();
-              } else {
-                holdPressDrawBar(display);
-              }
-              delay(20);
-            }
-
+            runShopMenu();
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
           } else if (selectedOption == 3) {
@@ -3125,7 +3141,9 @@
     if (inMenuMode) {
       static unsigned long lastMenuRender = 0;
       // Not while the button is down: a redraw would wipe the hold line
-      if (!buttonPressed && millis() - lastMenuRender > 500) {
+      extern bool shopSparkleOnMenu();
+      unsigned long menuEvery = shopSparkleOnMenu() ? 130 : 500;   // the Shop twinkles
+      if (!buttonPressed && millis() - lastMenuRender > menuEvery) {
         renderMenu(display, currentMenuOption);
         lastMenuRender = millis();
       }

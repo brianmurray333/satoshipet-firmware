@@ -40,6 +40,8 @@ struct GanamosConfig {
   String rejectionPostTitle; // Post title for rejected fix
   int openRooms = 0;         // Open game rooms this pet could join (family/groups)
   String wearing;            // shop item the pet wears ("" for none), from config
+  int openJobCount = -1;     // open jobs (the Jobs list); -1 not known yet
+  String shopNew;            // this month's new shop item id ("" for none)
 };
 
 extern GanamosConfig ganamosConfig;
@@ -139,7 +141,20 @@ AskJobsResult askForMoreJobs(int openJobs, const char *sticker, String &sentTo, 
 String batteryQuery();
 
 // Fetch jobs from server - returns true if successful
-bool fetchJobs(NetIdleFn idle = nullptr, void *ctx = nullptr);  // the same, while "Finding jobs..." animates
+bool fetchJobs(NetIdleFn idle = nullptr, void *ctx = nullptr);  // the same, while "Looking for jobs" animates
+
+// The job list kept fresh in the background (the net worker), so Jobs opens
+// at once. Refreshed every 5 minutes while awake (and right after waking, as
+// it's stale then), and soon after jobsRefreshSoon(): when the check-in says
+// the jobs changed, or when the list is opened (shown: its jobs count as
+// seen). jobsRefreshService() from the main loop; results arrive through
+// netWorkerPoll() (NET_KIND_JOBS), bumping jobsListVersion.
+extern bool jobsListCached;
+extern unsigned long jobsCachedAt;
+extern uint32_t jobsListVersion;
+void jobsRefreshSoon(bool shown = false);
+void jobsRefreshService(bool awake);
+bool jobsRefreshing();
 
 // Format sats with k/M suffix (e.g., 1500 -> "1.5k", 2000000 -> "2M")
 String formatSatsShort(int sats);

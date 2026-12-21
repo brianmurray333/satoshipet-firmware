@@ -31,7 +31,7 @@ def face():
     for (px_, py_) in [(x1 - 1, top + 1), (x1, bot - 1)]:
         d.point((px_, py_), fill=1)                                   # round the bowl corners
     # the two ticks: joined to the B's top and bottom bars, ending 2 px inside the disc
-    for tx in (x0 + 1, x0 + 6):
+    for tx in (x0 + 2, x0 + 7):
         d.rectangle([tx, top - 4, tx + 1, top - 1], fill=0)
         d.rectangle([tx, bot + 1, tx + 1, bot + 4], fill=0)
     return im
