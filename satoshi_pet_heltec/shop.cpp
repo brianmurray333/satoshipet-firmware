@@ -12,6 +12,8 @@
 #include "ui_bits.h"
 #include "pet_blob.h"
 #include "shop_items.h"
+#include "shop_icons.h"
+#include <Preferences.h>
 
 extern bool anyButtonDown();
 extern void playMenuSelectTone();
@@ -101,10 +103,6 @@ void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {
   drawArt(d, *art, x, y);
 }
 
-void drawShopIcon(SSD1306Wire &d, int cx, int cy) {
-  const ShopItemArt *art = artFor("tophat");
-  if (art) drawArt(d, *art, cx - art->w / 2, cy - art->h / 2);
-}
 
 // The pet wearing `id` in a 64x64 box at x0: as low as fits a hat on top
 static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long t) {
@@ -225,34 +223,6 @@ static void sideHints(SSD1306Wire &d, unsigned long t, const char *hold, const c
   d.drawString(81, 51, tap);
 }
 
-static void drawItemCard(SSD1306Wire &d, const ShopEntry &e, unsigned long t) {
-  d.clear();
-  drawPetWearing(d, e.id, 0, t);
-  d.setTextAlignment(TEXT_ALIGN_LEFT);
-  d.setFont(ArialMT_Plain_10);
-  d.drawString(66, 0, e.name);
-  bool wearing = shopWearing == e.id;
-  if (e.owned) {
-    d.drawString(66, 13, wearing ? "Wearing" : "Yours");
-  } else {
-    uiCoin(d, 71, 20);
-    d.drawString(79, 13, uiCommas(e.price));
-  }
-  sideHints(d, t, e.owned ? (wearing ? "Take off" : "Wear") : "Buy", "Next");
-}
-
-static void drawBackCard(SSD1306Wire &d, unsigned long t) {
-  d.clear();
-  drawPetWearing(d, shopWearing.c_str(), 0, t);
-  d.setTextAlignment(TEXT_ALIGN_LEFT);
-  d.setFont(ArialMT_Plain_16);
-  d.drawString(66, 2, "Back");
-  d.setFont(ArialMT_Plain_10);
-  uiCoin(d, 71, 30);
-  d.drawString(79, 23, uiCommas(shopBalance));
-  sideHints(d, t, "Back", "Next");
-}
-
 // "Buy for 500? It goes to bitcoin developers": hold = yes, tap or 10 s = no
 static bool confirmBuy(SSD1306Wire &d, const ShopEntry &e) {
   holdPressSwallow();
@@ -367,56 +337,101 @@ static void toggleWear(SSD1306Wire &d, const ShopEntry &e) {
   else playMenuSelectTone();
 }
 
-void runPetShop(SSD1306Wire &d) {
+// ---- the list in the Shop menu ----
+
+// Prices shown before the server has been asked (the server's list wins;
+// keep in step with ganamos lib/pet-shop/catalog.ts)
+static int defaultPrice(const char *id) {
+  static const struct { const char *id; int price; } P[] = {
+    {"tophat", 500}, {"crown", 2000}, {"party", 300}, {"beanie", 400}, {"cowboy", 700},
+    {"wizard", 800}, {"shades", 600}, {"heartglasses", 600}, {"bowtie", 350}, {"scarf", 450},
+  };
+  for (auto &p : P) if (strcmp(p.id, id) == 0) return p.price;
+  return 0;
+}
+
+// What the kid owns, from the last shop answer (kept in NVS for the list)
+static bool ownedLoaded = false;
+static String ownedIds;   // ",tophat,crown,"
+static void loadOwned() {
+  if (ownedLoaded) return;
+  ownedLoaded = true;
+  Preferences p;
+  p.begin("sp-shop", true);
+  ownedIds = p.getString("owned", "");
+  p.end();
+}
+static void saveOwned() {
+  String ids = ",";
+  for (int i = 0; i < shopCount; i++) if (shopItems[i].owned) ids += String(shopItems[i].id) + ",";
+  if (ids == ownedIds) return;
+  ownedIds = ids;
+  Preferences p;
+  p.begin("sp-shop", false);
+  p.putString("owned", ownedIds);
+  p.end();
+}
+static bool isOwned(const char *id) {
+  loadOwned();
+  return ownedIds.indexOf(String(",") + id + ",") >= 0;
+}
+static int serverPrice(const char *id) {
+  for (int i = 0; i < shopCount; i++) if (strcmp(shopItems[i].id, id) == 0) return shopItems[i].price;
+  return defaultPrice(id);
+}
+
+int shopItemCount() { return SHOP_ICON_COUNT; }
+
+const char *shopItemName(int i) {
+  if (i < 0 || i >= SHOP_ICON_COUNT) return "";
+  const ShopItemArt *art = artFor(SHOP_ICONS[i].id);
+  return art ? art->name : SHOP_ICONS[i].id;
+}
+
+void drawShopItemPanel(SSD1306Wire &d, int i, int hop) {
+  if (i < 0 || i >= SHOP_ICON_COUNT) return;
+  const char *id = SHOP_ICONS[i].id;
+  d.drawXbm(72, hop, 48, 48, SHOP_ICONS[i].bits);
+  d.setFont(ArialMT_Plain_10);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  if (ganamosConfig.wearing == id) {
+    d.drawString(74, 51, "Wearing");
+  } else if (isOwned(id)) {
+    d.drawString(74, 51, "Yours");
+  } else {
+    uiCoin(d, 74, 57);
+    d.drawString(81, 51, uiCommas(serverPrice(id)));
+  }
+}
+
+void runShopItem(SSD1306Wire &d, int i) {
+  if (i < 0 || i >= SHOP_ICON_COUNT) return;
+  const char *id = SHOP_ICONS[i].id;
   if (!hasGameSecret()) {
     showFor(d, 3500, "Shop", "Ask a parent to", "link the pet again");
     return;
   }
   if (!wifiReady()) wifiEnsureConnected(20000);   // user-initiated: wait for the radio
   if (WiFi.status() != WL_CONNECTED) {
-    showFor(d, 3000, "No Wi-Fi", "The shop needs", "the internet");
+    showFor(d, 3000, "No Wi-Fi", "Hats need", "the internet");
     return;
   }
+  // Ask the server first: what's owned and the real price
   NetRequest req;
   shopRequest(req, "/api/device/shop", nullptr);
   netRunAndWait(req, 15000, waitIdle, &d);
-  if (req.code != 200 || !parseShopState(req.response) || shopCount == 0) {
+  if (req.code != 200 || !parseShopState(req.response)) {
     showFor(d, 2500, "Oops!", "Shop is closed", "Try again soon");
     return;
   }
-
-  holdPressSwallow();
-  int sel = 0;
-  unsigned long lastInput = millis(), shownAt = millis(), drawnAt = 0;
-  while (millis() - lastInput < 30000) {
-    esp_task_wdt_reset();
-    soundUpdate();
-    PressEvent ev = holdPressUpdate(anyButtonDown());
-    if (holdPressActive()) lastInput = millis();
-    if (millis() - drawnAt >= 60) {
-      drawnAt = millis();
-      if (sel < shopCount) drawItemCard(d, shopItems[sel], drawnAt - shownAt);
-      else drawBackCard(d, drawnAt - shownAt);
-      holdPressDrawBar(d, false);
-      d.display();
-    } else {
-      holdPressDrawBar(d);
-    }
-    if (ev == PRESS_TAP) {
-      lastInput = shownAt = millis();
-      sel = (sel + 1) % (shopCount + 1);
-      playButtonChirp();
-    } else if (ev == PRESS_HOLD) {
-      if (sel == shopCount) {
-        playMenuSelectTone();
-        return;
-      }
-      ShopEntry &e = shopItems[sel];
-      if (e.owned) toggleWear(d, e);
-      else buy(d, e);
-      holdPressSwallow();
-      lastInput = shownAt = millis();
-    }
-    delay(5);
+  saveOwned();
+  for (int k = 0; k < shopCount; k++) {
+    if (strcmp(shopItems[k].id, id) != 0) continue;
+    if (shopItems[k].owned) toggleWear(d, shopItems[k]);
+    else buy(d, shopItems[k]);
+    saveOwned();
+    holdPressSwallow();
+    return;
   }
+  showFor(d, 2500, "Sold out", "Not in the", "shop right now");
 }

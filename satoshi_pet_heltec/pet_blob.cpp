@@ -1704,7 +1704,7 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
   display.setFont(ArialMT_Plain_16);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
   
-  String options[] = {"Home", "Play", "Eat", "Jobs"};
+  String options[] = {"Home", "Play", "Shop", "Jobs"};
   
   // Grid positions: [index] = {x, y}
   // Row 0: y=12, Row 1: y=36 (vertically centered)
@@ -2460,44 +2460,48 @@ static void drawFoodIllustration(SSD1306Wire &display, int foodIndex) {
   display.drawXbm(iconX, iconY, iconWidth, iconHeight, option.bitmap);
 }
 
-// Food picker: the foods and Back down the left, the selected one on a white
-// bar; the food on the right hops when it's picked, then bobs; its price with
-// a ₿ coin, and four blocks for how filling it is. t = ms since this food was
-// picked (redrawn while the menu is open).
-// The foods, then "Hats & more" (the shop), then Back: five rows of 12 px
+// The Shop: foods, then hats and accessories (shop.cpp), then Back, down the
+// left five rows at a time (the list scrolls with the selection); the
+// selected one on a white bar. On the right its 48x48 picture hops when
+// picked, then bobs; under it the price with a ₿ coin (foods also show four
+// blocks for how filling they are). t = ms since this row was picked.
 void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned long t, bool flush) {
-  const int SHOP_ROW = FOOD_OPTION_COUNT, BACK_ROW = FOOD_OPTION_COUNT + 1;
-  bool isBack = selectedFood == BACK_ROW;
-  bool isShop = selectedFood == SHOP_ROW;
+  const int items = shopItemCount();
+  const int backRow = FOOD_OPTION_COUNT + items;
+  const int total = backRow + 1, visible = 5;
+  int top = constrain(selectedFood - 2, 0, total - visible);
   display.clear();
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
-  for (int i = 0; i <= BACK_ROW; i++) {
-    int y = i * 13;
+  for (int r = 0; r < visible; r++) {
+    int i = top + r, y = r * 13;
     bool on = i == selectedFood;
-    if (on) display.fillRect(0, y, 64, 12);
+    if (on) display.fillRect(0, y, 62, 12);
     display.setColor(on ? BLACK : WHITE);
-    if (i == BACK_ROW) {
+    if (i == backRow) {
       display.drawLine(4, y + 6, 8, y + 2);
       display.drawLine(4, y + 6, 8, y + 10);
       display.drawHorizontalLine(4, y + 6, 7);
       display.drawString(15, y, "Back");
-    } else if (i == SHOP_ROW) {
-      display.drawString(4, y, "Hats & more");
+    } else if (i >= FOOD_OPTION_COUNT) {
+      display.drawString(4, y, shopItemName(i - FOOD_OPTION_COUNT));
     } else {
       display.drawString(4, y, getFoodOption(i).name);
     }
     display.setColor(WHITE);
   }
-  if (isShop) {
-    int hop = t < 300 ? (int)(-6 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
-    drawShopIcon(display, 96, 22 + hop);
+  // Where we are in the list: a thin bar down the edge
+  int barH = max(6, 64 * visible / total), barY = (64 - barH) * top / max(1, total - visible);
+  display.drawVerticalLine(64, barY, barH);
+
+  int hop = t < 300 ? (int)(-8 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
+  if (selectedFood == backRow) {
     display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(96, 40, "Shop");
-    display.drawString(96, 51, "for bitcoin");
-  } else if (!isBack) {
+    display.drawString(96, 26, "Back to pet");
+  } else if (selectedFood >= FOOD_OPTION_COUNT) {
+    drawShopItemPanel(display, selectedFood - FOOD_OPTION_COUNT, hop);
+  } else {
     const FoodOption &option = getFoodOption(clampFoodIndex(selectedFood));
-    int hop = t < 300 ? (int)(-8 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
     display.drawXbm(72, hop, 48, 48, option.bitmap);
     uiCoin(display, 74, 57);
     int charge = foodCharge(clampFoodIndex(selectedFood));
@@ -2509,9 +2513,6 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned lo
       if (k < pips) display.fillRect(px, 53, 4, 7);
       else display.drawRect(px, 53, 4, 7);
     }
-  } else {
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    display.drawString(96, 26, "Back to pet");
   }
   if (flush) display.display();
 }
