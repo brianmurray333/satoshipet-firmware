@@ -153,6 +153,23 @@ void drawScannedEggScreen(SSD1306Wire &d, unsigned long t) {
   d.drawString(56, 42, "the phone");
 }
 
+// Unpaired and can't reach Wi-Fi: the QR code would lead nowhere (the pet
+// must be online to pair), so this says what to do instead
+void drawNoWifiPairingScreen(SSD1306Wire &d) {
+  d.clear();
+  // A Wi-Fi sign with a line through it
+  const int wx = 22, wy = 40;
+  d.fillCircle(wx, wy, 2);
+  for (int a = 1; a <= 3; a++) d.drawCircleQuads(wx, wy, a * 7, 0x1 | 0x2);
+  d.drawLine(wx - 18, wy - 24, wx + 18, wy + 4);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(48, 6, "No Wi-Fi");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(48, 28, "Hold the button");
+  d.drawString(48, 40, "to set it up");
+}
+
 void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
   d.clear();
   String url = "https://ganamos.earth/pet/" + code;

@@ -584,7 +584,10 @@
   #endif
     // Once the QR link has been opened, the egg rocks instead of the code
     static unsigned long scannedSince = 0;
-    if (pairingScanned) {
+    if (!wifiReady() && wifiLastConnectFailed && !wifiConnecting) {
+      // Offline: the code can't pair, so say how to fix it instead
+      drawNoWifiPairingScreen(display);
+    } else if (pairingScanned) {
       if (!scannedSince) scannedSince = millis();
       drawScannedEggScreen(display, millis() - scannedSince);
     } else {
@@ -3062,6 +3065,16 @@
         }
         justWokeUp = false;
 
+        // Unpaired with no Wi-Fi ("No Wi-Fi: hold the button to set it up"):
+        // a hold opens Wi-Fi setup, then the pairing screen comes back
+        if (!isPaired && onboardingStep == 0 && isHoldPress && !wifiReady()) {
+          Serial.println(F("📶 Hold press, unpaired, no WiFi - entering config portal"));
+          playMenuSelectToneBlocking();
+          enterWifiConfigPortal();
+          if (wifiReady()) lastUpdate = 0;  // check in at once: online with the code
+          displayPairingCode();
+          return;
+        }
         // Only allow menu/game access if device is paired
         if (isPaired) {
           if (isShortPress) {
