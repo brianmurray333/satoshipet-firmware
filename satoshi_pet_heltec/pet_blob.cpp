@@ -3416,7 +3416,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
           items[i].rock = courseRandom(0, 100) < rockChance;
           items[i].x = courseRandom(0, 128 - ITEM);
           spawned++;
-          items[i].y = 18 - ITEM;  // below the score row
+          items[i].y = 12 - ITEM;
           break;
         }
       }
