@@ -169,27 +169,10 @@ def scarf():
     return finish([wrap, tail], det)
 
 
-def santa():
-    cone, c = new()
-    c.polygon([(9, 33), (15, 15), (23, 8), (32, 8), (38, 14), (41, 24), (36, 22), (30, 17), (36, 33)], fill=255)
-    fur, f = new()
-    rrect(f, [5, 30, 41, 39], 4)
-    pom, p = new()
-    p.circle((40, 27), 5, fill=255)
-
-    def det(o):
-        for x in range(9, 40, 5):
-            o.point((x, 34), fill=255)
-            o.point((x + 2, 36), fill=255)
-        o.line([(18, 18), (15, 25)], fill=255)   # shine
-    return finish([cone, fur, pom], det)
-
-
 ITEMS = [("tophat", tophat), ("crown", crown), ("party", party), ("beanie", beanie),
          ("cowboy", cowboy), ("wizard", wizard), ("shades", shades),
          ("heartglasses", heartglasses), ("bowtie", bowtie), ("scarf", scarf)]
-# Monthly items (only in the shop in their month)
-MONTHLY = [("santa", santa)]
+# The monthly items are in tools/monthly_gen.py
 
 
 def xbm(img):

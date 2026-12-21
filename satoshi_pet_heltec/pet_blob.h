@@ -101,6 +101,7 @@ void serviceNewJobQueue();
 // own amount and reason, one at a time (pet_blob.cpp)
 void queueCreditCelebration(int amount, const String &reason);
 void serviceCreditQueue();
+bool shopAlertAllowed();   // "New in the Shop!" may play now (shop.h)
 // "Good morning": jobs posted overnight that are still open (count, sats)
 void triggerMorningSummary(int count, long sats);
 void renderMorningSummary(SSD1306Wire &display);

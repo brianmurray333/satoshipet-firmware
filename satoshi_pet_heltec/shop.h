@@ -22,4 +22,15 @@ void drawShopItemPanel(SSD1306Wire &d, int i, int hop);
 // Hold on an accessory: buy it (with a confirm), or put it on / take it off
 void runShopItem(SSD1306Wire &d, int i);
 
+// This month's new item (ganamosConfig.shopNew, from the check-in). Shop
+// twinkles on the main menu until the Shop is opened (shopOpened(); kept in
+// NVS), and a "New in the Shop!" alert plays once per item: shopNewArrived()
+// from the check-in queues it, the main loop runs it when alerts may show.
+void shopNewArrived(const String &id);
+bool shopSparkleOnMenu();
+void shopOpened();
+bool shopAlertPending();
+// The alert (about 5 s, chime and light); true when a press asked to open the Shop
+bool runShopNewAlert(SSD1306Wire &d);
+
 #endif

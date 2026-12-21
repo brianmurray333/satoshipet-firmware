@@ -529,6 +529,19 @@ void serviceCreditQueue() {
   celebrationFromCredit = true;
 }
 
+// "New in the Shop!" may show now: like the other alerts, not over another
+// one, a menu or setup, and not in quiet hours (it waits for the morning).
+// Games run their own loops, so it never shows during one.
+bool shopAlertAllowed() {
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  if (showCelebration || showNewJobNotification || showMorningSummary || creditQueueCount > 0) return false;
+  if (!isPaired || onboardingStep > 0 || inMenuMode) return false;
+  return !isQuietHours();
+}
+
 static const int JOB_QUEUE_MAX = 6;
 static String jobQueueTitle[JOB_QUEUE_MAX];
 static int jobQueueReward[JOB_QUEUE_MAX];
@@ -1698,30 +1711,52 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
 }
 
 void renderMenu(SSD1306Wire &display, int menuOption) {
-  // menuOption: 0=Home, 1=Play, 2=Feed, 3=Jobs
-  // 2x2 grid layout for better use of horizontal space
+  // 2x2 grid: Home, Play / Shop, Jobs. After Jobs, the number of open jobs
+  // (white on a rounded box; none at 0). Shop twinkles on both sides while
+  // this month's new item hasn't been looked at.
+  extern bool shopSparkleOnMenu();
   display.clear();
   display.setFont(ArialMT_Plain_16);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
-  
-  String options[] = {"Home", "Play", "Shop", "Jobs"};
-  
-  // Grid positions: [index] = {x, y}
-  // Row 0: y=12, Row 1: y=36 (vertically centered)
-  // Col 0: x=8,  Col 1: x=68
-  int positions[][2] = {
-    {8, 9},    // 0: Home (top-left)
-    {68, 9},   // 1: Play (top-right)
-    {8, 30},   // 2: Feed (bottom-left)
-    {68, 30}   // 3: Jobs (bottom-right)
-  };
-  
+
+  static const char *const options[] = {"Home", "Play", "Shop", "Jobs"};
+  static const int positions[4][2] = {{8, 9}, {62, 9}, {8, 30}, {62, 30}};
+  String labels[4];
   for (int i = 0; i < 4; i++) {
-    String line = (i == menuOption) ? "> " : "  ";
-    line += options[i];
-    display.drawString(positions[i][0], positions[i][1], line);
+    labels[i] = String(i == menuOption ? "> " : "  ") + options[i];
+    display.drawString(positions[i][0], positions[i][1], labels[i]);
   }
-  
+
+  int jobs = ganamosConfig.openJobCount;
+  if (jobs > 0) {
+    String s = jobs > 99 ? String("99") : String(jobs);
+    display.setFont(ArialMT_Plain_10);
+    int w = display.getStringWidth(s) + 6;
+    display.setFont(ArialMT_Plain_16);
+    int bx = 62 + display.getStringWidth(labels[3]) + 2;
+    display.fillRect(bx, 33, w, 12);
+    display.setColor(BLACK);
+    display.setPixel(bx, 33);
+    display.setPixel(bx + w - 1, 33);
+    display.setPixel(bx, 44);
+    display.setPixel(bx + w - 1, 44);
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(bx + 3, 33, s);
+    display.setColor(WHITE);
+  }
+
+  if (shopSparkleOnMenu()) {
+    display.setFont(ArialMT_Plain_16);
+    int sx = 8 + display.getStringWidth(labels[2].substring(0, 2));
+    int ex = 8 + display.getStringWidth(labels[2]);
+    const int P[2] = {sx - 2, ex + 1};
+    unsigned long t = millis();
+    for (int k = 0; k < 2; k++) {
+      int ph = ((t / 260) + k * 2) % 4;
+      if (ph < 3) uiSpark(display, P[k], 34, ph == 1 ? 2 : 1);
+    }
+  }
+
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   if (offlineNeedsWifi()) display.drawString(64, 50, "No Wi-Fi? Hold on pet");
@@ -1733,19 +1768,42 @@ void renderMenu(SSD1306Wire &display, int menuOption) {
 // Jobs List Feature - Browse open jobs from user's private groups
 // ============================================================================
 
-// While the list loads (the request blocks): the ₿ coin and "Finding jobs..."
-// "Finding jobs...": the coin spins and the dots count up while the list
-// loads (in the background, so this keeps moving)
+// "Looking for jobs" (only when no list is saved yet): the pet looks around
+// with a magnifying glass while three little job cards drop in one by one
 static void renderJobsLoading(SSD1306Wire &display, unsigned long t = 0) {
   display.clear();
-  display.drawXbm(4, 12, CELEB_COIN_SIZE, CELEB_COIN_SIZE,
-                  CELEB_COIN_SPIN[(t / 90) % CELEB_COIN_SPIN_FRAMES]);
-  display.setTextAlignment(TEXT_ALIGN_LEFT);
-  display.setFont(ArialMT_Plain_16);
-  display.drawString(50, 14, "Finding");
-  String dots = "jobs";
-  for (unsigned long i = 0; i < 1 + (t / 350) % 3; i++) dots += '.';
-  display.drawString(50, 32, dots);
+  int w, h;
+  const uint8_t *f = petStateFrame(0, (t % 3000) > 2850 ? 3 : 0, w, h);
+  display.drawXbm(-6, 13, w, h, f);
+  float ang = t / 500.0f;
+  int mx = 44 + (int)roundf(cosf(ang) * 6), my = 30 + (int)roundf(sinf(ang) * 5);
+  // The lens: a thick ring with a clear middle, a glint, and a handle
+  for (int y = -8; y <= 8; y++)
+    for (int x = -8; x <= 8; x++) {
+      int d2 = x * x + y * y;
+      if (d2 <= 25) { display.setColor(BLACK); display.setPixel(mx + x, my + y); }
+      else if (d2 <= 64 + 8) { display.setColor(WHITE); display.setPixel(mx + x, my + y); }
+    }
+  display.setColor(WHITE);
+  display.setPixel(mx - 3, my - 3);
+  display.setPixel(mx - 2, my - 4);
+  for (int k = 0; k < 7; k++) {
+    display.setPixel(mx + 6 + k, my + 6 + k);
+    display.setPixel(mx + 7 + k, my + 6 + k);
+    display.setPixel(mx + 6 + k, my + 7 + k);
+  }
+  display.setFont(ArialMT_Plain_10);
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  display.drawString(92, 0, "Looking for");
+  display.drawString(92, 11, "jobs");
+  int n = (t % 3600) / 900;
+  for (int i = 0; i < n && i < 3; i++) {
+    int y = 27 + i * 12;
+    display.drawRect(64, y, 58, 10);
+    display.drawXbm(66, y + 1, 8, 8, bitcoin_spin_frames[((t + i * 90) / 120) % 4]);
+    display.drawHorizontalLine(76, y + 3, 30 - i * 6);
+    display.drawHorizontalLine(76, y + 6, 18);
+  }
   display.display();
 }
 
@@ -2243,13 +2301,17 @@ void handleJobsMenu(SSD1306Wire &display) {
   // announcement it interrupted
   digitalWrite(RGB_LED, LOW);
 
-  renderJobsLoading(display);
-
-  // Fetch jobs from server (the screen keeps animating meanwhile)
-  bool success = fetchJobs(jobsLoadingIdle, &display);
-  if (!success) {
-    uiAnimate(display, 2600, jobsFailedFrame, nullptr);
-    return;
+  // The saved list opens at once and refreshes quietly (config.cpp); with
+  // none saved yet, "Looking for jobs" while it loads
+  if (jobsListCached) {
+    jobsRefreshSoon(true);
+  } else {
+    renderJobsLoading(display);
+    // Fetch jobs from server (the screen keeps animating meanwhile)
+    if (!fetchJobs(jobsLoadingIdle, &display)) {
+      uiAnimate(display, 2600, jobsFailedFrame, nullptr);
+      return;
+    }
   }
   // Nothing to show and no one to ask: "All done!"
   if (cachedJobCount == 0 && !canAskForJobs) {
@@ -2257,12 +2319,26 @@ void handleJobsMenu(SSD1306Wire &display) {
     return;
   }
 
-  const bool canAsk = canAskForJobs;
+  bool canAsk = canAskForJobs;
   int sel = 0;
+  uint32_t listSeen = jobsListVersion;
   unsigned long lastInput = millis(), shownAt = millis(), drawnAt = 0;
   while (millis() - lastInput < 30000) {
     esp_task_wdt_reset();
     soundUpdate();
+    // The quiet refresh landed: the cards now show it (same card if it's still there)
+    jobsRefreshService(true);
+    netWorkerPoll(NET_KIND_JOBS);
+    if (jobsListVersion != listSeen) {
+      listSeen = jobsListVersion;
+      canAsk = canAskForJobs;
+      if (cachedJobCount == 0 && !canAsk) {
+        uiAnimate(display, 2600, jobsEmptyFrame, nullptr);
+        return;
+      }
+      sel = min(sel, cachedJobCount + (canAsk ? 1 : 0));
+      drawnAt = 0;
+    }
     int askIndex = canAsk ? cachedJobCount : -1;
     int backIndex = cachedJobCount + (canAsk ? 1 : 0);
     int total = backIndex + 1;
@@ -2490,9 +2566,6 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned lo
     }
     display.setColor(WHITE);
   }
-  // Where we are in the list: a thin bar down the edge
-  int barH = max(6, 64 * visible / total), barY = (64 - barH) * top / max(1, total - visible);
-  display.drawVerticalLine(64, barY, barH);
 
   int hop = t < 300 ? (int)(-8 * sinf(t / 300.0f * 3.1416f)) : (int)(1.5f * sinf(t / 220.0f));
   if (selectedFood == backRow) {

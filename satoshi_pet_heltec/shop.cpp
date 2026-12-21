@@ -13,6 +13,7 @@
 #include "pet_blob.h"
 #include "shop_items.h"
 #include "shop_icons.h"
+#include "shop_monthly.h"
 #include <Preferences.h>
 
 extern bool anyButtonDown();
@@ -27,8 +28,24 @@ extern PetKind petKindNow();
 static const ShopItemArt *artFor(const char *id) {
   for (int i = 0; i < SHOP_ITEM_ART_COUNT; i++)
     if (strcmp(SHOP_ITEM_ART[i].id, id) == 0) return &SHOP_ITEM_ART[i];
+  for (int i = 0; i < MONTHLY_COUNT; i++)
+    if (strcmp(MONTHLY_ART[i].id, id) == 0) return &MONTHLY_ART[i];
   return nullptr;
 }
+
+static const unsigned char *iconFor(const char *id) {
+  for (int i = 0; i < SHOP_ICON_COUNT; i++)
+    if (strcmp(SHOP_ICONS[i].id, id) == 0) return SHOP_ICONS[i].bits;
+  for (int i = 0; i < MONTHLY_COUNT; i++)
+    if (strcmp(MONTHLY_ICONS[i].id, id) == 0) return MONTHLY_ICONS[i].bits;
+  return nullptr;
+}
+
+// The starters, always in the Shop (ganamos lib/pet-shop/catalog.ts
+// STARTER_ITEMS). Other items in shop_icons.h are retired: listed only for a
+// kid who owns one, so it can still be worn.
+static const char *const STARTERS[] = {"party", "bowtie", "shades", "wizard", "crown"};
+static const int MONTHLY_WINDOW = 6;
 
 // ---- where things go on the pet, measured from its first idle frame ----
 
@@ -90,7 +107,7 @@ static void drawArt(SSD1306Wire &d, const ShopItemArt &art, int x, int y) {
 static void artPosition(const ShopItemArt &art, const PetAnchors &a, int petX, int petY, int &x, int &y) {
   x = petX + a.cx - art.w / 2 + art.dx;
   if (art.wear == WEAR_HEAD) y = petY + a.top - art.h + 4;
-  else if (art.wear == WEAR_EYES) y = petY + a.eye - 5;
+  else if (art.wear == WEAR_EYES) y = petY + a.eye - 5 + art.dy;
   else y = petY + a.neck + art.dy;
 }
 
@@ -146,8 +163,18 @@ static bool parseShopState(const String &body) {
   }
   for (JsonVariant o : doc["owned"].as<JsonArray>()) {
     const char *id = o | "";
+    bool listed = false;
     for (int i = 0; i < shopCount; i++)
-      if (strcmp(shopItems[i].id, id) == 0) shopItems[i].owned = true;
+      if (strcmp(shopItems[i].id, id) == 0) shopItems[i].owned = listed = true;
+    // Owned but no longer sold (retired, or a monthly item past its window):
+    // still the kid's, to wear
+    if (!listed && artFor(id) && shopCount < SHOP_MAX_ITEMS) {
+      ShopEntry &e = shopItems[shopCount++];
+      strlcpy(e.id, id, sizeof(e.id));
+      strlcpy(e.name, artFor(id)->name, sizeof(e.name));
+      e.price = 0;
+      e.owned = true;
+    }
   }
   shopWearing = doc["wearing"].is<const char *>() ? String(doc["wearing"].as<const char *>()) : String("");
   shopBalance = doc["coins"] | 0L;
@@ -359,6 +386,7 @@ static int defaultPrice(const char *id) {
     {"wizard", 800}, {"shades", 600}, {"heartglasses", 600}, {"bowtie", 350}, {"scarf", 450},
   };
   for (auto &p : P) if (strcmp(p.id, id) == 0) return p.price;
+  for (int i = 0; i < MONTHLY_COUNT; i++) if (strcmp(MONTHLY_ART[i].id, id) == 0) return 800;
   return 0;
 }
 
@@ -392,18 +420,57 @@ static int serverPrice(const char *id) {
   return defaultPrice(id);
 }
 
-int shopItemCount() { return SHOP_ICON_COUNT; }
+// ---- the accessories in the Shop list ----
+// This window's monthly items, newest first (this month's, from the check-in,
+// and the five before it), then the starters, then other items the kid owns.
+static const char *listIds[SHOP_ICON_COUNT + MONTHLY_COUNT];
+static int listCount = 0;
+
+static void buildList() {
+  listCount = 0;
+  auto has = [](const char *id) {
+    for (int k = 0; k < listCount; k++) if (strcmp(listIds[k], id) == 0) return true;
+    return false;
+  };
+  int now = -1;
+  for (int i = 0; i < MONTHLY_COUNT; i++)
+    if (ganamosConfig.shopNew == MONTHLY_ART[i].id) now = i;
+  for (int i = now; i >= 0 && i > now - MONTHLY_WINDOW; i--) listIds[listCount++] = MONTHLY_ART[i].id;
+  for (const char *id : STARTERS) if (iconFor(id) && !has(id)) listIds[listCount++] = id;
+  loadOwned();
+  for (int i = 0; i < SHOP_ICON_COUNT; i++)
+    if (!has(SHOP_ICONS[i].id) && isOwned(SHOP_ICONS[i].id)) listIds[listCount++] = SHOP_ICONS[i].id;
+  for (int i = 0; i < MONTHLY_COUNT; i++)
+    if (!has(MONTHLY_ART[i].id) && isOwned(MONTHLY_ART[i].id)) listIds[listCount++] = MONTHLY_ART[i].id;
+}
+
+int shopItemCount() {
+  buildList();
+  return listCount;
+}
 
 const char *shopItemName(int i) {
-  if (i < 0 || i >= SHOP_ICON_COUNT) return "";
-  const ShopItemArt *art = artFor(SHOP_ICONS[i].id);
-  return art ? art->name : SHOP_ICONS[i].id;
+  if (i < 0 || i >= listCount) return "";
+  const ShopItemArt *art = artFor(listIds[i]);
+  return art ? art->name : listIds[i];
+}
+
+// Two twinkles at the top corners of a picture at (x0, y0)
+static void twinkles(SSD1306Wire &d, int x0, int y0, unsigned long t) {
+  static const int8_t P[2][2] = {{5, 12}, {40, 10}};
+  for (int k = 0; k < 2; k++) {
+    int ph = ((t / 260) + k * 2) % 4;
+    if (ph < 3) uiSpark(d, x0 + P[k][0], y0 + P[k][1], ph == 1 ? 2 : 1);
+  }
 }
 
 void drawShopItemPanel(SSD1306Wire &d, int i, int hop) {
-  if (i < 0 || i >= SHOP_ICON_COUNT) return;
-  const char *id = SHOP_ICONS[i].id;
-  d.drawXbm(72, hop, 48, 48, SHOP_ICONS[i].bits);
+  if (i < 0 || i >= listCount) return;
+  const char *id = listIds[i];
+  const unsigned char *icon = iconFor(id);
+  if (icon) d.drawXbm(72, hop, 48, 48, icon);
+  // This month's item twinkles
+  if (ganamosConfig.shopNew == id) twinkles(d, 72, 0, millis());
   d.setFont(ArialMT_Plain_10);
   d.setTextAlignment(TEXT_ALIGN_LEFT);
   if (ganamosConfig.wearing == id) {
@@ -416,9 +483,104 @@ void drawShopItemPanel(SSD1306Wire &d, int i, int hop) {
   }
 }
 
+// ---- this month's new item: the menu sparkle and the alert ----
+
+static String shopNvs(const char *key) {
+  Preferences p;
+  p.begin("sp-shop", true);
+  String v = p.getString(key, "");
+  p.end();
+  return v;
+}
+static void shopNvsPut(const char *key, const String &v) {
+  Preferences p;
+  p.begin("sp-shop", false);
+  p.putString(key, v);
+  p.end();
+}
+
+static bool alertPending = false;
+static String seenNew;   // the month's item the Shop was opened with
+static bool seenLoaded = false;
+
+void shopNewArrived(const String &id) {
+  if (!artFor(id.c_str())) return;   // this firmware can't draw it
+  if (shopNvs("alerted") != id) alertPending = true;
+}
+
+bool shopSparkleOnMenu() {
+  if (!ganamosConfig.shopNew.length() || !artFor(ganamosConfig.shopNew.c_str())) return false;
+  if (!seenLoaded) { seenNew = shopNvs("seen"); seenLoaded = true; }
+  return seenNew != ganamosConfig.shopNew;
+}
+
+void shopOpened() {
+  if (!ganamosConfig.shopNew.length() || seenNew == ganamosConfig.shopNew) return;
+  seenNew = ganamosConfig.shopNew;
+  seenLoaded = true;
+  shopNvsPut("seen", seenNew);
+  alertPending = false;   // seen it already
+  shopNvsPut("alerted", seenNew);
+}
+
+bool shopAlertPending() { return alertPending; }
+
+// "New in the Shop!": the item drops in and bounces, sparkles around it, and
+// its name under the words
+static void alertFrame(SSD1306Wire &d, unsigned long c) {
+  const char *id = ganamosConfig.shopNew.c_str();
+  const unsigned char *icon = iconFor(id);
+  d.clear();
+  int y = 0;
+  if (c < 500) y = -48 + (int)roundf(48 * (c / 500.0f) * (c / 500.0f));
+  else if (c < 800) y = -(int)roundf(6 * sinf((c - 500) / 300.0f * 3.1416f));
+  if (icon) d.drawXbm(2, y + 8, 48, 48, icon);
+  if (c > 800) {
+    static const int8_t S[4][2] = {{4, 6}, {50, 8}, {3, 46}, {52, 44}};
+    for (int k = 0; k < 4; k++) {
+      int ph = ((c / 180) + k) % 3;
+      if (ph) uiSpark(d, S[k][0], S[k][1], ph);
+    }
+  }
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (c > 500) {
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(92, 4, "New in");
+    d.drawString(92, 22, "the Shop!");
+  }
+  if (c > 1000) {
+    d.setFont(ArialMT_Plain_10);
+    const ShopItemArt *art = artFor(id);
+    d.drawString(92, 46, art ? art->name : id);
+  }
+  d.display();
+}
+
+static const ToneNote SHOP_CHIME[] = {{1047, 90}, {0, 30}, {1319, 90}, {0, 30}, {1568, 90}, {0, 30}, {2093, 200}};
+
+bool runShopNewAlert(SSD1306Wire &d) {
+  alertPending = false;
+  shopNvsPut("alerted", ganamosConfig.shopNew);
+  soundPlay(SHOP_CHIME, sizeof(SHOP_CHIME) / sizeof(SHOP_CHIME[0]));
+  holdPressSwallow();
+  bool pressed = false;
+  for (unsigned long st = millis(); millis() - st < 5200;) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    unsigned long c = millis() - st;
+    digitalWrite(RGB_LED, (c / 250) % 2 ? HIGH : LOW);   // blinks like the job alert
+    alertFrame(d, c);
+    if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) { pressed = true; break; }
+    delay(30);
+  }
+  digitalWrite(RGB_LED, LOW);
+  holdPressSwallow();
+  return pressed;
+}
+
 void runShopItem(SSD1306Wire &d, int i) {
-  if (i < 0 || i >= SHOP_ICON_COUNT) return;
-  const char *id = SHOP_ICONS[i].id;
+  if (i < 0 || i >= listCount) return;
+  const char *id = listIds[i];
   if (!hasGameSecret()) {
     showFor(d, 3500, "Shop", "Ask a parent to", "link the pet again");
     return;

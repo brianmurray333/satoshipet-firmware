@@ -1,4 +1,5 @@
 #include "config.h"
+#include <new>
 #include "version.h"
 #include "ota_update.h"
 #include "game_time.h"
@@ -173,34 +174,9 @@ static DeserializationError parseJsonResponse(HTTPClient& http, JsonDocument& do
   return deserializeJson(doc, body, DeserializationOption::Filter(filter));
 }
 
-bool fetchJobs(NetIdleFn idle, void *ctx) {
-  if (ganamosConfig.deviceId.length() == 0) {
-    Serial.println("fetchJobs: No deviceId");
-    return false;
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("fetchJobs: WiFi not connected");
-    return false;
-  }
-
-  // Someone is looking at "Finding jobs...": give the server longer than a
-  // background poll gets (a cold start runs several queries), and if no
-  // answer comes at all (a timeout, or a kept-alive connection the server had
-  // already closed), try once more on a fresh connection before giving up.
-  // Sent by the background worker, so that screen keeps animating meanwhile.
-  NetRequest req;
-  req.path = "/api/device/jobs?deviceId=" + ganamosConfig.deviceId;
-  req.tag = NET_TAG_OTHER;
-  req.timeoutMs = JOBS_HTTP_TIMEOUT_MS;
-  req.maxResponse = 16384;
-  req.retryTransportOnce = true;
-  netAddIdentity(req);
-  netRunAndWait(req, 2UL * JOBS_HTTP_TIMEOUT_MS + 10000, idle, ctx);
-  if (req.code != 200) {
-    Serial.println("fetchJobs: HTTP error " + String(req.code));
-    return false;
-  }
-
+// Fills the job cache from a /api/device/jobs answer. shown: someone is
+// looking at the list, so its jobs count as seen.
+static bool parseJobsBody(const String &body, bool shown) {
   JsonDocument filter;
   filter["success"] = true;
   JsonObject jobFilter = filter["jobs"].add<JsonObject>();
@@ -213,13 +189,10 @@ bool fetchJobs(NetIdleFn idle, void *ctx) {
   filter["canAskForJobs"] = true;
 
   JsonDocument doc;
-  DeserializationError error = deserializeJson(doc, req.response, DeserializationOption::Filter(filter));
-
-  if (error) {
+  if (deserializeJson(doc, body, DeserializationOption::Filter(filter))) {
     Serial.println("fetchJobs: JSON parse error");
     return false;
   }
-
   if (!(doc["success"] | false)) {
     Serial.println("fetchJobs: API returned success=false");
     return false;
@@ -241,10 +214,91 @@ bool fetchJobs(NetIdleFn idle, void *ctx) {
     cachedJobCount++;
   }
   // Opening the list shows every open job: all of them count as seen
-  for (int i = 0; i < cachedJobCount; i++) noteJobSeen(cachedJobs[i].createdAt);
-
+  if (shown) for (int i = 0; i < cachedJobCount; i++) noteJobSeen(cachedJobs[i].createdAt);
+  jobsListCached = true;
+  jobsCachedAt = millis();
+  ganamosConfig.openJobCount = cachedJobCount;   // the menu's number matches the list
   Serial.println("fetchJobs: Loaded " + String(cachedJobCount) + " jobs");
   return true;
+}
+
+static String jobsPath(bool background) {
+  return "/api/device/jobs?deviceId=" + ganamosConfig.deviceId + (background ? "&background=1" : "");
+}
+
+bool fetchJobs(NetIdleFn idle, void *ctx) {
+  if (ganamosConfig.deviceId.length() == 0) {
+    Serial.println("fetchJobs: No deviceId");
+    return false;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("fetchJobs: WiFi not connected");
+    return false;
+  }
+
+  // Someone is looking at "Looking for jobs": give the server longer than a
+  // background poll gets (a cold start runs several queries), and if no
+  // answer comes at all (a timeout, or a kept-alive connection the server had
+  // already closed), try once more on a fresh connection before giving up.
+  // Sent by the background worker, so that screen keeps animating meanwhile.
+  NetRequest req;
+  req.path = jobsPath(false);
+  req.tag = NET_TAG_OTHER;
+  req.timeoutMs = JOBS_HTTP_TIMEOUT_MS;
+  req.maxResponse = 16384;
+  req.retryTransportOnce = true;
+  netAddIdentity(req);
+  netRunAndWait(req, 2UL * JOBS_HTTP_TIMEOUT_MS + 10000, idle, ctx);
+  if (req.code != 200) {
+    Serial.println("fetchJobs: HTTP error " + String(req.code));
+    return false;
+  }
+  return parseJobsBody(req.response, true);
+}
+
+// ---- The job list, kept fresh in the background (config.h) ----
+bool jobsListCached = false;
+unsigned long jobsCachedAt = 0;
+uint32_t jobsListVersion = 0;
+static bool jobsWanted = false, jobsWantedShown = false, jobsInFlight = false;
+static unsigned long jobsTriedAt = 0;
+static const unsigned long JOBS_REFRESH_MS = 5UL * 60 * 1000;
+static const unsigned long JOBS_RETRY_MS = 30UL * 1000;
+
+void jobsRefreshSoon(bool shown) {
+  jobsWanted = true;
+  if (shown) jobsWantedShown = true;
+}
+bool jobsRefreshing() { return jobsInFlight || jobsWanted; }
+
+static void jobsRefreshDone(NetBatch *b) {
+  jobsInFlight = false;
+  const NetRequest &r = b->req[0];
+  if (r.ok() && parseJobsBody(r.response, b->token == 1)) jobsListVersion++;
+  else Serial.println("Jobs refresh failed: " + String(r.code));
+}
+
+void jobsRefreshService(bool awake) {
+  if (jobsInFlight || ganamosConfig.deviceId.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+  unsigned long now = millis();
+  bool stale = !jobsListCached || now - jobsCachedAt >= JOBS_REFRESH_MS;
+  if (!(jobsWanted || (awake && stale))) return;
+  if (jobsTriedAt && now - jobsTriedAt < (jobsWantedShown ? 3000UL : JOBS_RETRY_MS)) return;
+  NetBatch *b = new (std::nothrow) NetBatch();
+  if (!b) return;
+  b->kind = NET_KIND_JOBS;
+  b->onDone = jobsRefreshDone;
+  b->token = jobsWantedShown ? 1 : 0;
+  NetRequest *r = b->add(jobsPath(!jobsWantedShown), false);
+  r->tag = NET_TAG_OTHER;
+  r->timeoutMs = JOBS_HTTP_TIMEOUT_MS;
+  r->maxResponse = 16384;
+  r->retryTransportOnce = true;
+  netAddIdentity(*r);
+  jobsTriedAt = now;
+  if (!netWorkerSubmit(b)) { delete b; return; }   // the worker is busy: next loop
+  jobsInFlight = true;
+  jobsWanted = jobsWantedShown = false;
 }
 
 // "Ask for more jobs": the server emails the owner's parents (one ask an hour)
@@ -616,7 +670,7 @@ static void configFilter(JsonDocument &filter) {
     "lastSenderName", "gameCost", "gameReward", "lastRejectionId",
     "rejectionMessage", "rejectionPostTitle", "hungerDecayPer24h",
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
-    "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms",
+    "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
     "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness"
   };
@@ -707,6 +761,20 @@ static bool applyConfigDoc(JsonDocument &doc) {
 
   // Game rooms
   ganamosConfig.openRooms = config["openRooms"] | 0;
+  // The number on the Jobs menu; a change means the list changed: fetch it
+  // in the background so Jobs opens with it (absent on older servers)
+  if (config["openJobCount"].is<int>()) {
+    int n = constrain(config["openJobCount"].as<int>(), 0, 99);
+    if (n != ganamosConfig.openJobCount && jobsListCached) jobsRefreshSoon();
+    ganamosConfig.openJobCount = n;
+  }
+  // This month's new shop item: the Shop sparkles, and a one-time alert
+  {
+    String was = ganamosConfig.shopNew;
+    assignIfChanged(ganamosConfig.shopNew, config["shopNew"]);
+    extern void shopNewArrived(const String &id);
+    if (ganamosConfig.shopNew.length() && ganamosConfig.shopNew != was) shopNewArrived(ganamosConfig.shopNew);
+  }
   // Game time (sent with 0 when the family has no limit; absent on old servers)
   if (config["gameLimitMin"].is<int>()) {
     gameTimeApplyServer(config["gameLimitMin"].as<int>(), config["gameBonusMin"] | 0,
@@ -769,6 +837,7 @@ static bool applyConfigDoc(JsonDocument &doc) {
       int jobReward = job["reward"] | 0;
       if (jobTitle[0] && jobReward > 0) triggerNewJobNotification(String(jobTitle), jobReward, String(job["at"] | ""));
     }
+    if (jobs.size() > 0) jobsRefreshSoon();
   } else if (config["hasNewJob"] | false) {
     const char* jobTitle = config["newJobTitle"] | "";
     int jobReward = config["newJobReward"] | 0;
