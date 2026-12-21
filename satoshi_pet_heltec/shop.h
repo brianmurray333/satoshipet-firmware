@@ -5,9 +5,9 @@
 #include "HT_SSD1306Wire.h"
 
 // The Shop menu sells food (pet_blob.cpp) and, after it, hats and
-// accessories bought with the kid's sats, one worn at a time. Every
-// accessory purchase is a donation to bitcoin developers (the server records
-// it; ganamos lib/pet-shop). The server owns prices and balances.
+// accessories, all for pet coins; one accessory is worn at a time and a new
+// one makes the pet happier. The server keeps what's owned and checks the
+// coins and the price (ganamos lib/pet-shop).
 
 // The worn item (a catalog id, "" for none) on the current pet, whose
 // default-frame box has its top-left corner at (petX, petY)
