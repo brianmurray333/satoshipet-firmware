@@ -150,7 +150,7 @@ static bool parseShopState(const String &body) {
       if (strcmp(shopItems[i].id, id) == 0) shopItems[i].owned = true;
   }
   shopWearing = doc["wearing"].is<const char *>() ? String(doc["wearing"].as<const char *>()) : String("");
-  shopBalance = doc["balance"] | 0L;
+  shopBalance = doc["coins"] | 0L;
   ganamosConfig.wearing = shopWearing;   // the home screen draws it right away
   return true;
 }
@@ -223,7 +223,10 @@ static void sideHints(SSD1306Wire &d, unsigned long t, const char *hold, const c
   d.drawString(81, 51, tap);
 }
 
-// "Buy for 500? It goes to bitcoin developers": hold = yes, tap or 10 s = no
+// How much happier a new accessory makes the pet: more for the dearer ones
+static int happinessFor(int price) { return min(30, 10 + price / 100); }
+
+// "Buy for 500 coins? +15 happy": hold = yes, tap or 10 s = no
 static bool confirmBuy(SSD1306Wire &d, const ShopEntry &e) {
   holdPressSwallow();
   unsigned long opened = millis(), drawnAt = 0;
@@ -243,7 +246,7 @@ static bool confirmBuy(SSD1306Wire &d, const ShopEntry &e) {
       d.drawString(66, 0, "Buy for");
       uiCoin(d, 71, 19);
       d.drawString(79, 12, uiCommas(e.price) + "?");
-      d.drawString(66, 24, "To bitcoin devs");
+      d.drawString(66, 24, "+" + String(happinessFor(e.price)) + " happy");
       sideHints(d, t, "Yes", "No");
       holdPressDrawBar(d, false);
       d.display();
@@ -273,7 +276,7 @@ static void newPurchaseId(char out[37]) {
   out[p] = 0;
 }
 
-static void celebrate(SSD1306Wire &d, const char *id) {
+static void celebrate(SSD1306Wire &d, const char *id, int happy) {
   extern void playSatsEarnedSound();
   playSatsEarnedSound();
   holdPressSwallow();
@@ -289,8 +292,8 @@ static void celebrate(SSD1306Wire &d, const char *id) {
     d.setFont(ArialMT_Plain_16);
     d.drawString(96, 2, "Yours!");
     d.setFont(ArialMT_Plain_10);
-    d.drawString(96, 26, "Thanks for");
-    d.drawString(96, 38, "helping bitcoin!");
+    d.drawString(96, 26, "Looking good!");
+    d.drawString(96, 38, "+" + String(happy) + " happy");
     d.display();
     if (t > 800 && holdPressUpdate(anyButtonDown()) != PRESS_NONE) break;
   }
@@ -298,6 +301,12 @@ static void celebrate(SSD1306Wire &d, const char *id) {
 }
 
 static void buy(SSD1306Wire &d, ShopEntry &e) {
+  // Coins, like food: say so before asking the server
+  if (getLocalCoins() < e.price) {
+    showNotEnoughCoins(d, e.price, getLocalCoins());
+    holdPressSwallow();
+    return;
+  }
   if (!confirmBuy(d, e)) return;
   playMenuSelectTone();
   char purchaseId[37];
@@ -311,11 +320,14 @@ static void buy(SSD1306Wire &d, ShopEntry &e) {
   shopRequest(req, "/api/device/shop/buy", &body);
   netRunAndWait(req, 20000, waitIdle, &d);
   if (req.code == 200 && parseShopState(req.response)) {
-    // The server took the same amount off the pet's coins
+    // The server took the coins; take them here too (the next sync agrees)
     setLocalCoins(max(0, getLocalCoins() - e.price));
-    celebrate(d, e.id);
+    int happy = happinessFor(e.price);
+    petStats.happiness = min(100, petStats.happiness + happy);
+    savePetStats();
+    celebrate(d, e.id, happy);
   } else if (req.code == 402) {
-    showFor(d, 3000, "Not yet!", "Need more sats", "Do a job first");
+    showFor(d, 3000, "Not yet!", "Need more coins", "Do a job first");
   } else if (req.code == 409) {
     showFor(d, 2500, "Already", "yours!", nullptr);
   } else {
