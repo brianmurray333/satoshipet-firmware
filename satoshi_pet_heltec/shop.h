@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include "HT_SSD1306Wire.h"
+#include "pet_blob.h"
 
 // The Shop menu sells food (pet_blob.cpp) and, after it, hats and
 // accessories, all for pet coins; one accessory is worn at a time and a new
@@ -12,6 +13,10 @@
 // The worn item (a catalog id, "" for none) on the current pet, whose
 // default-frame box has its top-left corner at (petX, petY)
 void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY);
+
+// A pet of any kind wearing a shop item (or none), drawn into buf (bw x bh
+// bytes, 1 = on): centred, standing on the bottom row (the versus screen)
+void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh);
 
 // The accessories in the Shop list (after the foods)
 int shopItemCount();
