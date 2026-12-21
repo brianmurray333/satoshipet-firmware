@@ -2860,7 +2860,7 @@
             static const uint8_t GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER};
             // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
             // level; Back on the game list (or a menu timing out) goes home.
-            // After a solo game: "Play again" (the same game) or "All games"
+            // After a solo game: "Play again" (the same game) or "Back" (to the games)
             // (the game list). Back on the Multiplayer menu returns to its Solo /
             // Multiplayer list; Leave after a game with friends returns to
             // the game list; a menu left to time out goes home.
@@ -2896,7 +2896,7 @@
                 gameTimeSessionStart();
                 if (mode == 0) {
                   // Solo: each applies its own happiness and leaderboard
-                  static const char* const AFTER_OPTIONS[] = {"Play again", "All games"};
+                  static const char* const AFTER_OPTIONS[] = {"Play again", "Back"};
                   bool firstRound = true;
                   while (true) {
                     bool played;
@@ -2929,7 +2929,7 @@
                       playMenuSelectToneBlocking();  // the game runs its own blocking loop
                       continue;
                     }
-                    toGameList = pick == 1;  // "All games"; a timeout goes home
+                    toGameList = pick == LIST_BACK;  // "Back" to the games; a timeout goes home
                     break;
                   }
                 } else {
