@@ -29,6 +29,7 @@ extern bool lastSyncSucceeded;
 #include "ui_bits.h"
 #include "menu_icons.h"
 #include "button_handler.h"
+#include "stickers.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -59,6 +60,20 @@ static PetKind currentPetKind() {
     cachedValid = true;
   }
   return cachedKind;
+}
+
+// Frame `index` of the current pet's animation `state` (a PetAnimationState;
+// past the last frame: the last one), with its size. For stickers.cpp.
+const uint8_t *petStateFrame(int state, int index, int &w, int &h) {
+  const PetSpriteAnim &a = getPetSpriteAnim(currentPetKind(), (PetAnimationState)state);
+  w = a.width;
+  h = a.height;
+  if (index >= a.frameCount) index = a.frameCount - 1;
+  if (index < 0) index = 0;
+  return a.frames[index];
+}
+int petStateFrameCount(int state) {
+  return getPetSpriteAnim(currentPetKind(), (PetAnimationState)state).frameCount;
 }
 
 // Horizontal position of the pet sprite on the home screen. Sprite width and
@@ -2113,10 +2128,14 @@ static bool askSendingIdle(void *ctx, unsigned long t) {
   return true;
 }
 
-// Hold on Ask: the plane flies, the server emails the parents, then the result
+// Hold on Ask: pick a sticker, the plane flies, the server emails the
+// parents (with the sticker), then the result
 static void runAskForJobs(SSD1306Wire &display) {
   extern int cachedJobCount;
   extern void playMenuSelectToneBlocking();
+  playMenuSelectTone();
+  int sticker = runStickerPicker(display);
+  if (sticker == STICKER_CANCEL) return;   // no press for 30 s: back to the cards
   playMenuSelectToneBlocking();
   soundStop();
   for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
@@ -2124,7 +2143,7 @@ static void runAskForJobs(SSD1306Wire &display) {
     renderDoneSending(display, e, "To your parents");
   }
   String who;
-  AskJobsResult r = askForMoreJobs(cachedJobCount, who, askSendingIdle, &display);
+  AskJobsResult r = askForMoreJobs(cachedJobCount, stickerApiId(sticker), who, askSendingIdle, &display);
   if (r == ASK_JOBS_SENT) {
     soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
     uiAnimate(display, 3500, askSentFrame, &who, 1500);
