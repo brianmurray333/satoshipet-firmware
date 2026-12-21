@@ -663,6 +663,10 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
 
   int streak = 0;           // returns in a row: the score
   bool ballAtPlayer = true;
+  // "PRESS 1" / "PRESS 2" (and the digit by the ball) only the first time the
+  // ball comes to each half; after that the player knows
+  bool hintedZone[2] = {false, false};
+  bool hintNow = true;
 
   // swingSide: 0 = your paddle (left), 1 = the CPU's (right), -1 = none;
   // swingDeg is its angle this frame, at the zone it hits from (swingY)
@@ -672,9 +676,9 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     char buf[20];
     display.clear();
     display.setFont(ArialMT_Plain_10);
-    display.setTextAlignment(TEXT_ALIGN_CENTER);
-    snprintf(buf, sizeof(buf), "Rally %d", streak);
-    display.drawString(64, 0, buf);
+    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    snprintf(buf, sizeof(buf), "%d", streak);
+    display.drawString(0, 0, buf);
     display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
     display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
     display.drawLine(PB_COURT_X, PB_COURT_MID_Y,
@@ -683,12 +687,12 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     if (swingSide == 1) drawPaddle(display, 99 + 11, swingY + 9, swingDeg);
     if (ballVisible) {
       uiDot(display, ballX, ballY);
-      if (ballAtPlayer && ballX == 29) {
+      if (ballAtPlayer && ballX == 29 && hintNow) {
         display.setTextAlignment(TEXT_ALIGN_CENTER);
         display.drawString(29, ballY - 7, requiredPresses == 1 ? "1" : "2");
       }
     }
-    if (status && status[0]) {
+    if (status && status[0] && hintNow) {
       display.setTextAlignment(TEXT_ALIGN_CENTER);
       display.drawString(64, 52, status);
     }
@@ -713,6 +717,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
   while (!missed) {
     uint8_t zone = random(0, 2);
     uint8_t requiredPresses = zone == 0 ? 1 : 2;
+    hintNow = !ballAtPlayer || !hintedZone[zone];  // only matters on our side
 
     // Fly from the hitter to the receiving court. The small parabolic arc
     // makes direction and timing legible without doing more than eight OLED
@@ -759,9 +764,11 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     uint8_t pressCount = 0;
     unsigned long confirmStart = 0;
     bool confirming = false;
+    hintedZone[zone] = true;
     drawPracticeCourt(true, requiredPresses,
                       requiredPresses == 1 ? "PRESS 1" : "PRESS 2",
                       29, zone == 0 ? 23 : 48);
+    hintNow = true;  // miss labels and other statuses still show
 
     while (true) {
       unsigned long now = millis();
