@@ -2970,8 +2970,10 @@
             bool inFoodMenu = true;
             int selectedFood = 0;
             int foodOptionCount = getFoodOptionCount();
-            int shopIndex = foodOptionCount;          // "Hats & more"
-            int totalFoodItems = foodOptionCount + 2;  // + the shop and Back
+            // The Shop: foods, then hats and accessories, then Back
+            int shopItems = shopItemCount();
+            int backIndex = foodOptionCount + shopItems;
+            int totalFoodItems = backIndex + 1;
             unsigned long lastFoodCycle = millis();
             unsigned long foodPickedAt = millis(), lastFoodFrame = 0;
             renderFoodSelectionMenu(display, selectedFood, 0);
@@ -2999,15 +3001,16 @@
                   playButtonChirp();
                   foodPickedAt = millis();
                 } else if (foodHold) {
-                  if (selectedFood == foodOptionCount + 1) {
+                  if (selectedFood == backIndex) {
                     // Back selected - exit food menu
                     playMenuSelectTone();
                     inFoodMenu = false;
-                  } else if (selectedFood == shopIndex) {
-                    // The shop: hats and accessories, paid in sats to bitcoin developers
+                  } else if (selectedFood >= foodOptionCount) {
+                    // A hat or accessory: buy it (sats to bitcoin developers),
+                    // or put it on / take it off; then back to the list
                     playMenuSelectTone();
-                    inFoodMenu = false;
-                    runPetShop(display);
+                    runShopItem(display, selectedFood - foodOptionCount);
+                    lastFoodCycle = foodPickedAt = millis();
                   } else {
                     int foodCost = getFoodCostByIndex(selectedFood);
                     inFoodMenu = false;
