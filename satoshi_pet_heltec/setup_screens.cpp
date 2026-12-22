@@ -95,22 +95,30 @@ int drawQrCode(SSD1306Wire &d, int x, int y, const char *text, int scale) {
   static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
   static uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
   if (!qrcodegen_encodeText(text, tmp, qr, qrcodegen_Ecc_LOW, 1, 4, qrcodegen_Mask_AUTO, true)) return 0;
-  int n = qrcodegen_getSize(qr), side = n * scale + 4;
+  int n = qrcodegen_getSize(qr);
+  // The lit border (quiet zone) as wide as the screen allows, up to the 4
+  // modules phones expect: with only 1 the dark screen around it crowds the
+  // corner squares and phones only read it at one exact distance
+  int quiet = (64 - y - n * scale) / (2 * scale);
+  quiet = quiet < 1 ? 1 : quiet > 4 ? 4 : quiet;
+  int pad = quiet * scale, side = n * scale + 2 * pad;
   // Dark modules on a lit square, as phones expect
   d.setColor(WHITE);
   d.fillRect(x, y, side, side);
   d.setColor(BLACK);
   for (int r = 0; r < n; r++)
     for (int c = 0; c < n; c++)
-      if (qrcodegen_getModule(qr, c, r)) d.fillRect(x + 2 + c * scale, y + 2 + r * scale, scale, scale);
+      if (qrcodegen_getModule(qr, c, r)) d.fillRect(x + pad + c * scale, y + pad + r * scale, scale, scale);
   d.setColor(WHITE);
   return side;
 }
 
 void drawWifiQrScreen(SSD1306Wire &d, const String &apName, bool retry) {
   d.clear();
-  // Open network: phones offer to join it straight from the camera
-  String wifi = "WIFI:T:nopass;S:" + apName + ";;";
+  // Open network: phones offer to join it straight from the camera. No
+  // "T:nopass" (no type means open): short enough for a smaller code, which
+  // leaves room for a proper border
+  String wifi = "WIFI:S:" + apName + ";;";
   int side = drawQrCode(d, 0, 1, wifi.c_str(), 2);
   int tx = side + 4;
   d.setTextAlignment(TEXT_ALIGN_LEFT);
@@ -173,7 +181,7 @@ void drawNoWifiPairingScreen(SSD1306Wire &d) {
 void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
   d.clear();
   String url = "https://ganamos.earth/pet/" + code;
-  int side = drawQrCode(d, 2, 5, url.c_str(), 2);
+  int side = drawQrCode(d, 0, 1, url.c_str(), 2);
   d.setTextAlignment(TEXT_ALIGN_LEFT);
   if (!side) {
     d.setTextAlignment(TEXT_ALIGN_CENTER);
@@ -185,12 +193,12 @@ void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
     d.drawString(64, 51, "Enter in Ganamos app");
     return;
   }
-  int tx = side + 7;
+  int tx = side + 3;
   d.setFont(ArialMT_Plain_16);
   d.drawString(tx, 0, "Almost!");
   d.setFont(ArialMT_Plain_10);
-  d.drawString(tx, 20, "Grown-up:");
-  d.drawString(tx, 31, "scan to finish");
+  d.drawString(tx, 19, "Grown-up:");
+  d.drawString(tx, 30, "scan me");
   // The code, for typing in the app instead
   d.drawString(tx, 50, code);
 }
