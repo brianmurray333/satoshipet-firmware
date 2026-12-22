@@ -356,6 +356,11 @@ static void celebrate(SSD1306Wire &d, const char *id, int happy) {
 }
 
 static void buy(SSD1306Wire &d, ShopEntry &e) {
+  // A fainted pet only comes back with a revive (an item would cheer it up)
+  if (petFainted()) {
+    showFor(d, 3000, "Fainted!", "Revive it first", nullptr);
+    return;
+  }
   // Coins, like food: say so before asking the server
   if (getLocalCoins() < e.price) {
     showNotEnoughCoins(d, e.price, getLocalCoins());
@@ -402,6 +407,31 @@ static void toggleWear(SSD1306Wire &d, const ShopEntry &e) {
   netRunAndWait(req, 15000, waitIdle, &d);
   if (req.code != 200 || !parseShopState(req.response)) showFor(d, 2500, "Oops!", "Couldn't change", "Try again soon");
   else playMenuSelectTone();
+}
+
+// ---- reviving a fainted pet ----
+
+int shopRevive(int &coinsOut, NetIdleFn idle, void *ctx) {
+  // Kept until the server answers for good (200, or a refusal), in case the
+  // reply to a revive that went through is lost
+  static char pendingId[37] = "";
+  coinsOut = getLocalCoins();
+  if (WiFi.status() != WL_CONNECTED) return 0;
+  if (!pendingId[0]) newPurchaseId(pendingId);
+  JsonDocument doc;
+  doc["reviveId"] = pendingId;
+  String body;
+  serializeJson(doc, body);
+  NetRequest req;
+  shopRequest(req, "/api/device/pet/revive", &body);
+  netRunAndWait(req, 20000, idle, ctx);
+  int code = req.code;
+  if (code == 200 || code == 402) {
+    JsonDocument res;
+    if (!deserializeJson(res, req.response) && res["coins"].is<int>()) coinsOut = max(0, res["coins"].as<int>());
+  }
+  if (code >= 200 && code < 500 && code != 429 && code != 408) pendingId[0] = 0;   // a final answer
+  return code > 0 ? code : 0;
 }
 
 // ---- the list in the Shop menu ----

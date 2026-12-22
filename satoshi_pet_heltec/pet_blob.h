@@ -122,7 +122,15 @@ bool onboardingStepFinished(int step);   // true once a step has played through
 // Warnings with the pet's sad/died animation and icons (animated; call every frame)
 void renderHungerWarning(SSD1306Wire &display, String petName, int fullness);
 void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness);
-void renderDeathWarning(SSD1306Wire &display, String petName);
+void renderDeathWarning(SSD1306Wire &display, String petName);   // fainted: "Revive 100, hold"
+void renderFadingWarning(SSD1306Wire &display, String petName);  // food and happiness under 10%
+
+// Fainted (food and happiness both 0): only a 100-coin revive brings it back;
+// eating, games and jobs don't. runFaintedScreen shows the fainted screen
+// (hold = revive; without the coins, a job or an ask to the parents);
+// reviveRightAway skips straight to the revive. True when a tap asked for the menu.
+bool petFainted();
+bool runFaintedScreen(SSD1306Wire &d, bool reviveRightAway = false);
 void renderLowBatteryWarning(SSD1306Wire &display, int batteryPercent);
 void triggerRejection(String message);
 void renderRejection(SSD1306Wire &display);

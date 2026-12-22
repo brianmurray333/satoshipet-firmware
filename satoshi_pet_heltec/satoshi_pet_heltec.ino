@@ -244,6 +244,7 @@
   unsigned long notificationStarted = 0;
   const unsigned long NOTIFICATION_DURATION = 6000;
   int petWarning = 0;
+  bool pressOnFaintAlert = false;   // the press began on the fainted alert
 
   void wakeForNotification() {
     notificationReturnToSleep |= isScreensaverActive || isDisplayOff;
@@ -1049,7 +1050,7 @@
   }
 
   void applyGameHappinessBonus(int bonus) {
-    if (bonus <= 0) return;
+    if (bonus <= 0 || petFainted()) return;   // fainted: only a revive brings it back
     int oldHappiness = petStats.happiness;
     petStats.happiness = min(100, petStats.happiness + bonus);
     savePetStats();
@@ -2241,6 +2242,11 @@ void runShopMenu() {
           playMenuSelectTone();
           runShopItem(display, selectedFood - foodOptionCount);
           lastFoodCycle = foodPickedAt = millis();
+        } else if (petFainted()) {
+          // Fainted: food won't bring it back, only a revive
+          inFoodMenu = false;
+          playMenuSelectTone();
+          runFaintedScreen(display);
         } else {
           int foodCost = getFoodCostByIndex(selectedFood);
           inFoodMenu = false;
@@ -2599,7 +2605,10 @@ void runShopMenu() {
       }
       
       static int lastPetWarning = 0;
+      // 3 fainted, 4 about to faint (both under 10%: save it, or it costs
+      // 100 coins), 1 hungry, 2 sad
       int warning = petStats.fullness == 0 && petStats.happiness == 0 ? 3
+        : petStats.fullness < 10 && petStats.happiness < 10 ? 4
         : petStats.fullness < 20 ? 1 : petStats.happiness < 20 ? 2 : 0;
       if (warning != lastPetWarning) {
         lastPetWarning = warning;
@@ -2650,6 +2659,7 @@ void runShopMenu() {
           int value = petWarning == 1 ? petStats.fullness : petStats.happiness;
           if (renderDue(renderKey(SCREEN_PET_WARNING, ((uint32_t)petWarning << 8) | (value & 0xFF)), now, ANIMATED_FRAME_MS)) {
             if (petWarning == 3) renderDeathWarning(display, ganamosConfig.petName);
+            else if (petWarning == 4) renderFadingWarning(display, ganamosConfig.petName);
             else if (petWarning == 1) renderHungerWarning(display, ganamosConfig.petName, petStats.fullness);
             else renderSadnessWarning(display, ganamosConfig.petName, petStats.happiness);
           }
@@ -2758,6 +2768,8 @@ void runShopMenu() {
       buttonPressTime = millis();
       lastButtonPress = millis();
       notificationActive = notificationReturnToSleep = false;
+      // A hold on the fainted alert ("Hold: revive") revives on release
+      pressOnFaintAlert = petWarning == 3;
       petWarning = 0;
       invalidateRender();
       if (prgButtonState && externalButtonState) {
@@ -3101,6 +3113,24 @@ void runShopMenu() {
           return;
         }
         // Only allow menu/game access if device is paired
+        // Fainted: a press shows the fainted screen first (hold there to
+        // revive; a tap goes on to the menu). A hold on the fainted alert
+        // revives straight away. (A hold with no Wi-Fi still opens Wi-Fi setup.)
+        bool onFaintAlert = pressOnFaintAlert;
+        pressOnFaintAlert = false;
+        if (isPaired && petFainted() &&
+            (isShortPress || (isHoldPress && (onFaintAlert || WiFi.status() == WL_CONNECTED)))) {
+          bool toMenu = runFaintedScreen(display, onFaintAlert && isHoldPress);
+          lastButtonPress = millis();
+          consumeButtonUntilRelease = anyButtonDown();
+          invalidateRender();
+          if (!toMenu) {
+            renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+            return;
+          }
+          isShortPress = true;   // on to the menu
+          isHoldPress = false;
+        }
         if (isPaired) {
           if (isShortPress) {
             // Short press → open menu
