@@ -1423,9 +1423,10 @@
     display.setTextAlignment(TEXT_ALIGN_CENTER);
     display.drawRect(44, 4, 36, 18);      // an empty battery
     display.fillRect(80, 9, 4, 8);
-    display.drawLine(49, 18, 75, 8);      // crossed out
+    if (volts < BATTERY_EMPTY_V) display.drawLine(49, 18, 75, 8);  // crossed out
+    else display.fillRect(47, 7, 6, 12);                            // one bar left
     display.setFont(ArialMT_Plain_16);
-    display.drawString(64, 26, "Battery empty");
+    display.drawString(64, 26, volts < BATTERY_EMPTY_V ? "Battery empty" : "Battery low");
     display.setFont(ArialMT_Plain_10);
     display.drawString(64, 46, "Plug me in to charge");
     display.display();
@@ -1527,13 +1528,14 @@
       display.setFont(ArialMT_Plain_10);
       display.drawString(64, 46, "Back soon!");
     } else {
-      display.drawLine(49, 18, 75, 8);  // crossed out
+      // Not seen charging (yet): low, not "charging", until the reading rises
+      if (volts < BATTERY_EMPTY_V) display.drawLine(49, 18, 75, 8);  // crossed out
+      else display.fillRect(47, 7, 6, 12);                            // one bar left
       display.setFont(ArialMT_Plain_16);
-      display.drawString(64, 26, "Battery empty");
+      display.drawString(64, 26, volts < BATTERY_EMPTY_V ? "Battery empty" : "Battery low");
       display.setFont(ArialMT_Plain_10);
       display.drawString(64, 46, "Plug me in to charge");
     }
-    (void)volts;
     display.display();
   }
 
@@ -1572,7 +1574,9 @@
     const unsigned long started = millis();
     unsigned long lastRead = started, shownAt = started, aboveSince = 0;
     float startV = v, lowest = v;
-    bool charging = brownedOut;  // a brown-out at this level means it's on USB
+    // Charging only once the reading actually rises: a brown-out says nothing
+    // about a charger (a weak cell browns out on a Wi-Fi burst unplugged too)
+    bool charging = false;
     bool screenOn = !quiet;
     while (true) {
       unsigned long now = millis();
