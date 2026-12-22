@@ -24,6 +24,7 @@
 #include "ota_update.h"
 #include "version.h"
 #include "known_networks.h"
+#include "setup_logic.h"
   #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
@@ -43,6 +44,7 @@
   void quietHoursRange(int &start, int &end);  // config.cpp
   void playLowBatterySound();
   void handleFactoryReset();
+  void forgetPreviousOwner();
   void playButtonChirp();
   void playMenuSelectTone();
   void VextON();
@@ -139,6 +141,9 @@
   bool hadSavedConfigOnBoot = false; // Track if we loaded saved config on boot
   int consecutiveConfig404s = 0;
   const int CONFIG_404_THRESHOLD = 3;
+  // Unpaired on Wi-Fi: check-ins in a row that got no answer from Ganamos (a
+  // guest or filtered network); after a few the pairing screen says so
+  ServerReach serverReach;
   const unsigned long CONFIG_404_RECHECK_MS = 12000;  // next check after a 404
   // WiFi reconnection with exponential backoff
   unsigned long lastWifiReconnectAttempt = 0;
@@ -589,6 +594,9 @@
     if (!wifiReady() && wifiLastConnectFailed && !wifiConnecting) {
       // Offline: the code can't pair, so say how to fix it instead
       drawNoWifiPairingScreen(display);
+    } else if (wifiReady() && serverReach.unreachable()) {
+      // On Wi-Fi, but it doesn't reach Ganamos: the same, a hold changes Wi-Fi
+      drawNoInternetPairingScreen(display);
     } else if (pairingScanned) {
       if (!scannedSince) scannedSince = millis();
       drawScannedEggScreen(display, millis() - scannedSince);
@@ -1103,8 +1111,9 @@
     unsigned long t = millis() - portalShownAt;
     // Waiting for a phone: the setup network as a QR code to scan
     bool joinScreen = portalLine1.startsWith("On your phone");
-    if (joinScreen || portalLine1.startsWith("Not connected")) {
-      drawWifiQrScreen(d, portalLine2, !joinScreen);
+    bool noInternet = portalLine1.startsWith("No internet");
+    if (joinScreen || noInternet || portalLine1.startsWith("Not connected")) {
+      drawWifiQrScreen(d, portalLine2, !joinScreen, noInternet ? "No internet." : nullptr);
       d.display();
       portalDrawnAt = millis();
       return;
@@ -1187,7 +1196,9 @@
     delay(100);
     
     // Blocks until a network is joined, or 3 minutes pass with nobody using it
-    bool connected = runSetupPortal(setupApName(), 180000, drawPortalStatus);
+    // (unpaired and plugged in, it stays up: that's setup)
+    serverReach.reset();
+    bool connected = runSetupPortal(setupApName(), 180000, drawPortalStatus, isPaired ? nullptr : setupKeepAwake);
     
     if (connected) {
       Serial.println(F("✅ WiFi connected via config portal!"));
@@ -1621,6 +1632,59 @@
     batteryCharging = charging;
   }
 
+  // ===== Power during setup (setup_logic.h) =====
+  // Plugged in: the setup screens, the setup network and the pairing screen
+  // stay up instead of sleeping
+  bool setupKeepAwake() {
+    return setupOnPower(batteryCharging, getBatteryVoltage());
+  }
+
+  // Hatch me on a weak cell, unplugged: the setup network (full speed, radio
+  // on) could brown the board out. "Plug me in to set up" until it's plugged
+  // in (the reading rises) or the cell reads enough. Sleeps like the other
+  // setup screens when nobody plugs it in.
+  void waitForSetupPower() {
+    float v = getBatteryVoltage();
+    if (!setupNeedsPower(batteryCharging, v)) return;
+    Serial.printf("🔋 %.2f V on battery: asking to be plugged in before Wi-Fi setup\n", v);
+    float startV = readBatteryVoltsNow(), lowest = startV;
+    unsigned long started = millis(), lastRead = started, lastPress = started;
+    holdPressSwallow();
+    while (true) {
+      esp_task_wdt_reset();
+      soundUpdate();
+      unsigned long now = millis();
+      if (now - lastRead >= 2000) {
+        lastRead = now;
+        v = readBatteryVoltsNow();
+        lowest = min(lowest, v);
+        // Plugged in: the charger lifts the reading (as waitForPowerAtBoot)
+        if (v - lowest >= 0.03f || v - startV >= 0.03f) batteryCharging = true;
+        if (!setupNeedsPower(batteryCharging, v)) break;
+      }
+      if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) lastPress = now;
+      if (now - lastPress > SETUP_SLEEP_MS) {
+        setupSleepUntilPress(display);
+        lastPress = lastRead = millis();
+        startV = lowest = readBatteryVoltsNow();
+        continue;
+      }
+      display.clear();
+      display.setTextAlignment(TEXT_ALIGN_CENTER);
+      display.drawRect(44, 4, 36, 18);  // a battery with one bar left
+      display.fillRect(80, 9, 4, 8);
+      if (((now - started) / 600) % 2 == 0) display.fillRect(47, 7, 6, 12);  // blinking
+      display.setFont(ArialMT_Plain_16);
+      display.drawString(64, 26, "Plug me in");
+      display.setFont(ArialMT_Plain_10);
+      display.drawString(64, 46, "to set up");
+      display.display();
+      delay(40);
+    }
+    Serial.printf("🔌 Power for setup (%.2f V%s)\n", v, batteryCharging ? ", charging" : "");
+    holdPressSwallow();
+  }
+
   void setup() {
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
@@ -1721,9 +1785,15 @@
         }
         wifiConfigured = wifiReady();
       }
+      // Waking from sleep inside Wi-Fi setup goes straight back to the Wi-Fi
+      // QR code (the hello is only for the start). Plugged in, neither the
+      // welcome nor the setup network sleeps.
+      bool sayHello = true;
       while (!wifiConfigured) {
-        runSetupWelcome(display);
-        wifiConfigured = runSetupPortal(setupApName(), SETUP_SLEEP_MS, drawPortalStatus);
+        if (sayHello) runSetupWelcome(display);
+        sayHello = false;
+        waitForSetupPower();  // a weak cell: "Plug me in to set up" first
+        wifiConfigured = runSetupPortal(setupApName(), SETUP_SLEEP_MS, drawPortalStatus, setupKeepAwake);
         if (!wifiConfigured) {
           wifiRadioOff();
           setupSleepUntilPress(display);
@@ -1975,8 +2045,7 @@
         else Serial.println("⚠️ Device config 404 (" + String(consecutiveConfig404s) + "/" + String(CONFIG_404_THRESHOLD) + ")");
         if (consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
           Serial.println("⚠️ Device not found after repeated attempts - clearing saved config");
-          clearDeviceConfig();
-          resetBalanceBaseline();
+          forgetPreviousOwner();
           isPaired = false;
           hadSavedConfigOnBoot = false;
           ganamosConfig.deviceId = "";  // Pair with the new code only
@@ -1991,6 +2060,11 @@
           isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
           radioCleanup.wasSleeping = false;
           setOLEDContrast(NORMAL_BRIGHTNESS);
+          // First say why the pairing code is back
+          inMenuMode = false;
+          onboardingStep = 0;
+          showUnpairedNotice(display);
+          serverReach.reset();
           lastButtonPress = millis();
           displayPairingCode();
           Serial.println("New pairing code generated: " + maskForLog(pairingCode));
@@ -2401,12 +2475,22 @@ void runShopMenu() {
     // for a grown-up to scan it and make an account), screen
     // and radio off (a press wakes it, reconnects and shows the code again;
     // the pet doesn't check in while asleep, so a stale code can't pair).
+    // Plugged in it stays on (setup_logic.h); on battery it says so first.
     if (!isPaired && onboardingStep == 0 && !isDisplayOff && !buttonPressed && !syncInFlight &&
         (now - lastButtonPress > SETUP_PAIR_SLEEP_MS)) {
-      isDisplayOff = true;
-      VextOFF();
-      if (!syncPending && !otaBusy()) wifiRadioOff();
-      Serial.println(F("Pairing screen asleep (press to wake)"));
+      if (setupKeepAwake()) {
+        lastButtonPress = now;
+      } else if (!setupSleepNotice(display)) {
+        // A press during "Sleeping. Press me to wake": stay on the code
+        lastButtonPress = millis();
+        consumeButtonUntilRelease = anyButtonDown();
+        displayPairingCode();
+      } else {
+        isDisplayOff = true;
+        VextOFF();
+        if (!syncPending && !otaBusy()) wifiRadioOff();
+        Serial.println(F("Pairing screen asleep (press to wake)"));
+      }
     }
 
     // Multi-stage sleep transition: screensaver → facts → display OFF.
@@ -2474,8 +2558,10 @@ void runShopMenu() {
           // Connect in the background; the next 5 s tick fetches once we have an IP.
           wifiRequestConnect(now);
         } else if (fetchGanamosConfig()) {
+          serverReach.reset();
           isPaired = true;
           saveDeviceConfig(); // SAVE TO FLASH!
+          pairingCodeForget();  // the server has used this code: a later unpair gets a new one
           // A pet paired before this build may have dimmed on the code screen
           isScreensaverActive = isBitcoinFactsActive = false;
           setOLEDContrast(NORMAL_BRIGHTNESS);
@@ -2506,6 +2592,12 @@ void runShopMenu() {
           renderOnboardingStep(display, onboardingStep, ganamosConfig.petName);
           return;
         } else {
+          // No answer at all, again and again, while on Wi-Fi: "Can't reach
+          // Ganamos" (any answer, even a 404, clears it)
+          bool wasUnreachable = serverReach.unreachable();
+          serverReach.note(getLastHttpCode(), wifiReady());
+          if (serverReach.unreachable() && !wasUnreachable) Serial.println(F("⚠️ On Wi-Fi but Ganamos doesn't answer: asking to change Wi-Fi"));
+          pairingCodeTick();  // the clock may be set by now
           // Check if we got a 404 - only regenerate if we had saved config that's now invalid
           // If we're starting fresh (no saved config), 404 is expected - don't regenerate code
           static bool hasHandledSavedConfig404 = false;
@@ -2520,8 +2612,10 @@ void runShopMenu() {
           if (got404 && hadSavedConfigOnBoot && !hasHandledSavedConfig404 && consecutiveConfig404s >= CONFIG_404_THRESHOLD) {
             // Had saved config but it's invalid - clear and regenerate ONCE
             Serial.println("⚠️ Saved pairing info invalid (404) - clearing saved config");
-            clearDeviceConfig();
+            showUnpairedNotice(display);
+            forgetPreviousOwner();
             isPaired = false;
+            ganamosConfig.deviceId = "";  // Pair with the new code only
             generatePairingCode(); // Generate new pairing code
             Serial.println("New pairing code generated: " + maskForLog(pairingCode));
             hasHandledSavedConfig404 = true;
@@ -3108,8 +3202,9 @@ void runShopMenu() {
 
         // Unpaired with no Wi-Fi ("No Wi-Fi: hold the button to set it up"):
         // a hold opens Wi-Fi setup, then the pairing screen comes back
-        if (!isPaired && onboardingStep == 0 && isHoldPress && !wifiReady()) {
-          Serial.println(F("📶 Hold press, unpaired, no WiFi - entering config portal"));
+        // The same on Wi-Fi that doesn't reach Ganamos ("Can't reach Ganamos")
+        if (!isPaired && onboardingStep == 0 && isHoldPress && (!wifiReady() || serverReach.unreachable())) {
+          Serial.println(F("📶 Hold press, unpaired, no WiFi (or no internet) - entering config portal"));
           playMenuSelectToneBlocking();
           enterWifiConfigPortal();
           if (wifiReady()) lastUpdate = 0;  // check in at once: online with the code
@@ -3342,6 +3437,18 @@ void runShopMenu() {
     return false;
   }
 
+  // The server unpaired this pet (a 410, or its id is gone): forget the
+  // pairing and everything of the last owner's that could otherwise be sent
+  // under whoever pairs it next: coins and unsynced spends, queued scores,
+  // shop items and a revive waiting for its answer. Wi-Fi stays (the family
+  // may pair it again straight away).
+  void forgetPreviousOwner() {
+    clearDeviceConfig();
+    clearEconomyData();
+    shopClearLocal();
+    resetBalanceBaseline();
+  }
+
   void handleFactoryReset() {
     display.clear();
     display.setTextAlignment(TEXT_ALIGN_CENTER);
@@ -3353,6 +3460,7 @@ void runShopMenu() {
     extern void clearEconomyData();
     clearDeviceConfig();
     clearEconomyData(); // Also clear economy/pending spends
+    shopClearLocal();
     // And every Wi-Fi network and password it knows: a reset pet may be
     // given away, and it starts setup from the egg again
     knownNetsClear();

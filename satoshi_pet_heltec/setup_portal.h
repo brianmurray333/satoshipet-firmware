@@ -15,10 +15,12 @@
 // Draws a two-line status on the pet's screen (line2 may be nullptr).
 typedef void (*PortalStatusFn)(const char *line1, const char *line2);
 
-// Blocks until the pet joins a network (true; credentials saved by the WiFi
-// driver) or `timeoutMs` passes with nobody using the portal (false; 0 waits
-// forever). Leaves the radio in station mode either way.
-bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status);
+// Blocks until the pet joins a network that reaches the Ganamos server (true;
+// credentials saved by the WiFi driver) or `timeoutMs` passes with nobody
+// using the portal (false; 0 waits forever). While keepOpen() says so (e.g.
+// plugged in), the timeout doesn't close it. Leaves the radio in station mode
+// either way.
+bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status, bool (*keepOpen)() = nullptr);
 
 // This pet's setup network name: "SatoshiPet-Setup-" and four hex digits from
 // its chip ID. Each pet's is its own, so a phone that joined one pet's setup

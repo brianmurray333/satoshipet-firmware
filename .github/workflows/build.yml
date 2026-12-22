@@ -69,3 +69,5 @@ jobs:
         run: python3 test/power_ux_regression.py
       - name: Setup portal page checks
         run: python3 test/portal_pages_test.py
+      - name: Setup robustness checks
+        run: python3 test/setup_robustness_test.py

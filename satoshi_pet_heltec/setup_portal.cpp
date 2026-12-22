@@ -2,6 +2,7 @@
 #include "portal_pages.h"
 #include "net_worker.h"
 #include "known_networks.h"
+#include "setup_logic.h"
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <algorithm>
@@ -54,6 +55,7 @@ static volatile int s_lastReason = 0;         // last station disconnect reason
 static volatile bool s_staAssociated = false; // the router let the pet in (address may still be missing)
 static volatile bool s_staDropped = false;    // a join attempt ended without success
 static unsigned long s_okSentAt = 0;          // when the phone was first told "ok"
+static bool s_noInternet = false;             // the last join worked but the internet didn't
 
 static std::string s_apName;  // the setup network being served
 
@@ -320,6 +322,40 @@ static bool isPasswordReason(int r) {
   return r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || r == WIFI_REASON_HANDSHAKE_TIMEOUT;
 }
 
+// One quick HTTPS request to the Ganamos server (the background worker's
+// connection, with its pinned roots) while the portal keeps serving the phone.
+// Any HTTP answer at all passes (see internetCheckPassed).
+static const unsigned long INTERNET_CHECK_MS = 12000;
+
+struct PortalCtx {
+  DNSServer *dns;
+  WiFiServer *server;
+};
+
+static bool portalIdle(void *ctx, unsigned long) {
+  PortalCtx *p = (PortalCtx *)ctx;
+  p->dns->processNextRequest();
+  serviceHttp(*p->server);
+  portalScreenTick();
+  return true;
+}
+
+static bool internetReachable(DNSServer &dns, WiFiServer &server) {
+  netWorkerBegin();  // at first setup it isn't running yet
+  NetRequest req;
+  req.path = "/api/device/config";  // no pet named: a small error answer is enough
+  req.timeoutMs = 4000;
+  req.maxResponse = 2048;
+  req.freshConnection = true;
+  req.retryTransportOnce = true;  // the first request on a new network can fail while it settles
+  PortalCtx ctx{&dns, &server};
+  unsigned long started = millis();
+  netRunAndWait(req, INTERNET_CHECK_MS, portalIdle, &ctx);
+  bool ok = internetCheckPassed(req.code, NET_LOW_MEMORY, NET_RESPONSE_TOO_BIG);
+  Serial.printf("Setup portal: internet check %s (%d, %lu ms)\n", ok ? "ok" : "failed", req.code, millis() - started);
+  return ok;
+}
+
 static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   // Let the "Connecting" page reach the phone before the radio changes channel
   serviceFor(dns, server, 600);
@@ -376,6 +412,17 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
     WiFi.disconnect(false);
     serviceFor(dns, server, 500);  // brief pause before the next attempt
   }
+  // Joined, but can it reach Ganamos? A guest or filtered network (or one
+  // with a sign-in page) gives the pet an address and nothing else, and the
+  // pairing code would then never work. Checked before the phone hears "ok".
+  bool noInternet = false;
+  s_noInternet = false;
+  if (joined) {
+    if (status) status("Checking internet...", nullptr);
+    noInternet = !internetReachable(dns, server);
+    if (noInternet) joined = false;
+    s_noInternet = noInternet;
+  }
   if (joined) knownNetsRemember(WiFi.SSID(), WiFi.psk());  // one of the pet's networks from now on
   s_joinPass.assign(s_joinPass.size(), '\0');  // don't leave it lying in RAM
   s_joinPass.clear();
@@ -393,11 +440,16 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   }
 
   s_joinState = JOIN_FAILED;
-  Serial.println(F("Setup portal: join failed"));
-  WiFi.disconnect(false);  // stop retrying; the access point stays up
+  Serial.println(noInternet ? F("Setup portal: joined, but no internet") : F("Setup portal: join failed"));
+  // Stop retrying; the access point stays up. A network with no internet is
+  // forgotten too, so the pet doesn't rejoin it after a restart.
+  WiFi.disconnect(false, noInternet);
   // Say what went wrong: the router answered and refused the password, or
   // the pet never got an answer (too far away, or the network went)
-  if (sawAssociated && !sawPasswordReason) {
+  if (noInternet) {
+    s_error = "Joined " + s_joinSsid + ", but it can't reach the internet (guest or filtered network?). "
+              "Try another network.";
+  } else if (sawAssociated && !sawPasswordReason) {
     // The password worked, but the router never handed the pet an address:
     // usually a router that holds new devices until someone approves them
     s_error = s_joinSsid + " let the pet in but didn't give it an address. "
@@ -412,13 +464,13 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   }
   // The network name is long now (it has the pet's own code), so it gets
   // the second line to itself
-  if (status) status("Not connected. Rejoin", s_apName.c_str());
+  if (status) status(noInternet ? "No internet. Rejoin" : "Not connected. Rejoin", s_apName.c_str());
   s_screen = SCREEN_QR;
   s_lastActivity = millis();
   return false;
 }
 
-bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status) {
+bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn status, bool (*keepOpen)()) {
   netWorkerStopAndWait(12000);  // the radio is about to change modes
   // Full speed while serving: at 80 MHz phones drop off or fail to join
   setCpuFrequencyMhz(240);
@@ -428,6 +480,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   s_scanning = false;
   s_joinRequested = false;
   s_joinState = JOIN_IDLE;
+  s_noInternet = false;
 
   // Scan once before the access point starts, so nobody is connected while
   // the radio hops channels. No station connect runs during the portal for
@@ -523,7 +576,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
       s_phoneLeftEvt = false;
       if (s_screen != SCREEN_QR && WiFi.softAPgetStationNum() == 0) {
         s_screen = SCREEN_QR;
-        if (status) status(s_joinState == JOIN_FAILED ? "Not connected. Rejoin" : "On your phone, join", apName);
+        if (status) status(s_joinState != JOIN_FAILED ? "On your phone, join" : s_noInternet ? "No internet. Rejoin" : "Not connected. Rejoin", apName);
       }
     }
     if (s_joinRequested) {
@@ -536,7 +589,11 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
     // A phone still on the setup network counts as someone setting up (they
     // may be typing a password), so only an empty network times out
     if (WiFi.softAPgetStationNum() > 0) s_lastActivity = millis();
-    if (timeoutMs && millis() - s_lastActivity > timeoutMs) break;
+    if (timeoutMs && millis() - s_lastActivity > timeoutMs) {
+      // Plugged in: no need to close for lack of a phone
+      if (!keepOpen || !keepOpen()) break;
+      s_lastActivity = millis();
+    }
     portalScreenTick();
     delay(1);
   }
