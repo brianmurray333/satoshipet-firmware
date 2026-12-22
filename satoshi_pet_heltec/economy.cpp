@@ -644,7 +644,14 @@ void clearEconomyData() {
     economyPrefs.end();
   }
 
+  // Queued game scores too: they'd be sent under whoever pairs the pet next
+  if (economyPrefs.begin(SCORE_NS, false)) {
+    economyPrefs.clear();
+    economyPrefs.end();
+  }
+
   memset(&spendState, 0, sizeof(spendState));
+  memset(&scoreState, 0, sizeof(scoreState));
   localCoinBalance = 0;
   persistedCoinBalance = -1;
 

@@ -10,7 +10,14 @@
 class HTTPClient;
 
 extern String pairingCode;
+// Unpaired: the code saved in flash while it's still good (setup_logic.h),
+// else a new one (saved). Paired (no use for a saved one): always new. Sets
+// pairingCode.
 String generatePairingCode();
+// Unpaired, now and then: dates a saved code made before the clock was set
+void pairingCodeTick();
+// Paired (the server has used the code) or reset: the next one is new
+void pairingCodeForget();
 
 bool saveDeviceConfig();
 bool loadDeviceConfig();

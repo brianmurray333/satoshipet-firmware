@@ -19,6 +19,7 @@ extern void playMenuSelectToneBlocking();
 extern void VextON();
 extern void VextOFF();
 extern int playSetupPracticeGame(SSD1306Wire &display, uint8_t game);
+extern bool setupKeepAwake();
 
 // ---- The egg ----
 
@@ -113,7 +114,23 @@ int drawQrCode(SSD1306Wire &d, int x, int y, const char *text, int scale) {
   return side;
 }
 
-void drawWifiQrScreen(SSD1306Wire &d, const String &apName, bool retry) {
+// The setup network's name as text, under the words beside the QR code, so a
+// grown-up can join it by hand when the camera says "Unable to join": the
+// whole name if it fits, else its own last part (each pet's differs)
+static void drawSetupNetName(SSD1306Wire &d, int x, int y, const String &apName) {
+  int room = 128 - x;
+  String tail = apName.substring(apName.lastIndexOf('-') + 1);
+  const String tries[] = {"Wi-Fi: " + apName, "Join: ..." + apName.substring(apName.lastIndexOf('-')),
+                          "Join:..." + apName.substring(apName.lastIndexOf('-')), "..." + tail};
+  for (const String &t : tries) {
+    if (d.getStringWidth(t) <= room) {
+      d.drawString(x, y, t);
+      return;
+    }
+  }
+}
+
+void drawWifiQrScreen(SSD1306Wire &d, const String &apName, bool retry, const char *retryLine) {
   d.clear();
   // Open network: phones offer to join it straight from the camera. No
   // "T:nopass" (no type means open): short enough for a smaller code, which
@@ -124,7 +141,7 @@ void drawWifiQrScreen(SSD1306Wire &d, const String &apName, bool retry) {
   d.setTextAlignment(TEXT_ALIGN_LEFT);
   if (retry) {
     d.setFont(ArialMT_Plain_10);
-    d.drawString(tx, 2, "Didn't join.");
+    d.drawString(tx, 2, retryLine ? retryLine : "Didn't join.");
     d.drawString(tx, 14, "Grown-up:");
     d.drawString(tx, 26, "scan again");
   } else {
@@ -132,9 +149,11 @@ void drawWifiQrScreen(SSD1306Wire &d, const String &apName, bool retry) {
     d.drawString(tx, 0, "Grown-");
     d.drawString(tx, 16, "up:");
     d.setFont(ArialMT_Plain_10);
-    d.drawString(tx, 34, "scan me with");
-    d.drawString(tx, 45, "your camera");
+    d.drawString(tx, 31, "scan me with");
+    d.drawString(tx, 42, "your camera");
   }
+  d.setFont(ArialMT_Plain_10);
+  drawSetupNetName(d, tx, 53, apName);
   if (!side) {  // couldn't make the code: the network by name, as before
     d.clear();
     d.setTextAlignment(TEXT_ALIGN_CENTER);
@@ -178,6 +197,18 @@ void drawNoWifiPairingScreen(SSD1306Wire &d) {
   d.drawString(48, 40, "to set it up");
 }
 
+// Unpaired and on Wi-Fi, but the check-ins get no answer from Ganamos (a
+// guest or filtered network): the code can't pair from here
+void drawNoInternetPairingScreen(SSD1306Wire &d) {
+  d.clear();
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(64, 2, "Can't reach");
+  d.drawString(64, 19, "Ganamos");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(64, 42, "Hold to change Wi-Fi");
+}
+
 void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
   d.clear();
   String url = "https://ganamos.earth/pet/" + code;
@@ -200,12 +231,39 @@ void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
   d.drawString(tx, 19, "Grown-up:");
   d.drawString(tx, 30, "scan me");
   // The code, for typing in the app instead
-  d.drawString(tx, 50, code);
+  d.drawString(tx, 41, "Code:");
+  d.drawString(tx, 52, code);
 }
 
 // ---- Sleep ----
 
+bool setupSleepNotice(SSD1306Wire &d) {
+  holdPressSwallow();
+  for (unsigned long st = millis(); millis() - st < 3000;) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    unsigned long t = millis() - st;
+    d.clear();
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(64, 10, "Sleeping.");
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(64, 34, "Press me to wake");
+    // A little "z" floating up
+    int zy = 8 - (int)((t / 150) % 8);
+    d.drawString(100, zy, "z");
+    d.display();
+    if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) {
+      holdPressSwallow();
+      return false;  // pressed: stay awake
+    }
+    delay(30);
+  }
+  return true;
+}
+
 void setupSleepUntilPress(SSD1306Wire &d) {
+  if (!setupSleepNotice(d)) return;  // a press during the notice: still awake
   d.clear();
   d.display();
   VextOFF();
@@ -294,6 +352,10 @@ void runSetupWelcome(SSD1306Wire &d) {
     soundUpdate();
     unsigned long now = millis();
     if (now - lastInput > SETUP_SLEEP_MS) {
+      if (setupKeepAwake()) {  // on USB: no need to sleep
+        lastInput = now;
+        continue;
+      }
       setupSleepUntilPress(d);
       stage = 0;
       sel = 0;
@@ -378,4 +440,26 @@ void playHatchAnimation(SSD1306Wire &d) {
     if (lift) twinkles(d, t, P, 5);
     d.display();
   }
+}
+
+// ---- Unpaired by the server ----
+
+void showUnpairedNotice(SSD1306Wire &d) {
+  static const ToneNote SAD[] = {{659, 160}, {523, 260}};
+  soundPlay(SAD, 2);
+  for (unsigned long st = millis(), t = 0; (t = millis() - st) < 4500; delay(30)) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    d.clear();
+    drawSetupEgg(d, 20, 32, 13, ((t / 1400) % 2) ? 0.1f * sinf(t / 120.0f) : 0, 0, 0);
+    d.setTextAlignment(TEXT_ALIGN_LEFT);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(42, 4, "I was");
+    d.drawString(42, 20, "unpaired");
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(42, 40, "Ask a grown-up");
+    d.drawString(42, 51, "to scan me");
+    d.display();
+  }
+  holdPressSwallow();
 }

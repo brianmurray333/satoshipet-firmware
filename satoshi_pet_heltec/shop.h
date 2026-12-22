@@ -39,6 +39,11 @@ bool shopAlertPending();
 // The alert (about 5 s, chime and light); true when a press asked to open the Shop
 bool runShopNewAlert(SSD1306Wire &d);
 
+// Forget the kid's shop data kept on the pet (what's owned, the month's
+// item seen, a revive waiting for its answer): factory reset, or the server
+// unpaired the pet, so none of it carries over to whoever pairs it next
+void shopClearLocal();
+
 // Revive a fainted pet: the server takes 100 pet coins. Returns the HTTP
 // status (0 = no answer: offline or timed out); on 200 coinsOut is the kid's
 // coins after it. The revive id is kept until the server gives a final

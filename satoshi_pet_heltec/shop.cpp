@@ -411,10 +411,11 @@ static void toggleWear(SSD1306Wire &d, const ShopEntry &e) {
 
 // ---- reviving a fainted pet ----
 
+// Kept until the server answers for good (200, or a refusal), in case the
+// reply to a revive that went through is lost
+static char pendingId[37] = "";
+
 int shopRevive(int &coinsOut, NetIdleFn idle, void *ctx) {
-  // Kept until the server answers for good (200, or a refusal), in case the
-  // reply to a revive that went through is lost
-  static char pendingId[37] = "";
   coinsOut = getLocalCoins();
   if (WiFi.status() != WL_CONNECTED) return 0;
   if (!pendingId[0]) newPurchaseId(pendingId);
@@ -582,6 +583,24 @@ void shopOpened() {
 }
 
 bool shopAlertPending() { return alertPending; }
+
+void shopClearLocal() {
+  Preferences p;
+  if (p.begin("sp-shop", false)) {
+    p.clear();
+    p.end();
+  }
+  shopCount = 0;
+  shopWearing = "";
+  shopBalance = 0;
+  ownedIds = "";
+  ownedLoaded = true;   // nothing owned, nothing to load
+  seenNew = "";
+  seenLoaded = false;
+  alertPending = false;
+  pendingId[0] = 0;     // a revive still waiting for its answer
+  Serial.println(F("Shop: local data cleared"));
+}
 
 // "New in the Shop!": the item drops in and bounces, sparkles around it, and
 // its name under the words

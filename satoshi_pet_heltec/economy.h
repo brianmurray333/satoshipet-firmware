@@ -67,7 +67,8 @@ int getPendingSpendCount();
 // Remove synced spends from the queue and persist (single NVS write)
 void clearSyncedSpends();
 
-// Clear all economy data (use for debugging/reset)
+// Clear all economy data: coins, queued spends and queued game scores
+// (factory reset, and a pet the server unpaired)
 void clearEconomyData();
 
 // === Game Score Queueing (offline-first) ===

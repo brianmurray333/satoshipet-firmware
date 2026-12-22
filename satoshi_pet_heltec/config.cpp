@@ -5,6 +5,7 @@
 #include "game_time.h"
 #include "ca_roots.h"
 #include "economy.h"
+#include "setup_logic.h"
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -925,7 +926,11 @@ bool fetchGanamosConfig() {
 
 String pairingCode = "";
 
-String generatePairingCode() {
+// The unpaired pet's code, kept in its own namespace (clearDeviceConfig()
+// wipes "satoshi-pet"): see setup_logic.h
+static const char PAIR_CODE_NS[] = "pair-code";
+
+static String makePairingCode() {
   // Generate a 6-character alphanumeric code
   String code = "";
   const char chars[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I: easy to mix up on the small screen
@@ -933,9 +938,61 @@ String generatePairingCode() {
   for (int i = 0; i < 6; i++) {
     code += chars[random(0, sizeof(chars) - 1)];
   }
+  return code;
+}
 
+String generatePairingCode() {
+  // Paired (linking for games with friends): a fresh one each time, not kept
+  if (ganamosConfig.deviceId.length() > 0) {
+    pairingCode = makePairingCode();
+    return pairingCode;
+  }
+  uint32_t now = (uint32_t)time(nullptr);
+  Preferences p;
+  String saved;
+  uint32_t madeAt = 0;
+  if (p.begin(PAIR_CODE_NS, true)) {
+    saved = p.getString("code", "");
+    madeAt = p.getUInt("at", 0);
+    p.end();
+  }
+  if (pairCodeReusable(saved.length(), madeAt, now)) {
+    Serial.println(F("Pairing code: the saved one (still unpaired)"));
+    pairingCode = saved;
+    pairingCodeTick();  // a clock now: the day counts from here
+    return saved;
+  }
+  String code = makePairingCode();
+  if (p.begin(PAIR_CODE_NS, false)) {
+    p.putString("code", code);
+    p.putUInt("at", now >= CLOCK_VALID_AFTER ? now : 0);
+    p.end();
+  }
   pairingCode = code;
   return code;
+}
+
+void pairingCodeTick() {
+  uint32_t now = (uint32_t)time(nullptr);
+  if (now < CLOCK_VALID_AFTER || pairingCode.length() != PAIR_CODE_LEN) return;
+  Preferences p;
+  if (!p.begin(PAIR_CODE_NS, true)) return;
+  String saved = p.getString("code", "");
+  uint32_t madeAt = p.getUInt("at", 0);
+  p.end();
+  if (saved != pairingCode || !pairCodeNeedsStamp(saved.length(), madeAt, now)) return;
+  if (p.begin(PAIR_CODE_NS, false)) {
+    p.putUInt("at", now);
+    p.end();
+  }
+}
+
+void pairingCodeForget() {
+  Preferences p;
+  if (p.begin(PAIR_CODE_NS, false)) {
+    p.clear();
+    p.end();
+  }
 }
 
 Preferences preferences;
@@ -998,6 +1055,7 @@ void clearDeviceConfig() {
   preferences.clear();
   preferences.end();
   clearGameSecret();  // a new pairing gets a new one
+  pairingCodeForget();  // and a new code: the server has used the old one
 }
 
 int loadLastKnownBalance() {
