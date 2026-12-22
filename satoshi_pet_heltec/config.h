@@ -135,7 +135,10 @@ extern bool canAskForJobs;
 enum AskJobsResult { ASK_JOBS_SENT, ASK_JOBS_TOO_SOON, ASK_JOBS_FAILED };
 // Emails the owner's parents; sentTo gets who ("Brian & Annie")
 // sticker: a stickers.h id ("ma", ...) or nullptr for none
-AskJobsResult askForMoreJobs(int openJobs, const char *sticker, String &sentTo, NetIdleFn idle = nullptr, void *ctx = nullptr);
+// reason: nullptr, or "fainted" (asked from the fainted screen: the server
+// says the pet needs 100 coins, with the pet's name and coins from its own records)
+AskJobsResult askForMoreJobs(int openJobs, const char *sticker, String &sentTo, NetIdleFn idle = nullptr, void *ctx = nullptr,
+                             const char *reason = nullptr);
 
 // "&battMv=..&battPct=..&chg=0|1" for the check-in ("" with no cell reading)
 String batteryQuery();

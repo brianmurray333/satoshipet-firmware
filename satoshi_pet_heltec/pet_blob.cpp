@@ -34,6 +34,7 @@ extern bool lastSyncSucceeded;
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
+static void drawReviveTag(SSD1306Wire &d);   // fainted: "Revive 100" on the home screen
 
 extern GanamosConfig ganamosConfig;
 
@@ -407,6 +408,7 @@ static int lastFeedCharge = 0;
 
 // A paid job: happiness up (the payment celebration plays as well)
 void petJobDone() {
+  if (petFainted()) return;   // the coins came; only a revive brings it back
   int before = petStats.happiness;
   petStats.happiness = min(100, petStats.happiness + economyConfig.jobHappiness);
   if (petStats.happiness != before) {
@@ -1693,6 +1695,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   display.drawXbm(spriteX, spriteY, anim.width, anim.height, sprite);
   // The shop item it wears, on the idle animation (not while eating or sad)
   if (currentAnimState == ANIM_DEFAULT) drawWornItem(display, ganamosConfig.wearing, spriteX, spriteY);
+  if (currentAnimState == ANIM_DIE) drawReviveTag(display);
   if (currentAnimState == ANIM_EAT && eatFoodIndex >= 0) {
     // Held in its mouth, smaller with each bite: whole, 2 bites, 3, crumbs
     static const int8_t COLS_LEFT[EAT_ANIM_TOTAL_LOOPS] = {16, 16, 11, 6, 3};
@@ -3046,8 +3049,9 @@ void setGameDifficulty(uint8_t level) { s_gameDifficulty = level > 2 ? 1 : level
 uint8_t gameDifficulty() { return s_gameDifficulty; }
 
 int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
-  int happinessIncrease = 10;
-  Serial.printf("Game %s played! Score: %d Base happiness: +10\n", petGameApiName(game), score);
+  // Fainted: games still play, but don't bring it back (only a revive does)
+  int happinessIncrease = petFainted() ? 0 : 10;
+  Serial.printf("Game %s played! Score: %d Base happiness: +%d\n", petGameApiName(game), score, happinessIncrease);
   int oldHappiness = petStats.happiness;
   petStats.happiness = min(100, petStats.happiness + happinessIncrease);
   Serial.println("Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness));
@@ -3055,7 +3059,8 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   // Easy is practice: it cheers the pet up but stays off the leaderboard
   // (medium and hard count the same)
   bool practice = (game == GAME_FLAPPY || game == GAME_SATCATCHER) && s_gameDifficulty == 0;
-  String happyLine = "Happiness +" + String(happinessIncrease) + (practice ? " (Easy)" : "");
+  String happyLine = petFainted() ? String("Revive to cheer up")
+                                  : "Happiness +" + String(happinessIncrease) + (practice ? " (Easy)" : "");
   bool canSend = false;
   #ifndef WOKWI_SIMULATOR
   canSend = ganamosConfig.deviceId.length() > 0 && !practice;
@@ -3084,7 +3089,7 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
 
   if (topFive || personalBest) {
     oldHappiness = petStats.happiness;
-    petStats.happiness = min(100, petStats.happiness + 20);
+    if (!petFainted()) petStats.happiness = min(100, petStats.happiness + 20);
     Serial.println("🎉 Bonus! Happiness: " + String(oldHappiness) + " → " + String(petStats.happiness) + " (+20)");
     // A short look at the score first, then the party
     waitOrPress(900, 200);
@@ -4052,17 +4057,320 @@ void renderSadnessWarning(SSD1306Wire &display, String petName, int happiness) {
   display.display();
 }
 
-void renderDeathWarning(SSD1306Wire &display, String petName) {
+// ===== Fainting and the 100-coin revive =====
+// The pet faints when food and happiness both reach zero. Eating, games and
+// jobs don't bring it back: only a revive, which costs REVIVE_COST pet coins
+// taken by the server (shopRevive). Without the coins the pet points to a
+// job, or, with no jobs, asks the parents for one.
+
+static const int REVIVE_COST = 100;
+
+bool petFainted() { return petStats.fullness == 0 && petStats.happiness == 0; }
+
+// "or (coin) 100", centred on x
+static void orCoin100(SSD1306Wire &d, int cx, int y) {
+  d.setFont(ArialMT_Plain_10);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  int a = d.getStringWidth("or "), w = a + 13 + d.getStringWidth("100"), x = cx - w / 2;
+  d.drawString(x, y, "or");
+  uiCoin(d, x + a + 5, y + 6);
+  d.drawString(x + a + 13, y, "100");
+}
+
+// About to faint (food and happiness both under 10%): save it now
+void renderFadingWarning(SSD1306Wire &display, String petName) {
   unsigned long t = millis();
   display.clear();
-  warnPet(display, ANIM_DIE, t, true);
-  warnTitle(display, petName, " died!");
+  warnPet(display, ANIM_SAD, t, false);
+  warnTitle(display, petName, " is fading!");
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   display.setFont(ArialMT_Plain_16);
-  display.drawString(95, 16, "Eat &");
-  display.drawString(95, 32, "play to");
-  display.drawString(95, 48, "revive!");
+  display.drawString(95, 15, "Eat or");
+  display.drawString(95, 31, "play!");
+  orCoin100(display, 95, 50);
   display.display();
+}
+
+// The fainted screen at t ms: the fainting animation once, then swaying;
+// "Revive (coin) 100" and the hint. Not flushed.
+static void drawFainted(SSD1306Wire &d, const String &petName, unsigned long t) {
+  d.clear();
+  warnPet(d, ANIM_DIE, t, true);
+  warnTitle(d, petName, " fainted!");
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(95, 17, "Revive");
+  int w = d.getStringWidth("100") + 14, x = 95 - w / 2;
+  uiCoin(d, x + 3, 41);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.drawString(x + 12, 33, "100");
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(95, 52, "Hold: revive");
+}
+
+void renderDeathWarning(SSD1306Wire &display, String petName) {
+  // The animation starts when the screen first shows (not from boot)
+  static unsigned long startedAt = 0, lastAt = 0;
+  unsigned long now = millis();
+  if (now - lastAt > 1000) startedAt = now;
+  lastAt = now;
+  drawFainted(display, petName, now - startedAt);
+  display.display();
+}
+
+// The home screen while fainted: "(coin) Revive 100" under the battery
+static void drawReviveTag(SSD1306Wire &d) {
+  d.setFont(ArialMT_Plain_10);
+  int w = d.getStringWidth("Revive 100") + 17, x = 127 - w, y = 11;
+  d.setColor(BLACK);
+  d.fillRect(x, y, w + 1, 15);
+  d.setColor(WHITE);
+  d.drawRect(x, y, w + 1, 15);
+  uiCoin(d, x + 7, y + 7);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.drawString(x + 15, y + 1, "Revive 100");
+}
+
+// A modal screen's loop: draw(t) every 60 ms (with the hold line), until a
+// tap or hold or ms pass. Returns the press (PRESS_NONE on time out).
+static PressEvent faintLoop(SSD1306Wire &d, unsigned long ms, void (*draw)(SSD1306Wire &, unsigned long, void *), void *ctx) {
+  extern bool anyButtonDown();
+  holdPressSwallow();
+  unsigned long st = millis(), drawnAt = 0;
+  bool first = true;
+  while (millis() - st < ms) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    PressEvent ev = holdPressUpdate(anyButtonDown());
+    if (ev != PRESS_NONE) { holdPressSwallow(); return ev; }
+    if (first || millis() - drawnAt >= 60) {
+      first = false;
+      drawnAt = millis();
+      draw(d, drawnAt - st, ctx);
+      holdPressDrawBar(d, false);
+      d.display();
+    } else {
+      holdPressDrawBar(d);
+    }
+    delay(10);
+  }
+  holdPressSwallow();
+  return PRESS_NONE;
+}
+
+static void faintedFrame(SSD1306Wire &d, unsigned long t, void *) { drawFainted(d, ganamosConfig.petName, t); }
+
+// Not enough coins, and jobs waiting: "Need N more", have / 100, the jobs
+struct NeedCtx { int have; int jobs; };
+static void needFrame(SSD1306Wire &d, unsigned long t, void *ctx) {
+  const NeedCtx &c = *(const NeedCtx *)ctx;
+  d.clear();
+  warnPet(d, ANIM_DIE, 100000, true);
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(64, 0, "Need " + String(REVIVE_COST - c.have) + " more");
+  uiCoin(d, 73, 24);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(82, 18, String(c.have) + " / " + String(REVIVE_COST));
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (c.jobs > 0) {
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(95, 31, String(c.jobs) + (c.jobs == 1 ? " job" : " jobs"));
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(95, 52, "Hold: Jobs");
+  } else {
+    // No jobs and no parent to ask from here
+    d.drawString(95, 32, "Ask a grown-up");
+    d.drawString(95, 44, "for a job");
+  }
+}
+
+// Not enough coins and no jobs: the "Ask for more jobs" card, and why
+static void askFaintedFrame(SSD1306Wire &d, unsigned long t, void *) {
+  d.clear();
+  drawAskCard(d, true, t);
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_10);
+  String name = ganamosConfig.petName.length() ? ganamosConfig.petName : String("Your pet");
+  d.drawString(64, 52, fitLine(d, name + " needs " + String(REVIVE_COST), 126));
+}
+
+// Revived: a coin flies into the pet, it pops back up with sparkles, the
+// coins count down
+struct RevivedCtx { int before; int after; };
+static void revivedFrame(SSD1306Wire &d, unsigned long c, void *ctx) {
+  const RevivedCtx &r = *(const RevivedCtx *)ctx;
+  PetKind kind = currentPetKind();
+  d.clear();
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (c < 1100) {
+    warnPet(d, ANIM_DIE, 100000, true);
+    float p = min(1.0f, c / 900.0f);
+    int cx = (int)roundf(100 - 70 * p), cy = (int)roundf(30 - 14 * sinf(p * 3.1416f) + 10 * p);
+    uiCoin(d, cx + 5, cy + 5);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(64, 0, "Reviving...");
+    d.setFont(ArialMT_Plain_24);
+    d.drawString(95, 18, String(r.before));
+    return;
+  }
+  unsigned long k = c - 1100;
+  const PetSpriteAnim &anim = getPetSpriteAnim(kind, ANIM_DEFAULT);
+  int frames = max(1, getPetAnimFrameCount(kind, ANIM_DEFAULT));
+  int hop = k < 400 ? -(int)roundf(8 * sinf(k / 400.0f * 3.1416f)) : 0;
+  d.drawXbm(30 - anim.width / 2, 64 - anim.height + 3 + hop, anim.width, anim.height,
+            getPetSprite(kind, ANIM_DEFAULT, (k / 250) % frames));
+  static const int8_t SX[5] = {6, 52, 4, 56, 30}, SY[5] = {14, 12, 48, 44, 6};
+  for (int i = 0; i < 5; i++) {
+    int ph = ((k / 160) + i) % 3;
+    if (ph && k < 2600) uiSpark(d, SX[i], SY[i], ph);
+  }
+  d.setColor(BLACK);
+  d.fillRect(0, 0, 128, 16);
+  d.setColor(WHITE);
+  warnTitle(d, ganamosConfig.petName, " is back!");
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  int n = k < 700 ? r.before - (int)((long)(r.before - r.after) * (long)k / 700) : r.after;
+  d.setFont(ArialMT_Plain_24);
+  d.drawString(95, 18, String(n));
+  d.setFont(ArialMT_Plain_10);
+  if (k < 1400) d.drawString(95, 44, "-" + String(REVIVE_COST));
+  else d.drawString(95, 46, "coins left");
+}
+
+static bool revivingIdle(void *ctx, unsigned long t) {
+  static unsigned long drawnAt = 0;
+  if (t < drawnAt || t - drawnAt >= 60) {
+    drawnAt = t;
+    SSD1306Wire &d = *(SSD1306Wire *)ctx;
+    d.clear();
+    warnPet(d, ANIM_DIE, 100000, true);
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(64, 0, "Reviving");
+    for (int k = 0; k < 3; k++)
+      if ((t / 250) % 4 > (unsigned)k) d.fillCircle(83 + k * 12, 36, 2);
+    d.display();
+  }
+  soundUpdate();
+  return true;
+}
+
+static void faintMessage(SSD1306Wire &d, const char *title, const char *l1, const char *l2) {
+  for (unsigned long st = millis(), t = 0; (t = millis() - st) < 2800; delay(40)) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    d.clear();
+    warnPet(d, ANIM_DIE, 100000, true);
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(64, 0, title);
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(95, 24, l1);
+    d.drawString(95, 36, l2);
+    d.display();
+  }
+  holdPressSwallow();
+}
+
+// Ask the parents for a job from the fainted screen (no sticker: the email
+// says the pet fainted)
+static void askFromFainted(SSD1306Wire &display) {
+  extern int cachedJobCount;
+  extern void playMenuSelectToneBlocking();
+  playMenuSelectToneBlocking();
+  soundStop();
+  for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
+    esp_task_wdt_reset();
+    renderDoneSending(display, e, "To your parents");
+  }
+  String who;
+  AskJobsResult r = askForMoreJobs(cachedJobCount, nullptr, who, askSendingIdle, &display, "fainted");
+  if (r == ASK_JOBS_SENT) {
+    soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
+    uiAnimate(display, 3500, askSentFrame, &who, 1500);
+  } else if (r == ASK_JOBS_TOO_SOON) {
+    uiAnimate(display, 3000, askTooSoonFrame, nullptr, 1000);
+  } else {
+    renderDoneFailed(display);
+    soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
+    for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
+      esp_task_wdt_reset();
+      soundUpdate();
+    }
+  }
+  holdPressSwallow();
+}
+
+// Fewer than 100 coins: a job if there is one, else ask the parents
+static void notEnoughToRevive(SSD1306Wire &d, int have) {
+  extern int cachedJobCount;
+  extern bool canAskForJobs;
+  int jobs = max(cachedJobCount, ganamosConfig.openJobCount);
+  if (jobs <= 0 && canAskForJobs) {
+    if (faintLoop(d, 15000, askFaintedFrame, nullptr) == PRESS_HOLD) askFromFainted(d);
+    return;
+  }
+  NeedCtx c = {constrain(have, 0, REVIVE_COST - 1), max(0, jobs)};
+  PressEvent ev = faintLoop(d, 15000, needFrame, &c);
+  if (ev == PRESS_HOLD && jobs > 0) {
+    extern void playMenuSelectToneBlocking();
+    extern bool wifiReady();
+    playMenuSelectToneBlocking();
+    if (!wifiReady()) wifiEnsureConnected(20000);
+    handleJobsMenu(d);
+  }
+}
+
+// Hold on the fainted screen: pay 100 coins (the server takes them)
+static void reviveNow(SSD1306Wire &d) {
+  if (!petFainted()) return;
+  int have = getLocalCoins();
+  if (have < REVIVE_COST) {
+    notEnoughToRevive(d, have);
+    return;
+  }
+  extern void playMenuSelectToneBlocking();
+  extern bool wifiReady();
+  playMenuSelectToneBlocking();
+  if (!wifiReady()) {
+    revivingIdle(&d, 0);
+    wifiEnsureConnected(15000);
+  }
+  int coins = have;
+  int code = shopRevive(coins, revivingIdle, &d);
+  if (code == 200) {
+    // The server took the coins; take them here too (the next sync agrees)
+    int before = have;
+    setLocalCoins(max(0, have - REVIVE_COST));
+    petStats.fullness = 50;
+    petStats.happiness = 50;
+    petStats.lastUpdate = millis();
+    savePetStats();
+    RevivedCtx r = {before, getLocalCoins()};
+    playSatsEarnedSound();
+    uiAnimate(d, 4000, revivedFrame, &r, 1500);
+    holdPressSwallow();
+  } else if (code == 402) {
+    notEnoughToRevive(d, coins);
+  } else if (code == 0) {
+    faintMessage(d, "Oops!", "Can't reach", "the internet");
+  } else {
+    faintMessage(d, "Oops!", "Couldn't revive", "Try again soon");
+  }
+}
+
+bool runFaintedScreen(SSD1306Wire &d, bool reviveRightAway) {
+  if (!petFainted()) return true;
+  if (reviveRightAway) {
+    reviveNow(d);
+    return false;
+  }
+  PressEvent ev = faintLoop(d, 15000, faintedFrame, nullptr);
+  if (ev == PRESS_HOLD) reviveNow(d);
+  return ev == PRESS_TAP;
 }
 
 // Low battery: a battery whose last bar blinks, the percentage big
