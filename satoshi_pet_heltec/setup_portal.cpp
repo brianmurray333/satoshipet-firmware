@@ -447,8 +447,7 @@ static bool tryJoin(DNSServer &dns, WiFiServer &server, PortalStatusFn status) {
   // Say what went wrong: the router answered and refused the password, or
   // the pet never got an answer (too far away, or the network went)
   if (noInternet) {
-    s_error = "Joined " + s_joinSsid + ", but it can't reach the internet (guest or filtered network?). "
-              "Try another network.";
+    s_error = s_joinSsid + " has no internet. Try another network.";
   } else if (sawAssociated && !sawPasswordReason) {
     // The password worked, but the router never handed the pet an address:
     // usually a router that holds new devices until someone approves them

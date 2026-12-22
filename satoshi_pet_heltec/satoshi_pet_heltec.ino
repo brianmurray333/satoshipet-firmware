@@ -2481,7 +2481,7 @@ void runShopMenu() {
       if (setupKeepAwake()) {
         lastButtonPress = now;
       } else if (!setupSleepNotice(display)) {
-        // A press during "Sleeping. Press me to wake": stay on the code
+        // A press during "Sleeping / Press to wake": stay on the code
         lastButtonPress = millis();
         consumeButtonUntilRelease = anyButtonDown();
         displayPairingCode();
@@ -3202,7 +3202,7 @@ void runShopMenu() {
 
         // Unpaired with no Wi-Fi ("No Wi-Fi: hold the button to set it up"):
         // a hold opens Wi-Fi setup, then the pairing screen comes back
-        // The same on Wi-Fi that doesn't reach Ganamos ("Can't reach Ganamos")
+        // The same on Wi-Fi that doesn't reach Ganamos ("No internet")
         if (!isPaired && onboardingStep == 0 && isHoldPress && (!wifiReady() || serverReach.unreachable())) {
           Serial.println(F("📶 Hold press, unpaired, no WiFi (or no internet) - entering config portal"));
           playMenuSelectToneBlocking();

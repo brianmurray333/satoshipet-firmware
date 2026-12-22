@@ -203,10 +203,9 @@ void drawNoInternetPairingScreen(SSD1306Wire &d) {
   d.clear();
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   d.setFont(ArialMT_Plain_16);
-  d.drawString(64, 2, "Can't reach");
-  d.drawString(64, 19, "Ganamos");
+  d.drawString(64, 12, "No internet");
   d.setFont(ArialMT_Plain_10);
-  d.drawString(64, 42, "Hold to change Wi-Fi");
+  d.drawString(64, 38, "Hold: new Wi-Fi");
 }
 
 void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
@@ -246,9 +245,9 @@ bool setupSleepNotice(SSD1306Wire &d) {
     d.clear();
     d.setTextAlignment(TEXT_ALIGN_CENTER);
     d.setFont(ArialMT_Plain_16);
-    d.drawString(64, 10, "Sleeping.");
+    d.drawString(64, 10, "Sleeping");
     d.setFont(ArialMT_Plain_10);
-    d.drawString(64, 34, "Press me to wake");
+    d.drawString(64, 34, "Press to wake");
     // A little "z" floating up
     int zy = 8 - (int)((t / 150) % 8);
     d.drawString(100, zy, "z");
@@ -454,11 +453,10 @@ void showUnpairedNotice(SSD1306Wire &d) {
     drawSetupEgg(d, 20, 32, 13, ((t / 1400) % 2) ? 0.1f * sinf(t / 120.0f) : 0, 0, 0);
     d.setTextAlignment(TEXT_ALIGN_LEFT);
     d.setFont(ArialMT_Plain_16);
-    d.drawString(42, 4, "I was");
-    d.drawString(42, 20, "unpaired");
+    d.drawString(42, 10, "Unpaired");
     d.setFont(ArialMT_Plain_10);
-    d.drawString(42, 40, "Ask a grown-up");
-    d.drawString(42, 51, "to scan me");
+    d.drawString(42, 32, "Grown-up:");
+    d.drawString(42, 43, "scan me");
     d.display();
   }
   holdPressSwallow();

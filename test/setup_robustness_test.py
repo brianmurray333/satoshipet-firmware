@@ -38,7 +38,7 @@ unpaired_reset = block(ino, '          if (got404 && hadSavedConfigOnBoot')
 assert 'forgetPreviousOwner();' in unpaired_reset and 'showUnpairedNotice(display);' in unpaired_reset
 assert 'pairingCodeForget();' in block(config, 'void clearDeviceConfig()')
 assert 'pairingCodeForget();' in block(ino, '        } else if (fetchGanamosConfig()) {')
-# A hold on "Can't reach Ganamos" opens Wi-Fi setup even though Wi-Fi is up
+# A hold on "No internet" opens Wi-Fi setup even though Wi-Fi is up
 assert 'serverReach.unreachable()' in ino[ino.index('isHoldPress && (!wifiReady()'):][:80]
 
 main = r'''

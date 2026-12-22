@@ -18,7 +18,7 @@ const unsigned long SETUP_PAIR_SLEEP_MS = 600000;
 // SETUP_SLEEP_MS without a press the screen sleeps until a button wakes it.
 void runSetupWelcome(SSD1306Wire &display);
 
-// "Sleeping. Press me to wake" for 3 s, then the screen off and the CPU in
+// "Sleeping / Press to wake" for 3 s, then the screen off and the CPU in
 // light sleep until a button is pressed (then the screen comes back on,
 // cleared). A press during the notice cancels it. The radio must already be
 // off.
@@ -38,12 +38,12 @@ void drawWifiQrScreen(SSD1306Wire &display, const String &apName, bool retry, co
 // The pairing code as a link to Ganamos (QR) with the code in small print.
 // Doesn't call display().
 void drawNoWifiPairingScreen(SSD1306Wire &display);
-// On Wi-Fi but Ganamos never answers: "Can't reach Ganamos, hold to change Wi-Fi"
+// On Wi-Fi but Ganamos never answers: "No internet / Hold: new Wi-Fi"
 void drawNoInternetPairingScreen(SSD1306Wire &display);
 void drawScannedEggScreen(SSD1306Wire &display, unsigned long t);
 void drawPairingQrScreen(SSD1306Wire &display, const String &code);
 
-// "I was unpaired. Ask a grown-up to scan me" (about 4.5 s, blocking)
+// "Unpaired / Grown-up: scan me" (about 4.5 s, blocking)
 void showUnpairedNotice(SSD1306Wire &display);
 
 // The egg wobbles, cracks and its top pops off (about 2.8 s, blocking)
