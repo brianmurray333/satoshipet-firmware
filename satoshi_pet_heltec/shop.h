@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include "HT_SSD1306Wire.h"
+#include "net_worker.h"
 #include "pet_blob.h"
 
 // The Shop menu sells food (pet_blob.cpp) and, after it, hats and

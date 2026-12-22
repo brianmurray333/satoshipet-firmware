@@ -4182,8 +4182,8 @@ static void needFrame(SSD1306Wire &d, unsigned long t, void *ctx) {
     d.drawString(95, 52, "Hold: Jobs");
   } else {
     // No jobs and no parent to ask from here
-    d.drawString(95, 32, "Ask a grown-up");
-    d.drawString(95, 44, "for a job");
+    d.drawString(95, 32, "No jobs yet:");
+    d.drawString(95, 44, "ask a parent");
   }
 }
 
