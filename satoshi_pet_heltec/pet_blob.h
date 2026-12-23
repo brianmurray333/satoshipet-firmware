@@ -71,7 +71,7 @@ int getFoodOptionCount();
 // the food index shown on list row `row`
 int getFoodIndexAtRow(int row);
 int handleLightningGame(SSD1306Wire &display); // Returns happiness increase (0 if failed)
-// Sat Catcher: tap to turn the pet around, catch falling sats, dodge rocks.
+// Sat Catcher: tap to turn the pet around, catch falling sats, dodge skulls.
 // Applies its own happiness reward and leaderboard; returns the reward.
 int handleSatCatcherGame(SSD1306Wire &display);
 
