@@ -2248,7 +2248,7 @@
   }
 
 // The Shop: foods, then this window's monthly items, the starters and
-// anything else owned (shop.cpp), then Back. From the menu and from the
+// anything else owned (shop.cpp), each group cheapest first, then Back. From the menu and from the
 // "New in the Shop!" alert.
 void runShopMenu() {
   shopOpened();   // the menu's Shop sparkle stops until next month's item
@@ -2302,7 +2302,8 @@ void runShopMenu() {
           playMenuSelectTone();
           runFaintedScreen(display);
         } else {
-          int foodCost = getFoodCostByIndex(selectedFood);
+          int food = getFoodIndexAtRow(selectedFood);   // listed cheapest first
+          int foodCost = getFoodCostByIndex(food);
           inFoodMenu = false;
           playMenuSelectToneBlocking();  // Result screen below blocks
           
@@ -2312,9 +2313,9 @@ void runShopMenu() {
           bool hadEnoughCoins = localCoins >= foodCost;
           bool success = false;
           if (hadEnoughCoins) {
-            success = handleFeedPet(selectedFood);
+            success = handleFeedPet(food);
           }
-          renderFeedResult(display, success, selectedFood, hadEnoughCoins);  // animated, ~3.5 s
+          renderFeedResult(display, success, food, hadEnoughCoins);  // animated, ~3.5 s
         }
       }
     }

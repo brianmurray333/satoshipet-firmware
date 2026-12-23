@@ -15,6 +15,7 @@
 #include "shop_icons.h"
 #include "shop_monthly.h"
 #include <Preferences.h>
+#include <utility>
 
 extern bool anyButtonDown();
 extern void playMenuSelectTone();
@@ -49,7 +50,7 @@ static const int MONTHLY_WINDOW = 6;
 
 // ---- where things go on the pet, measured from its first idle frame ----
 
-struct PetAnchors { int w, h, cx, top, eye, neck; };
+struct PetAnchors { int w, h, cx, top, eye, neck, bottom; };
 
 static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
   PetAnchors a;
@@ -73,6 +74,7 @@ static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
   a.h = h;
   a.cx = cx;
   a.top = top;
+  a.bottom = maxy;   // the lowest drawn row (rows under it are blank)
   a.eye = top + (int)roundf((maxy - top) * eyeAt);
   // The owl has a body under its head: neck things go under the head
   a.neck = k == PET_OWL ? top + (int)roundf((maxy - top) * 0.55f) : maxy;
@@ -116,6 +118,34 @@ static void artPosition(const ShopItemArt &art, const PetAnchors &a, int petX, i
   else y = petY + a.neck + art.dy;
 }
 
+// The item's first row with anything in it (a hat's tip)
+static int artFirstRow(const ShopItemArt &art) {
+  int rb = (art.w + 7) >> 3;
+  for (int j = 0; j < art.h; j++)
+    for (int i = 0; i < art.w; i++)
+      if ((pgm_read_byte(art.mask + j * rb + (i >> 3)) >> (i & 7)) & 1) return j;
+  return art.h;
+}
+
+// A tall hat on a tall pet would reach above the screen (the party hat's
+// pom-pom was cut off). The pet then stands lower: into the blank rows under
+// it, and at most 2 px of its feet. Whatever is still too tall sits lower on
+// the head (drawWornItem), so the whole item always shows.
+static const int SHOP_FEET_HIDDEN_MAX = 2;
+static int wornDrop(const ShopItemArt &art, const PetAnchors &a, int petX, int petY) {
+  int x, y;
+  artPosition(art, a, petX, petY, x, y);
+  int over = -(y + artFirstRow(art));
+  if (over <= 0) return 0;
+  return min(over, a.h - 1 - a.bottom + SHOP_FEET_HIDDEN_MAX);
+}
+
+int shopWornDrop(const String &itemId, int petX, int petY) {
+  if (!itemId.length()) return 0;
+  const ShopItemArt *art = artFor(itemId.c_str());
+  return art ? wornDrop(*art, anchorsNow(), petX, petY) : 0;
+}
+
 void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh) {
   extern const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h);
   memset(buf, 0, bw * bh);
@@ -145,6 +175,7 @@ void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {
   if (!art) return;   // an item this firmware can't draw yet
   int x, y;
   artPosition(*art, anchorsNow(), petX, petY, x, y);
+  y = max(y, -artFirstRow(*art));   // never above the screen: lower on the head
   drawArt(d, *art, x, y);
 }
 
@@ -156,7 +187,7 @@ void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {
 void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy) {
   PetAnchors a = anchorsNow();
   int petX = x0 + (64 - a.w) / 2;
-  int petY = 64 - a.h - lift;
+  int petY = 64 - a.h + shopWornDrop(wearing, petX, 64 - a.h) - lift;
   int w, h;
   const uint8_t *f = petStateFrame(state, frame, w, h);
   d.drawXbm(petX + (a.w - w) / 2, petY + a.h - h, w, h, f);   // sad sprites can be a little bigger
@@ -165,19 +196,22 @@ void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &we
   cy = petY + (a.top + a.h) / 2;
 }
 
-// The pet wearing `id` in a 64x64 box at x0: as low as fits a hat on top
+// The pet wearing `id` in a 64x64 box at x0: as low as fits a hat on top (a
+// hat too tall even then: lower still, as on the home screen)
 static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long t) {
   PetAnchors a = anchorsNow();
   const ShopItemArt *art = id ? artFor(id) : nullptr;
   int above = art && art->wear == WEAR_HEAD ? max(0, art->h - 4 - a.top) : 0;
   int petX = x0 + (64 - a.w) / 2;
   int petY = min(64 - a.h, above);
+  if (art && above > 64 - a.h) petY = 64 - a.h + wornDrop(*art, a, petX, 64 - a.h);
   int w, h;
   const uint8_t *f = petStateFrame(0, (t % 3200) > 3000 ? 3 : 0, w, h);   // a blink now and then
   d.drawXbm(petX, petY + a.h - h, w, h, f);
   if (art) {
     int x, y;
     artPosition(*art, a, petX, petY, x, y);
+    y = max(y, -artFirstRow(*art));
     drawArt(d, *art, x, y);
   }
 }
@@ -495,9 +529,23 @@ static int serverPrice(const char *id) {
   return defaultPrice(id);
 }
 
+// What an item costs, for putting the list in order: the server's price, or
+// the built-in one (an owned item no longer sold comes back without a price)
+static int listPrice(const char *id) {
+  int p = serverPrice(id);
+  return p > 0 ? p : defaultPrice(id);
+}
+
+// Cheapest first; items at the same price keep their order (insertion sort)
+static void sortByPrice(const char **ids, int n, int (*price)(const char *)) {
+  for (int i = 1; i < n; i++)
+    for (int j = i; j > 0 && price(ids[j]) < price(ids[j - 1]); j--) std::swap(ids[j], ids[j - 1]);
+}
+
 // ---- the accessories in the Shop list ----
 // This window's monthly items, newest first (this month's, from the check-in,
-// and the five before it), then the starters, then other items the kid owns.
+// and the five before it), then the starters, then other items the kid owns;
+// then put cheapest first (after the foods, which are cheapest first too).
 static const char *listIds[SHOP_ICON_COUNT + MONTHLY_COUNT];
 static int listCount = 0;
 
@@ -517,6 +565,7 @@ static void buildList() {
     if (!has(SHOP_ICONS[i].id) && isOwned(SHOP_ICONS[i].id)) listIds[listCount++] = SHOP_ICONS[i].id;
   for (int i = 0; i < MONTHLY_COUNT; i++)
     if (!has(MONTHLY_ART[i].id) && isOwned(MONTHLY_ART[i].id)) listIds[listCount++] = MONTHLY_ART[i].id;
+  sortByPrice(listIds, listCount, listPrice);
 }
 
 int shopItemCount() {
@@ -549,7 +598,8 @@ void drawShopItemPanel(SSD1306Wire &d, int i, int hop) {
   d.setFont(ArialMT_Plain_10);
   d.setTextAlignment(TEXT_ALIGN_LEFT);
   if (ganamosConfig.wearing == id) {
-    d.drawString(74, 51, "Wearing");
+    // Worn: a hold takes it off (runShopItem), so say so every other moment
+    d.drawString(66, 51, (millis() / 1500) % 2 ? "Hold: take off" : "Wearing");
   } else if (isOwned(id)) {
     d.drawString(74, 51, "Yours");
   } else {
