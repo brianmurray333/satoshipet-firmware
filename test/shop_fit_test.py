@@ -7,6 +7,8 @@ Run: python3 test/shop_fit_test.py (requires clang++ or g++).
 - The Shop lists foods cheapest first, then accessories cheapest first; items
   at the same price keep their order
 - A worn item says a hold takes it off
+- A job card shows the whole title: three lines, a longer one scrolls up by
+  itself (text_scroll.h) and starts over, the reward clear of the dots
 """
 from pathlib import Path
 import shutil, subprocess, tempfile
@@ -40,6 +42,12 @@ assert 'handleFeedPet(food)' in ino and 'int food = getFoodIndexAtRow(selectedFo
 assert '"Hold: take off"' in block(shop, 'void drawShopItemPanel(')
 assert 'doc["itemId"] = nullptr;' in block(shop, 'static void toggleWear(')   # taking it off, as before
 
+# Job cards: the whole title (no ".."), scrolled when longer than 3 lines
+card = block(blob, 'static void drawJobCard(')
+assert 'fitLine' not in card and 'textScrollOffset(extra, JOB_TITLE_LINE, t)' in card
+assert 'drawVerticalLine(126' in card and 'd.drawString(JOB_TITLE_X, 34, amount)' in card
+assert 'drawTwoLines' not in blob
+
 stub_arduino = r'''
 #pragma once
 #include <cstdint>
@@ -57,6 +65,7 @@ typedef std::string String;
 main = r'''
 #include "pet_sprites_simple.h"
 #include "shop_monthly.h"
+#include "text_scroll.h"
 #include <cassert>
 #include <cstdio>
 ''' + block(shop, 'struct PetAnchors') + ';\n' \
@@ -100,6 +109,17 @@ int main() {
   sortByPrice(ids, 5, fakePrice);
   const char *want[] = {"d1", "b1", "a1", "c1", "a2"};
   for (int i = 0; i < 5; i++) assert(strcmp(ids[i], want[i]) == 0);
+  // Scrolling: fits, no scroll; 2 lines too many (22 px): hold, glide, hold, again
+  assert(textScrollOffset(0, 11, 5000) == 0);
+  assert(textScrollOffset(22, 11, 0) == 0 && textScrollOffset(22, 11, 1599) == 0);
+  assert(textScrollOffset(22, 11, 1600 + 700) == 11);           // a line per 0.7 s
+  assert(textScrollOffset(22, 11, 1600 + 1400) == 22 && textScrollOffset(22, 11, 1600 + 1400 + 1599) == 22);
+  assert(textScrollOffset(22, 11, 1600 + 1400 + 1600) == 0);    // back to the top
+  for (unsigned long t = 0, last = 0; t < 4600; t += 60) {      // never past the end, never backwards mid-glide
+    int o = textScrollOffset(22, 11, t);
+    assert(o >= 0 && o <= 22 && (o >= (int)last || o == 0));
+    last = o;
+  }
   puts("shop fit ok");
 }
 '''

@@ -34,6 +34,7 @@ extern bool lastSyncSucceeded;
 #include "shop.h"
 #include "ota_update.h"
 #include "ota_notice_logic.h"
+#include "text_scroll.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -2255,7 +2256,7 @@ static void renderDoneFailed(SSD1306Wire &d) {
 // ---- The Jobs cards ----
 extern void playMenuSelectTone();  // satoshi_pet_heltec.ino
 // One card at a time, like the game menu: each job with the spinning coin,
-// its title on up to two lines and the reward big; then "Ask for more jobs"
+// its whole title (three lines, a longer one scrolls) and the reward big; then "Ask for more jobs"
 // (kids with a linked parent) and Back. A dot per card along the bottom.
 // Tap = next card, hold = pick (a job: "All done?"; Ask: emails the parents).
 
@@ -2266,28 +2267,27 @@ static const unsigned char *jobCardCoin(unsigned long t) {
   return c < 700 ? CELEB_COIN_SHINE[c * CELEB_COIN_SHINE_FRAMES / 700] : CELEB_COIN_SPIN[0];
 }
 
-// Up to two lines at (x, y), wrapped at a space, the second cut with ".."
-static void drawTwoLines(SSD1306Wire &d, int x, int y, int maxW, String rest) {
+// `text` wrapped to lines of maxW px, at spaces (a word too long for a line
+// is split); up to `most` lines into out. Returns how many.
+static int wrapLines(SSD1306Wire &d, String rest, int maxW, String *out, int most) {
+  int n = 0;
   rest.trim();
-  for (int line = 0; line < 2 && rest.length(); line++) {
-    String out;
+  while (rest.length() && n < most) {
     if (d.getStringWidth(rest) <= maxW) {
-      out = rest;
-      rest = "";
-    } else if (line == 1) {
-      out = fitLine(d, rest, maxW);
-      rest = "";
-    } else {
-      int cut = rest.length();
-      while (cut > 1 && d.getStringWidth(rest.substring(0, cut)) > maxW) cut--;
-      int space = rest.lastIndexOf(' ', cut);
-      if (space > 3) cut = space;
-      out = rest.substring(0, cut);
-      rest = rest.substring(cut);
-      rest.trim();
+      out[n++] = rest;
+      break;
     }
-    d.drawString(x, y + line * 11, out);
+    int cut = rest.length();
+    while (cut > 1 && d.getStringWidth(rest.substring(0, cut)) > maxW) cut--;
+    int space = rest.lastIndexOf(' ', cut);
+    if (space > 0) cut = space;
+    out[n] = rest.substring(0, cut);
+    out[n].trim();
+    n++;
+    rest = rest.substring(cut);
+    rest.trim();
   }
+  return n;
 }
 
 // A paper plane k times the usual size, nose at (x, y) (k = 2: doubled lines)
@@ -2304,17 +2304,40 @@ static void drawPlaneK(SSD1306Wire &d, int x, int y, int k) {
   }
 }
 
+// The whole title on up to three lines (rows 0-34); a longer one scrolls up
+// by itself (text_scroll.h), with a thin bar at the right edge showing where
+// it's at. The reward under it, clear of the dots.
+static const int JOB_TITLE_X = 46, JOB_TITLE_W = 81, JOB_TITLE_LINE = 11, JOB_TITLE_BOTTOM = 34;
+static const int JOB_TITLE_MAX_LINES = 12;
+
 static void drawJobCard(SSD1306Wire &d, const Job &job, unsigned long t) {
   d.drawXbm(2, 2, CELEB_COIN_SIZE, CELEB_COIN_SIZE, jobCardCoin(t));
   d.setTextAlignment(TEXT_ALIGN_LEFT);
   d.setFont(ArialMT_Plain_10);
-  drawTwoLines(d, 46, 0, 81, job.title);
+  String lines[JOB_TITLE_MAX_LINES];
+  int n = wrapLines(d, job.title, JOB_TITLE_W, lines, JOB_TITLE_MAX_LINES);
+  if (n > 3) n = wrapLines(d, job.title, JOB_TITLE_W - 4, lines, JOB_TITLE_MAX_LINES);   // room for the bar
+  int extra = max(0, (n - 3) * JOB_TITLE_LINE);
+  int off = textScrollOffset(extra, JOB_TITLE_LINE, t);
+  for (int i = 0; i < n; i++) {
+    int y = i * JOB_TITLE_LINE - off;
+    if (y > -JOB_TITLE_LINE && y <= JOB_TITLE_BOTTOM) d.drawString(JOB_TITLE_X, y, lines[i]);
+  }
+  // Only the title's box shows text: clear what scrolled below it
+  d.setColor(BLACK);
+  d.fillRect(JOB_TITLE_X, JOB_TITLE_BOTTOM + 1, 128 - JOB_TITLE_X, 64 - JOB_TITLE_BOTTOM - 1);
+  d.setColor(WHITE);
+  if (extra > 0) {
+    const int boxH = JOB_TITLE_BOTTOM + 1;
+    int barH = max(4, boxH * 3 / n);
+    d.drawVerticalLine(126, off * (boxH - barH) / extra, barH);
+  }
   String amount = jobSatsText(job.reward);
   d.setFont(ArialMT_Plain_16);
-  d.drawString(46, 24, amount);
+  d.drawString(JOB_TITLE_X, 34, amount);
   int aw = d.getStringWidth(amount);
   d.setFont(ArialMT_Plain_10);
-  if (46 + aw + 3 + d.getStringWidth("sats") <= 128) d.drawString(46 + aw + 3, 29, "sats");
+  if (JOB_TITLE_X + aw + 3 + d.getStringWidth("sats") <= 128) d.drawString(JOB_TITLE_X + aw + 3, 39, "sats");
 }
 
 // "Ask for more jobs": a big paper plane bobbing, a dotted wake behind it
