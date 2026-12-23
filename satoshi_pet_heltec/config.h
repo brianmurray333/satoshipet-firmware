@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include "setup_logic.h"
 #include "net_worker.h"
 
 // Forward declaration to avoid pulling HTTPClient into all includers
@@ -63,7 +64,7 @@ NetRequest *configAddRequest(NetBatch &batch);
 ConfigResult configApplyResponse(const NetRequest &r, uint32_t generationAtSend);
 uint32_t configGenerationNow();
 void netAddIdentity(NetRequest &r);  // X-Device-Id / X-Pairing-Code
-extern bool pairingScanned;  // unpaired: the pet's QR link was opened, setup is under way
+extern PairScanView pairScan;  // unpaired: the pet's QR link was opened, setup is under way
 int getLastHttpCode(); // Get last HTTP response code (0 = connection error, 200 = success, 404 = not found, etc)
 
 struct LeaderboardEntry {
