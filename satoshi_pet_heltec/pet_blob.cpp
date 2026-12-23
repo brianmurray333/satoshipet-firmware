@@ -31,6 +31,8 @@ extern bool lastSyncSucceeded;
 #include "button_handler.h"
 #include "stickers.h"
 #include "shop.h"
+#include "ota_update.h"
+#include "ota_notice_logic.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -108,6 +110,7 @@ const unsigned long NEW_JOB_NOTIFICATION_DURATION = 10000; // "New job!", the ch
 // This one's length (fixed now: long titles wrap instead of scrolling)
 unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
+static bool newJobIsUpgrade = false;   // this "new job" slot is showing "New me!" instead
 int newJobReward = 0;
 
 // Fix rejection notification state
@@ -562,6 +565,7 @@ static unsigned long jobQueueNextAt = 0;
 
 static void showNewJob(const String &title, int reward) {
   showNewJobNotification = true;
+  newJobIsUpgrade = false;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
@@ -726,7 +730,12 @@ static int wrapLines(SSD1306Wire &display, const String &text, int maxW, int max
   return n;
 }
 
+static void renderUpgradeNotice(SSD1306Wire &display);
 void renderNewJobNotification(SSD1306Wire &display) {
+  if (newJobIsUpgrade) {
+    renderUpgradeNotice(display);
+    return;
+  }
   esp_task_wdt_reset();
   unsigned long now = millis();
   unsigned long t = now - newJobNotificationStart;
@@ -1284,6 +1293,201 @@ void showPetConnected(SSD1306Wire &display, const String &petName) {
   }
   digitalWrite(RGB_LED, LOW);
   soundFinish();
+}
+
+// ===== "New me!", after an over-the-air update =====
+// The update restarts the pet quietly (no splash, the screen stays off); this
+// plays afterwards in the new-job slot, with the same rules as a new job: one
+// thing at a time, never over a game, a menu or another alert, it wakes a
+// sleeping screen only outside quiet hours (at night it waits until someone
+// wakes the pet), and a press skips it. About 3.8 s:
+//   0-0.4 s   the kid's pet, sad, on the left
+//   0.4-1.5 s a big magic wand sweeps left to right over the whole pet, its
+//             star leaving a trail of sparkles; as the stick crosses the
+//             pet's middle the pet pops happy (with what it wears) and the
+//             happy tune plays
+//   1.5 s     "New me!" on the right, twinkles around the pet
+//   1.9 s     "Now running" and the version under it
+static const unsigned long UPGRADE_NOTICE_MS = 3800;
+static const unsigned long WAND_FROM = 400, WAND_MS = 1100;
+static const float WAND_COS = 0.342f, WAND_SIN = 0.940f;   // the stick leans 70 degrees
+static const int WAND_LEN = 58;
+static String upgradeVersion;
+static unsigned long upgradeFlipAt = 0;   // when the pet turns happy (0: not worked out yet)
+static bool upgradeChimed = false;
+
+// The star at the wand's tip, u = 0..1 through the sweep: across the screen
+// a fifth of the way down, with a slight arc
+static void wandTip(float u, float &x, float &y) {
+  x = -6 + 96 * u;
+  y = 23 - 2 * sinf(u * PI);
+}
+
+// Where the stick (which starts just under the star and runs down-left) is at height y
+static float wandStickXAt(float u, float y) {
+  float tx, ty;
+  wandTip(u, tx, ty);
+  float sx = tx - 7 * WAND_COS, sy = ty + 7 * WAND_SIN;
+  return sx - (y - sy) * WAND_COS / WAND_SIN;
+}
+
+// When the stick crosses the pet's middle
+static unsigned long wandCrossesAt(int cx, int cy) {
+  for (unsigned long t = 0; t <= WAND_MS; t += 10)
+    if (wandStickXAt(t / (float)WAND_MS, cy) >= cx) return WAND_FROM + t;
+  return WAND_FROM + WAND_MS;
+}
+
+// The wand, with a dark outline cleared around it so it shows over the lit pet
+static void drawWand(SSD1306Wire &d, float tx, float ty, unsigned long t) {
+  int x = (int)lroundf(tx), y = (int)lroundf(ty);
+  int sx = (int)lroundf(tx - 7 * WAND_COS), sy = (int)lroundf(ty + 7 * WAND_SIN);
+  int ex = (int)lroundf(tx - (7 + WAND_LEN) * WAND_COS), ey = (int)lroundf(ty + (7 + WAND_LEN) * WAND_SIN);
+  d.setColor(BLACK);
+  for (int w = -3; w <= 3; w++) d.drawLine(sx + w, sy, ex + w, ey);
+  d.fillCircle(x, y, 7);
+  d.fillRect(x - 11, y - 2, 23, 5);
+  d.fillRect(x - 2, y - 11, 5, 23);
+  d.setColor(WHITE);
+  for (int w = -2; w <= 2; w++) d.drawLine(sx + w, sy, ex + w, ey);
+  // Five dark notches along the stick
+  d.setColor(BLACK);
+  for (int k = 0; k < 5; k++) {
+    float along = 14 + k * 9;
+    d.fillRect((int)lroundf(sx - along * WAND_COS) - 1, (int)lroundf(sy + along * WAND_SIN) - 1, 3, 2);
+  }
+  d.setColor(WHITE);
+  // The star: four arms 3 px thick, little rays on the diagonals, a round
+  // middle; it pulses a pixel
+  int r = 9 + (int)((t / 120) % 2);
+  d.fillRect(x - r, y - 1, 2 * r + 1, 3);
+  d.fillRect(x - 1, y - r, 3, 2 * r + 1);
+  for (int k = 1; k <= 5; k++) {
+    d.setPixel(x + k, y + k);
+    d.setPixel(x - k, y - k);
+    d.setPixel(x + k, y - k);
+    d.setPixel(x - k, y + k);
+  }
+  d.fillCircle(x, y, 3);
+}
+
+extern void drawTwinkle(SSD1306Wire &d, int x, int y, int size);   // the .ino's boot twinkle
+
+static void renderUpgradeNotice(SSD1306Wire &display) {
+  esp_task_wdt_reset();
+  unsigned long t = millis() - newJobNotificationStart;
+  digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
+
+  // About 25 frames a second, only when the frame changes
+  long step = (long)(t / 40);
+  if (step == lastNewJobStepDrawn) return;
+  lastNewJobStepDrawn = step;
+  display.clear();
+
+  // The pet: sad until the wand reaches it, then a little pop and happy, its
+  // idle gestures (a wink, a sparkle) once, then its usual look
+  bool happy = upgradeFlipAt && t >= upgradeFlipAt;
+  int state = ANIM_SAD, frame = petStateFrameCount(ANIM_SAD) - 1, lift = 0;
+  if (happy) {
+    unsigned long g = t - upgradeFlipAt;
+    state = ANIM_DEFAULT;
+    frame = 0;
+    if (g < 220) lift = (int)lroundf(3 * sinf(g / 220.0f * PI));
+    int frames = petStateFrameCount(ANIM_DEFAULT);
+    if (g >= 220 && frames > 1) {
+      int k = 1 + (int)((g - 220) / 220);
+      if (k < frames) frame = k;
+    }
+    if (!upgradeChimed) {
+      upgradeChimed = true;
+      soundPlay(PET_CONNECTED_TUNE, (uint8_t)(sizeof(PET_CONNECTED_TUNE) / sizeof(PET_CONNECTED_TUNE[0])));  // muted in quiet hours
+    }
+  }
+  int cx, cy;
+  drawPetInBox(display, -2, state, frame, ganamosConfig.wearing, lift, cx, cy);
+  if (!upgradeFlipAt) upgradeFlipAt = wandCrossesAt(cx, cy);
+
+  // The wand, with the sparkles its star leaves falling along where the stick passed
+  if (t >= WAND_FROM && t < WAND_FROM + WAND_MS + 7 * 50) {
+    for (int k = 1; k <= 7; k++) {
+      long tk = (long)t - (long)WAND_FROM - k * 50;
+      if (tk <= 0 || tk >= (long)WAND_MS || (k + t / 90) % 2 == 0) continue;
+      float ax, ay;
+      wandTip(tk / (float)WAND_MS, ax, ay);
+      drawTwinkle(display, (int)lroundf(ax) - k % 3, (int)lroundf(ay) + 6 + k * 4, k < 3 ? 3 : 2);
+    }
+    if (t < WAND_FROM + WAND_MS) {
+      float tx, ty;
+      wandTip((t - WAND_FROM) / (float)WAND_MS, tx, ty);
+      drawWand(display, tx, ty, t);
+    }
+  }
+
+  // Twinkles around the pet once it's happy
+  if (happy) {
+    static const int8_t SPOTS[6][2] = {{5, 6}, {22, 3}, {40, 5}, {57, 10}, {2, 28}, {58, 32}};
+    for (int i = 0; i < 6; i++) {
+      int ph = (int)((t / 160 + i * 2) % 6);
+      if (ph < 4) drawTwinkle(display, SPOTS[i][0], SPOTS[i][1], (ph < 2 ? ph + 1 : 4 - ph) + 1);
+    }
+  }
+
+  // The words on the right (each fits: "New me!" is 63 px wide, "Now
+  // running" 58, centred on x 94, so x 62 to 126, clear of the pet)
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (t >= 1500) {
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(94, t < 1700 ? 4 - (int)(1700 - t) / 70 : 4, "New me!");   // pops in a touch high
+  }
+  if (t >= 1900) {
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(94, 28, "Now running");
+    display.drawString(94, 40, "v" + upgradeVersion);
+  }
+  display.display();
+}
+
+bool upgradeNoticeOnScreen() {
+  return showNewJobNotification && newJobIsUpgrade;
+}
+
+void serviceUpgradeNotice(bool screenBusy) {
+  static bool checked = false, pending = false;
+  if (!checked) {
+    checked = true;
+    pending = otaUpgradeNotice(upgradeVersion);
+  }
+  if (!pending) return;
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  UpgradeNoticeGate g;
+  g.paired = isPaired;
+  g.setupOrIntro = onboardingStep > 0;
+  g.inMenu = inMenuMode;
+  g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
+                 jobQueueCount > 0 || morningPending || creditQueueCount > 0;
+  g.screenBusy = screenBusy;
+  g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
+  g.screenAsleep = isDisplayOff || isScreensaverActive;
+  g.quietHours = isQuietHours();
+  g.clockSet = time(nullptr) >= 1600000000;
+  if (!upgradeNoticeMayShow(g)) return;
+
+  pending = false;
+  otaUpgradeNoticeShown();   // once only, even if a press skips it
+  showNewJobNotification = true;
+  newJobIsUpgrade = true;
+  newJobNotificationStart = millis();
+  lastNewJobStepDrawn = -1;
+  newJobDuration = UPGRADE_NOTICE_MS;
+  upgradeFlipAt = 0;
+  upgradeChimed = false;
+  Serial.println("✨ New me! Now running v" + upgradeVersion);
+  wakeForNotification();
 }
 
 void initPet(String petType) {

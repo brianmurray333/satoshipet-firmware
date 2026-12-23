@@ -14,6 +14,9 @@
 // The worn item (a catalog id, "" for none) on the current pet, whose
 // default-frame box has its top-left corner at (petX, petY)
 void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY);
+// The pet in a 64x64 box at x0 on the bottom edge (state: a PetAnimationState;
+// what it wears shows on the idle one); lift raises it. cx, cy: its middle.
+void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy);
 
 // A pet of any kind wearing a shop item (or none), drawn into buf (bw x bh
 // bytes, 1 = on): centred, standing on the bottom row (the versus screen)

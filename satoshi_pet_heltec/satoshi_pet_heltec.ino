@@ -1066,7 +1066,8 @@
   }
 
   // A twinkle: a plus that grows and shrinks; glints on the diagonals at full size
-  static void drawTwinkle(SSD1306Wire &d, int x, int y, int size) {
+  // (also used by "New me!" in pet_blob.cpp)
+  void drawTwinkle(SSD1306Wire &d, int x, int y, int size) {
     if (size <= 0) return;
     if (size == 1) { d.setPixel(x, y); return; }
     d.drawHorizontalLine(x - size + 1, y, 2 * size - 1);
@@ -1225,94 +1226,6 @@
     Serial.println(F("🐕 Watchdog re-enabled"));
   }
 
-  // Boot: the Ganamos logo with twinkles, then "Fix your community", then a
-  // spinning coin with "Earn bitcoin". About 6 s, the same as before.
-  // After an over-the-air update: a refresh ring spins, closes into a circle
-  // and a check draws in, sparks burst from it, and "Updated!" slides in with
-  // the version under it, among twinkles. About 3 s, at boot.
-  void playUpdatedScreen(SSD1306Wire &d, const String &version) {
-    const int cx = 22, cy = 32, r = 15;
-    const unsigned long SPIN_MS = 900, CLOSE_MS = 250, CHECK_MS = 350, TOTAL_MS = 3200;
-    static const int8_t TEXT_SPARKS[][2] = {{46, 6}, {124, 9}, {48, 57}, {122, 55}, {84, 62}};
-    String line2 = "Version " + version;
-    unsigned long start = millis();
-    for (;;) {
-      unsigned long t = millis() - start;
-      if (t >= TOTAL_MS) break;
-      d.clear();
-
-      // The ring: a spinning arc with an arrowhead, then it closes all round
-      float head, sweep;
-      if (t < SPIN_MS) {
-        head = t * 0.9f;                          // degrees, a little over two turns
-        sweep = 270;
-      } else {
-        head = SPIN_MS * 0.9f;
-        sweep = 270 + 90 * min(1.0f, (t - SPIN_MS) / (float)CLOSE_MS);
-      }
-      for (float a = head - sweep; a <= head; a += 3) {
-        float rad = a * 0.0174533f;
-        for (int rr = r - 1; rr <= r; rr++) d.setPixel(cx + (int)lroundf(rr * cosf(rad)), cy + (int)lroundf(rr * sinf(rad)));
-      }
-      if (sweep < 330) {
-        // arrowhead at the leading end, pointing the way it turns
-        float rad = head * 0.0174533f;
-        float ex = cx + (r - 0.5f) * cosf(rad), ey = cy + (r - 0.5f) * sinf(rad);
-        float tx = -sinf(rad), ty = cosf(rad), nx = cosf(rad), ny = sinf(rad);
-        int px = (int)lroundf(ex + 4 * tx), py = (int)lroundf(ey + 4 * ty);
-        for (float k = -3.5f; k <= 3.5f; k += 0.5f) d.drawLine(px, py, (int)lroundf(ex + k * nx), (int)lroundf(ey + k * ny));
-      }
-
-      // Closed: the ring fills in with a little pop, and a bold check is
-      // cut out of it
-      unsigned long checkAt = SPIN_MS + CLOSE_MS;
-      if (t >= checkAt) {
-        unsigned long u = t - checkAt;
-        int pop = u < 80 ? 2 : u < 160 ? 1 : 0;
-        d.fillCircle(cx, cy, r + pop);
-        float f = min(1.0f, u / (float)CHECK_MS);
-        const int x0 = cx - 8, y0 = cy, x1 = cx - 3, y1 = cy + 6, x2 = cx + 8, y2 = cy - 6;
-        float f1 = min(1.0f, f * 2.2f), f2 = max(0.0f, (f - 0.45f) / 0.55f);
-        d.setColor(BLACK);
-        for (int w = -1; w <= 1; w++) {
-          d.drawLine(x0, y0 + w, x0 + (int)lroundf((x1 - x0) * f1), y0 + w + (int)lroundf((y1 - y0) * f1));
-          if (f2 > 0) d.drawLine(x1, y1 + w, x1 + (int)lroundf((x2 - x1) * f2), y1 + w + (int)lroundf((y2 - y1) * f2));
-        }
-        d.setColor(WHITE);
-      }
-
-      // Sparks burst out from the ring as the check lands
-      unsigned long burstAt = SPIN_MS + CLOSE_MS + 60;
-      if (t >= burstAt && t < burstAt + 650) {
-        unsigned long u = t - burstAt;
-        float dist = r + 5 + u / 40.0f;
-        int size = u < 200 ? 3 : u < 400 ? 2 : 1;
-        for (int k = 0; k < 8; k++) {
-          float rad = (k * 45 + 22.5f) * 0.0174533f;
-          drawTwinkle(d, cx + (int)lroundf(dist * cosf(rad)), cy + (int)lroundf(dist * sinf(rad)), size);
-        }
-      }
-
-      // "Updated!" slides in from the right, the version fades in under it
-      d.setTextAlignment(TEXT_ALIGN_CENTER);
-      if (t >= 200) {
-        unsigned long u = t - 200;
-        int x = u < 300 ? 86 + (int)(300 - u) / 6 : 86;
-        d.setFont(ArialMT_Plain_16);
-        d.drawString(x, 12, "Updated!");
-      }
-      if (t >= 650) {
-        d.setFont(ArialMT_Plain_10);
-        d.drawString(86, 36, line2);
-      }
-      if (t >= 400) drawBootTwinkles(d, t, TEXT_SPARKS, sizeof(TEXT_SPARKS) / sizeof(TEXT_SPARKS[0]));
-
-      d.display();
-      delay(30);
-      yield();
-    }
-  }
-
   // The spinning coin, then "Earn" / "bitcoin" beside it (u: ms into this
   // part, t: ms since the splash began, for the twinkles)
   static unsigned long bootSplashEndedAt = 0;
@@ -1329,6 +1242,8 @@
     drawBootTwinkles(d, t, COIN_SPARKS, 4);
   }
 
+  // Boot: the Ganamos logo with twinkles, then "Fix your community", then a
+  // spinning coin with "Earn bitcoin". About 6 s, the same as before.
   void playBootSplash(SSD1306Wire &d) {
     static const int8_t LOGO_SPARKS[][2] = {
       {6, 8}, {28, 4}, {50, 12}, {74, 5}, {98, 11}, {121, 6},
@@ -1711,24 +1626,30 @@
     // DISABLED: Watchdog registration causing boot loop
     // esp_task_wdt_add(NULL); // Add loop() task to watchdog
     
-    VextON();
-    delay(100);
+    // Just installed an update (the pet restarted itself while asleep): start
+    // quietly, with no splash and the screen left off, and carry on as a
+    // sleeping pet. "New me!" shows later, like a new job (serviceUpgradeNotice).
+    // Any other start (power on, a crash, a brown-out) shows the splash.
+    bool quietBoot = otaQuietBoot();
+    if (quietBoot) {
+      Serial.println(F("Quiet start after an update: the screen stays off"));
+      // The screen's power stays off; init only readies the library (its
+      // commands reach nothing, and waking the pet inits the screen again)
+      pinMode(Vext, OUTPUT);
+      digitalWrite(Vext, HIGH);
+      display.init();
+    } else {
+      VextON();
+      delay(100);
 
-    display.init();
-    setOLEDContrast(NORMAL_BRIGHTNESS);  // Setup and pairing screens at full brightness
-  #ifdef DEBUG_LOGGING
-    Serial.println(F("Display initialized"));
-  #endif
-    
-    // Splash: the logo with twinkles, "Fix your community", a spinning coin
-    playBootSplash(display);
-    bool showedUpdated = false;
-    {
-      String updatedTo;
-      if (otaJustUpdated(updatedTo)) {
-        playUpdatedScreen(display, updatedTo);
-        showedUpdated = true;
-      }
+      display.init();
+      setOLEDContrast(NORMAL_BRIGHTNESS);  // Setup and pairing screens at full brightness
+    #ifdef DEBUG_LOGGING
+      Serial.println(F("Display initialized"));
+    #endif
+
+      // Splash: the logo with twinkles, "Fix your community", a spinning coin
+      playBootSplash(display);
     }
     
     display.setFont(ArialMT_Plain_10);
@@ -1765,6 +1686,13 @@
     if (!hadSavedConfigOnBoot) {
       // ===== UNPAIRED DEVICE: WiFi setup is REQUIRED before pairing =====
       Serial.println(F("No saved config - WiFi setup required for pairing"));
+      if (quietBoot) {  // setup needs the screen after all
+        quietBoot = false;
+        VextON();
+        delay(100);
+        display.init();
+        setOLEDContrast(NORMAL_BRIGHTNESS);
+      }
       // The buttons work from here on (the welcome and the setup screens)
       initButtons();
       debounceInit(dbPrg, BUTTON_PIN_PRG);
@@ -1829,8 +1757,8 @@
       while (wifiConnecting) {
         wifiService();
         // The splash's coin keeps spinning meanwhile (a full scan can take
-        // several seconds); after an update the "Updated!" screen just stays
-        if (!showedUpdated) bootSplashTick(display);
+        // several seconds); a quiet start leaves the screen off
+        if (!quietBoot) bootSplashTick(display);
         delay(10);
       }
       
@@ -1915,8 +1843,16 @@
     
     // Initialize lastButtonPress to prevent immediate screensaver activation
     lastButtonPress = millis();
-    setOLEDContrast(NORMAL_BRIGHTNESS); // Start at full brightness (direct I2C command)
-    display.setContrast(NORMAL_BRIGHTNESS); // Also try library method
+    if (quietBoot && isPaired) {
+      // Asleep, as before the update: a press wakes it as usual. Check in
+      // straight away (a successful sync proves the new firmware good).
+      isDisplayOff = isScreensaverActive = true;
+      isBitcoinFactsActive = false;
+      syncRequested = true;
+    } else {
+      setOLEDContrast(NORMAL_BRIGHTNESS); // Start at full brightness (direct I2C command)
+      display.setContrast(NORMAL_BRIGHTNESS); // Also try library method
+    }
     
       // Register main loop task with watchdog (15 second timeout)
     // Configure watchdog with 15 second timeout
@@ -2362,6 +2298,9 @@ void runShopMenu() {
     soundUpdate();
     serviceNewJobQueue();  // announce queued jobs one at a time
     serviceCreditQueue();  // then payments that arrived, one at a time
+    // "New me!" after an update: only on the plain home screen or asleep
+    serviceUpgradeNotice(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
+                         isLowBatteryWarningActive || petWarning || showRejection);
     // This month's new shop item, once: a press opens the Shop
     if (shopAlertPending() && shopAlertAllowed()) {
       wakeForNotification();
@@ -2767,7 +2706,8 @@ void runShopMenu() {
           }
         } else if (showNewJobNotification) {
           // New job notification takes priority (animated)
-          if (renderDue(renderKey(SCREEN_NEW_JOB, 0), now, ANIMATED_FRAME_MS)) {
+          // ("New me!" moves its wand at about 25 frames a second)
+          if (renderDue(renderKey(SCREEN_NEW_JOB, 0), now, upgradeNoticeOnScreen() ? 40 : ANIMATED_FRAME_MS)) {
             renderNewJobNotification(display);
           }
         } else if (showRejection) {

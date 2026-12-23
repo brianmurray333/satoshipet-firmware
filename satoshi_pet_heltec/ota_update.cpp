@@ -2,12 +2,14 @@
 #include "ota_pubkey.h"
 #include "version.h"
 #include "config.h"
+#include "ota_notice_logic.h"
 
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 // Crypto: the legacy mbedtls API where the core still has it (arduino-esp32
@@ -59,7 +61,8 @@ static unsigned long s_retryAt = 0;  // after a failure, wait before trying agai
 
 // ----- after an update -----
 static bool s_pendingProof = false;  // running a new version that hasn't synced yet
-static String s_justUpdated;
+static bool s_quietBoot = false;   // first start after installing: no splash, screen off
+static String s_notice;            // "New me!" still to show (its version), or empty
 
 static bool hexEquals(const uint8_t *hash, const String &hex) {
   if (hex.length() != 64) return false;
@@ -281,7 +284,11 @@ void otaBegin() {
   if (p.getBool("pending", false)) {
     uint8_t tries = p.getUChar("tries", 0) + 1;
     p.putUChar("tries", tries);
-    if (tries == 1) s_justUpdated = FIRMWARE_VERSION;
+    // The first start of the new firmware: "New me!" is saved now (a restart
+    // before it shows doesn't lose it), and a restart the old firmware did
+    // to install it starts quietly
+    if (tries == 1) p.putString("notice", FIRMWARE_VERSION);
+    s_quietBoot = otaBootIsQuiet(true, tries, esp_reset_reason() == ESP_RST_SW);
     if (tries > OTA_MAX_TRIES) {
       // The new firmware keeps failing: back to the one it replaced, and
       // never take this version again
@@ -299,8 +306,13 @@ void otaBegin() {
       return;
     }
     s_pendingProof = true;
-    Serial.printf("OTA: running %s, start %u of %d before it's proven\n", FIRMWARE_VERSION, tries, OTA_MAX_TRIES);
+    Serial.printf("OTA: running %s, start %u of %d before it's proven%s\n", FIRMWARE_VERSION, tries, OTA_MAX_TRIES,
+                  s_quietBoot ? " (quiet start)" : "");
   }
+  // "New me!" waiting from an earlier start; one for another version is dropped
+  String notice = p.getString("notice", "");
+  if (otaNoticeIsFor(notice.c_str(), FIRMWARE_VERSION)) s_notice = notice;
+  else if (notice.length()) p.remove("notice");
   p.end();
 }
 
@@ -316,11 +328,24 @@ void otaMarkHealthy() {
   Serial.printf("OTA: %s confirmed good\n", FIRMWARE_VERSION);
 }
 
-bool otaJustUpdated(String &version) {
-  if (!s_justUpdated.length()) return false;
-  version = s_justUpdated;
-  s_justUpdated = String();
+bool otaQuietBoot() {
+  return s_quietBoot;
+}
+
+bool otaUpgradeNotice(String &version) {
+  if (!s_notice.length()) return false;
+  version = s_notice;
   return true;
+}
+
+void otaUpgradeNoticeShown() {
+  if (!s_notice.length()) return;
+  s_notice = String();
+  Preferences p;
+  if (p.begin(OTA_NS, false)) {
+    p.remove("notice");
+    p.end();
+  }
 }
 
 void otaOffer(JsonObjectConst fw) {
