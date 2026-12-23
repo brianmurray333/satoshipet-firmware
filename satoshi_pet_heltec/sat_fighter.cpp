@@ -3,8 +3,9 @@
 //
 // Your pet (wearing its shop item) stands on the left, the computer's pet on
 // the right, facing each other. Tap: shoot a sat. Hold: jump. Best of 3
-// rounds, 3 hearts each. Score: the hearts you had left in each round you
-// won, plus 3 for winning the match (0 to 9).
+// rounds, 3 hearts each. A run is matches one after another: the score is
+// the win streak (matches won in a row); the first match lost ends the run.
+// One game coin a run. The computer gets a little sharper with each match won.
 //
 // The pets are drawn at full size with what they wear (shop.cpp), then
 // shrunk 2.5x by OR-ing blocks of pixels so thin lines survive (as on the
@@ -160,35 +161,32 @@ static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], uns
   d.display();
 }
 
-// Plays one match; returns the score
-static int satFighterRun(SSD1306Wire &d) {
-  Serial.println(F("Starting Sat Fighter"));
+// A short card between matches ("Streak: 2") and after the last one; a
+// press after half a second skips it
+static void streakCard(SSD1306Wire &d, int streak, const char *top, unsigned long ms) {
   d.clear();
   d.setTextAlignment(TEXT_ALIGN_CENTER);
-  d.setFont(ArialMT_Plain_16);
-  d.drawString(64, 4, "Sat Fighter");
   d.setFont(ArialMT_Plain_10);
-  d.drawString(64, 26, "Tap: shoot   Hold: jump");
-  d.drawString(64, 39, "Best of 3");
+  d.drawString(64, 6, top);
+  d.setFont(ArialMT_Plain_24);
+  d.drawString(64, 22, "Streak: " + String(streak));
   d.display();
-
-  // Your pet with what it wears; the computer's is another kind, plain
-  static SfPic pics[2];
-  PetKind mine = petKindNow();
-  PetKind theirs = mine == PET_CAT ? PET_DOG : PET_CAT;
-  bool ok = makePic(mine, ganamosConfig.wearing.c_str(), pics[0]) && makePic(theirs, "", pics[1]);
-  for (unsigned long t = millis(); millis() - t < 2000;) {
+  bool armed = !anyButtonDown();
+  for (unsigned long st = millis(); millis() - st < ms;) {
     esp_task_wdt_reset();
     soundUpdate();
+    bool down = anyButtonDown();
+    if (!down) armed = true;
+    else if (armed && millis() - st > 500) break;
     delay(20);
   }
-  if (!ok) {
-    Serial.println(F("Sat Fighter: no memory for the pets"));
-    return 0;
-  }
+  while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+}
 
+// Plays one match; true if you won it
+static bool satFighterMatch(SSD1306Wire &d, const SfPic pics[2], uint16_t streak) {
   SfState s;
-  sfSetup(s, gameDifficulty(), esp_random());
+  sfSetupSkill(s, sfSkillForRun(gameDifficulty(), streak), esp_random());   // sharper with each win
   DebouncedButton bExt, bPrg;
   debounceInit(bExt, BUTTON_PIN_EXTERNAL);
   debounceInit(bPrg, BUTTON_PIN_PRG);
@@ -260,9 +258,44 @@ static int satFighterRun(SSD1306Wire &d) {
     soundUpdate();
     delay(10);
   }
-  int score = sfScore(s, 0);
-  Serial.printf("Sat Fighter over: rounds %d-%d, score %d\n", s.pet[0].rounds, s.pet[1].rounds, score);
-  return score;
+  Serial.printf("Sat Fighter match: rounds %d-%d\n", s.pet[0].rounds, s.pet[1].rounds);
+  return s.matchWinner == 0;
+}
+
+// One run: matches until one is lost; returns the streak
+static int satFighterRun(SSD1306Wire &d) {
+  Serial.println(F("Starting Sat Fighter"));
+  d.clear();
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_16);
+  d.drawString(64, 4, "Sat Fighter");
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(64, 26, "Tap: shoot   Hold: jump");
+  d.drawString(64, 39, "Win in a row!");
+  d.display();
+
+  // Your pet with what it wears; the computer's is another kind, plain
+  static SfPic pics[2];
+  PetKind mine = petKindNow();
+  PetKind theirs = mine == PET_CAT ? PET_DOG : PET_CAT;
+  bool ok = makePic(mine, ganamosConfig.wearing.c_str(), pics[0]) && makePic(theirs, "", pics[1]);
+  for (unsigned long t = millis(); millis() - t < 2000;) {
+    esp_task_wdt_reset();
+    soundUpdate();
+    delay(20);
+  }
+  if (!ok) {
+    Serial.println(F("Sat Fighter: no memory for the pets"));
+    return 0;
+  }
+  SfRun run;
+  while (!run.over) {
+    sfRunNoteMatch(run, satFighterMatch(d, pics, run.streak));
+    if (!run.over) streakCard(d, run.streak, "Next match!", 2200);
+  }
+  streakCard(d, run.streak, "Run over", 1800);
+  Serial.printf("Sat Fighter run over: streak %d\n", run.streak);
+  return run.streak;
 }
 
 int handleSatFighterGame(SSD1306Wire &display) {

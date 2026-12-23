@@ -8,7 +8,9 @@ in a comment ('#' = lit), so the website can copy the pixels.
   Pong:        a court with a wall top and bottom, a dotted net, a paddle
                each side and the ball going back and forth (8 frames)
   Sat Fighter: a pet shooting a sat to the right, a lightning bolt above
-               (6 frames)
+               (6 frames). A placeholder until a pet-style design is picked:
+               replace fighter_frame() (any frame count, 28x28) and rerun;
+               the firmware only uses SATFIGHTER_ICON / SATFIGHTER_ICON_FRAMES.
   Power-ups:   a lightning bolt and a shield
 
 Run: python3 tools/game_icons_gen.py [preview.png]"""
@@ -190,8 +192,8 @@ if __name__ == '__main__':
         f.write(f'// Pong: {len(pong)} frames, ~120 ms each. Frame 0:\n{ascii(pong[0])}\n')
         f.write('#define PONG_ICON_FRAMES 8\n')
         f.write(carray('PONG_ICON', pong, W, H) + '\n')
-        f.write(f'// Sat Fighter: {len(fighter)} frames, ~110 ms each. Frame 2:\n{ascii(fighter[2])}\n')
-        f.write('#define SATFIGHTER_ICON_FRAMES 6\n')
+        f.write(f'// Sat Fighter (placeholder design): {len(fighter)} frames, ~110 ms each. Frame 2:\n{ascii(fighter[2])}\n')
+        f.write(f'#define SATFIGHTER_ICON_FRAMES {len(fighter)}\n')
         f.write(carray('SATFIGHTER_ICON', fighter, W, H) + '\n')
         f.write(f'// Lightning bolt power-up:\n{ascii(bolt)}\n')
         f.write('static const unsigned char SF_BOLT_ICON[] PROGMEM = {' + ', '.join(f'0x{v:02x}' for v in xbm(bolt)) + '};\n')

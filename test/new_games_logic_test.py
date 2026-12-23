@@ -13,8 +13,9 @@ sat_fighter_logic.h
 - the jump arc; the cooldown; shots that meet cancel (a big one wins); a hit
   costs a heart, then a short blink with no damage; the shield blocks one hit;
   a jump clears a ground shot; a power-up is only caught by jumping
-- best of 3 with 3 hearts; the score (hearts left in won rounds + 3 for the
-  match); the computer dodges more on Hard than on Easy
+- best of 3 with 3 hearts; the score is the win streak (a loss ends the
+  run, and the computer sharpens with each win); it dodges more on Hard
+  than on Easy
 - a tap vs a hold on the button
 """
 from pathlib import Path
@@ -350,28 +351,40 @@ static void sfMatch(uint8_t lvl, uint32_t seed, int shootEvery, int *score, int 
     frames++;
   }
   assert(s.phase == SF_MATCH_OVER);
-  *score = sfScore(s, 0);
+  *score = s.pet[0].rounds;
   *winner = s.matchWinner;
   assert(s.round <= 3);
   assert(s.pet[s.matchWinner].rounds == SF_ROUNDS_TO_WIN);
-  assert(*score >= 0 && *score <= 2 * SF_HEARTS + SF_MATCH_WIN_POINTS);
 }
 
 static void sfMatchesAndDifficulty() {
-  // Never shooting: the computer wins 2-0, score 0
+  // Never shooting: the computer wins 2-0
   int score, winner, cpuHits, shots;
   sfMatch(1, 5, 0, &score, &winner, &cpuHits, &shots);
   assert(winner == 1 && score == 0);
 
-  // Score: hearts left in the rounds won, plus 3 for the match
-  SfState s;
-  sfSetup(s, 1, 1);
-  s.pet[0].heartsInWins = 5;
-  s.pet[0].rounds = 2;
-  s.matchWinner = 0;
-  assert(sfScore(s, 0) == 8);
-  s.matchWinner = 1;
-  assert(sfScore(s, 0) == 5);
+  // Score: the win streak. Each match won adds 1; the first loss ends the
+  // run, and nothing after it counts
+  SfRun run;
+  sfRunNoteMatch(run, true);
+  sfRunNoteMatch(run, true);
+  assert(run.streak == 2 && !run.over);
+  sfRunNoteMatch(run, false);
+  assert(run.streak == 2 && run.over);
+  sfRunNoteMatch(run, true);
+  assert(run.streak == 2);
+  SfRun none;
+  sfRunNoteMatch(none, false);
+  assert(none.streak == 0 && none.over);
+  // The computer sharpens with the streak, up to 10 wins, within bounds
+  for (uint8_t lvl = 0; lvl < 3; lvl++) {
+    SfSkill a = sfSkillForRun(lvl, 0), b = sfSkillForRun(lvl, 5), c = sfSkillForRun(lvl, 10), d = sfSkillForRun(lvl, 500);
+    SfSkill base = sfSkillFor(lvl);
+    assert(a.reactFrames == base.reactFrames && a.dodgePct == base.dodgePct);
+    assert(b.reactFrames <= a.reactFrames && b.dodgePct >= a.dodgePct && c.dodgePct >= b.dodgePct);
+    assert(c.reactFrames == d.reactFrames && c.dodgePct == d.dodgePct);
+    assert(d.reactFrames >= 5 && d.dodgePct <= 95 && d.fireGapMax > d.fireGapMin && d.fireGapMin >= 16);
+  }
 
   // Easy lets more of the player's sats through than Hard
   float rate[3];
