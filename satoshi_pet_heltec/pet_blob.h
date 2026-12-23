@@ -110,6 +110,7 @@ void serviceCreditQueue();
 void serviceUpgradeNotice(bool screenBusy);
 bool upgradeNoticeOnScreen();
 bool shopAlertAllowed();   // "New in the Shop!" may play now (shop.h)
+bool newGameAlertAllowed(bool screenBusy);   // "New game!" may play now (released_games.h)
 // "Good morning": jobs posted overnight that are still open (count, sats)
 void triggerMorningSummary(int count, long sats);
 void renderMorningSummary(SSD1306Wire &display);

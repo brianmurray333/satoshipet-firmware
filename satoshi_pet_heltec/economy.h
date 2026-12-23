@@ -26,9 +26,12 @@ struct PendingSpend {
   uint8_t reserved[2];
 };
 
-// Pet games; each has its own leaderboard on the server.
-enum PetGame : uint8_t { GAME_FLAPPY = 0, GAME_PICKLEBALL = 1, GAME_SATCATCHER = 2 };
-// Name the server uses for a game ("flappy", "pickleball", "satcatcher").
+// Pet games; each has its own leaderboard on the server. Pong and Sat Fighter
+// are solo only for now, and hidden until the server releases them
+// (released_games.h).
+enum PetGame : uint8_t { GAME_FLAPPY = 0, GAME_PICKLEBALL = 1, GAME_SATCATCHER = 2, GAME_PONG = 3, GAME_SATFIGHTER = 4 };
+// Name the server uses for a game ("flappy", "pickleball", "satcatcher",
+// "pong", "satfighter").
 const char* petGameApiName(uint8_t game);
 
 // 24 bytes per entry (was 52).

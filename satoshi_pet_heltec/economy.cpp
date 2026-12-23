@@ -666,6 +666,8 @@ const char* petGameApiName(uint8_t game) {
   switch (game) {
     case GAME_PICKLEBALL: return "pickleball";
     case GAME_SATCATCHER: return "satcatcher";
+    case GAME_PONG: return "pong";
+    case GAME_SATFIGHTER: return "satfighter";
     default: return "flappy";
   }
 }

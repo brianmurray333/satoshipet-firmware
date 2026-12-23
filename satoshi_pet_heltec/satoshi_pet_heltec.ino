@@ -25,6 +25,8 @@
 #include "version.h"
 #include "known_networks.h"
 #include "setup_logic.h"
+#include "released_games.h"
+#include "new_games.h"
   #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
@@ -2350,6 +2352,16 @@ void runShopMenu() {
       invalidateRender();
       renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
     }
+    // A game the server just released (Pong, Sat Fighter): "New game!" once,
+    // when someone next wakes the pet (released_games.h)
+    if (newGameWaiting() &&
+        newGameAlertAllowed(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
+                            isLowBatteryWarningActive || petWarning || showRejection || isBitcoinFactsActive)) {
+      runNewGameAlert(display);
+      lastButtonPress = millis();
+      invalidateRender();
+      renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+    }
     wifiService();
     maybePromptForNewWifi();
     netWorkerPoll();       // apply a background sync that finished
@@ -3036,9 +3048,13 @@ void runShopMenu() {
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
           } else if (selectedOption == 1) {
-            static const char* const GAME_OPTIONS[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Back"};
+            // Every game in menu order. Pong and Sat Fighter show only once the
+            // server has released them (released_games.h), and are solo only
+            // for now (no Solo / Multiplayer step, no rooms).
+            static const char* const ALL_GAME_NAMES[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Pong", "Sat Fighter"};
+            static const uint8_t ALL_GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER, GAME_PONG, GAME_SATFIGHTER};
+            static const int ALL_GAME_COUNT = 5;
             static const char* const MODE_OPTIONS[] = {"Solo", "Multiplayer", "Back"};
-            static const uint8_t GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER};
             // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
             // level; Back on the game list (or a menu timing out) goes home.
             // After a solo game: "Play again" (the same game) or "Back" (to the games)
@@ -3051,22 +3067,40 @@ void runShopMenu() {
               // Game time: checked each time the game list opens, never mid-round
               if (!gameTimeGate(display)) break;
               String gameTitle = gameTimeLimited() ? "Games: " + gameTimeLeftLabel() : String("Choose game");
-              game = runListMenu(gameTitle.c_str(), GAME_OPTIONS, 4, game);
+              // The list is built each time it opens: a release can arrive meanwhile
+              const char* gameOptions[ALL_GAME_COUNT + 1];
+              uint8_t gameIds[ALL_GAME_COUNT];
+              int gameCount = 0;
+              for (int i = 0; i < ALL_GAME_COUNT; i++) {
+                if (!gameReleased(ALL_GAME_IDS[i])) continue;
+                gameOptions[gameCount] = ALL_GAME_NAMES[i];
+                gameIds[gameCount++] = ALL_GAME_IDS[i];
+              }
+              gameOptions[gameCount] = "Back";
+              if (game > gameCount) game = 0;
+              game = runListMenu(gameTitle.c_str(), gameOptions, gameCount + 1, game);
               if (game < 0) break;
+              const uint8_t gameId = gameIds[game];
+              const char* const gameName = gameOptions[game];
+              const bool soloOnly = gameId == GAME_PONG || gameId == GAME_SATFIGHTER;
               mode = 0;
               while (true) {
-                // Same choice for every game: play alone, or a room with friends
-                int pick = runListMenu(GAME_OPTIONS[game], MODE_OPTIONS, 3, mode);
-                if (pick == LIST_BACK) break;  // up to the game list
-                if (pick < 0) { goHome = true; break; }
+                // Play alone, or a room with friends (solo-only games skip this)
+                int pick = 0;
+                if (!soloOnly) {
+                  pick = runListMenu(gameName, MODE_OPTIONS, 3, mode);
+                  if (pick == LIST_BACK) break;  // up to the game list
+                  if (pick < 0) { goHome = true; break; }
+                }
                 mode = pick;
                 // Flappy Pet and Sat Catcher alone: how hard? (Picked once;
                 // Play again keeps it.) The cursor always starts on Easy, so
                 // taps go Easy, Medium, Hard, Back in the order they're listed
-                if (mode == 0 && game != 1) {
+                if (mode == 0 && gameId != GAME_PICKLEBALL) {
                   static const char* const DIFF_OPTIONS[] = {"Easy", "Medium", "Hard", "Back"};
                   extern void setGameDifficulty(uint8_t level);
-                  int diff = runListMenu(GAME_OPTIONS[game], DIFF_OPTIONS, 4, 0);
+                  int diff = runListMenu(gameName, DIFF_OPTIONS, 4, 0);
+                  if (diff == LIST_BACK && soloOnly) break;   // back to the game list
                   if (diff == LIST_BACK) continue;     // back to Solo / Multiplayer
                   if (diff < 0) { goHome = true; break; }
                   setGameDifficulty((uint8_t)diff);
@@ -3082,7 +3116,7 @@ void runShopMenu() {
                   while (true) {
                     bool played;
                     char title[24];
-                    if (game == 1) {
+                    if (gameId == GAME_PICKLEBALL) {
                       // Costs coins like every game; charged once the rally
                       // has started (nobody pressing Ready costs nothing)
                       extern void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available);
@@ -3097,8 +3131,12 @@ void runShopMenu() {
                       }
                     } else {
                       // 0: not enough coins (that screen was shown)
-                      played = (game == 0 ? handleLightningGame(display) : handleSatCatcherGame(display)) > 0;
-                      snprintf(title, sizeof(title), "%s", GAME_OPTIONS[game]);
+                      int happy = gameId == GAME_FLAPPY ? handleLightningGame(display)
+                                : gameId == GAME_SATCATCHER ? handleSatCatcherGame(display)
+                                : gameId == GAME_PONG ? handlePongGame(display)
+                                : handleSatFighterGame(display);
+                      played = happy > 0;
+                      snprintf(title, sizeof(title), "%s", gameName);
                     }
                     firstRound = false;
                     // Not played (no coins, or nobody pressed Ready): back to the games
@@ -3123,7 +3161,7 @@ void runShopMenu() {
                   delay(1800);
 #else
                   uint8_t exitTo = FRIENDS_EXIT_HOME;
-                  applyGameHappinessBonus(runFriendsGame(display, GAME_IDS[game], &exitTo));
+                  applyGameHappinessBonus(runFriendsGame(display, gameId, &exitTo));
                   backToMenu = exitTo == FRIENDS_EXIT_BACK;
                   toGameList = exitTo == FRIENDS_EXIT_GAME_LIST;
 #endif
@@ -3437,6 +3475,7 @@ void runShopMenu() {
     clearDeviceConfig();
     clearEconomyData();
     shopClearLocal();
+    releasedGamesClearLocal();
     resetBalanceBaseline();
   }
 
@@ -3452,6 +3491,7 @@ void runShopMenu() {
     clearDeviceConfig();
     clearEconomyData(); // Also clear economy/pending spends
     shopClearLocal();
+    releasedGamesClearLocal();
     // And every Wi-Fi network and password it knows: a reset pet may be
     // given away, and it starts setup from the egg again
     knownNetsClear();

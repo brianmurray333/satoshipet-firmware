@@ -75,3 +75,7 @@ jobs:
         run: python3 test/ota_notice_test.py
       - name: Shop fit and order checks
         run: python3 test/shop_fit_test.py
+      - name: Released games and "New game!" checks
+        run: python3 test/released_games_test.py
+      - name: Pong and Sat Fighter rules
+        run: python3 test/new_games_logic_test.py
