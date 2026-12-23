@@ -11,6 +11,7 @@
 #include "pet_blob.h"
 #include "config.h"
 #include <time.h>
+#include <utility>
 // config.cpp: quiet hours (the pet sleeps through them: no decay)
 bool isQuietHourNow(int hour);
 void quietHoursRange(int &start, int &end);
@@ -434,6 +435,15 @@ const char* getFoodNameByIndex(int foodIndex) {
 
 int getFoodOptionCount() {
   return FOOD_OPTION_COUNT;
+}
+
+int getFoodIndexAtRow(int row) {
+  int order[FOOD_OPTION_COUNT];
+  for (int i = 0; i < FOOD_OPTION_COUNT; i++) order[i] = i;
+  // Insertion sort: stable, so foods at the same price keep their order
+  for (int i = 1; i < FOOD_OPTION_COUNT; i++)
+    for (int j = i; j > 0 && foodPrice(order[j]) < foodPrice(order[j - 1]); j--) std::swap(order[j], order[j - 1]);
+  return order[clampFoodIndex(row)];
 }
 
 // The reason line comes from the payment itself (queueCreditCelebration)
@@ -1896,6 +1906,10 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   int centreX = petSpriteHomeX(kind) + home.width / 2;
   int spriteX = centreX - anim.width / 2;
   int spriteY = 64 - anim.height + petBreathOffset(millis());
+  // A tall hat: the pet stands a little lower so the hat's top shows
+  // (measured at the top of a breath, so it doesn't jump as it breathes)
+  int homeX = centreX - home.width / 2;
+  spriteY += shopWornDrop(ganamosConfig.wearing, homeX, 64 - home.height - 1);
   display.drawXbm(spriteX, spriteY, anim.width, anim.height, sprite);
   // The shop item it wears, on the idle animation (not while eating or sad)
   if (currentAnimState == ANIM_DEFAULT) drawWornItem(display, ganamosConfig.wearing, spriteX, spriteY);
@@ -2750,7 +2764,8 @@ static void drawFoodIllustration(SSD1306Wire &display, int foodIndex) {
   display.drawXbm(iconX, iconY, iconWidth, iconHeight, option.bitmap);
 }
 
-// The Shop: foods, then hats and accessories (shop.cpp), then Back, down the
+// The Shop: foods, then hats and accessories (shop.cpp), each cheapest
+// first, then Back, down the
 // left five rows at a time (the list scrolls with the selection); the
 // selected one on a white bar. On the right its 48x48 picture hops when
 // picked, then bobs; under it the price with a ₿ coin (foods also show four
@@ -2776,7 +2791,7 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned lo
     } else if (i >= FOOD_OPTION_COUNT) {
       display.drawString(4, y, shopItemName(i - FOOD_OPTION_COUNT));
     } else {
-      display.drawString(4, y, getFoodOption(i).name);
+      display.drawString(4, y, getFoodOption(getFoodIndexAtRow(i)).name);
     }
     display.setColor(WHITE);
   }
@@ -2788,10 +2803,11 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned lo
   } else if (selectedFood >= FOOD_OPTION_COUNT) {
     drawShopItemPanel(display, selectedFood - FOOD_OPTION_COUNT, hop);
   } else {
-    const FoodOption &option = getFoodOption(clampFoodIndex(selectedFood));
+    int food = getFoodIndexAtRow(selectedFood);
+    const FoodOption &option = getFoodOption(food);
     display.drawXbm(72, hop, 48, 48, option.bitmap);
     uiCoin(display, 74, 57);
-    int charge = foodCharge(clampFoodIndex(selectedFood));
+    int charge = foodCharge(food);
     display.drawString(81, 51, charge ? uiCommas(charge) : String("Full"));
     int pips = option.fullnessPercent >= 100 ? 4 : option.fullnessPercent >= 50 ? 3
              : option.fullnessPercent >= 25 ? 2 : 1;

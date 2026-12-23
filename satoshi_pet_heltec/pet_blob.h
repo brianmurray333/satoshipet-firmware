@@ -67,6 +67,9 @@ int getFoodCostByIndex(int foodIndex);
 int getFoodFullnessPercent(int foodIndex);
 const char* getFoodNameByIndex(int foodIndex);
 int getFoodOptionCount();
+// The Shop lists foods cheapest first (by today's price, ties as they are):
+// the food index shown on list row `row`
+int getFoodIndexAtRow(int row);
 int handleLightningGame(SSD1306Wire &display); // Returns happiness increase (0 if failed)
 // Sat Catcher: tap to turn the pet around, catch falling sats, dodge rocks.
 // Applies its own happiness reward and leaderboard; returns the reward.
