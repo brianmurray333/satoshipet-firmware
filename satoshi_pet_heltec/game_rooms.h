@@ -38,7 +38,9 @@ int runFriendsGame(SSD1306Wire &display, uint8_t game, uint8_t *exitTo = nullptr
 // ESP-NOW about once a second (runLobby). The main loop passes each
 // MSG_ROOM_INVITE packet to roomInviteHeard(), calls roomInviteService() each
 // pass (it looks the room up on the server in the background: only a room
-// this pet may join counts, with the name and bet from the server), and when
+// this pet may join counts, with the name and bet from the server; a 0.1.20+
+// host's invite carries the room's nearby code, so the server also lets a pet
+// from another family join it), and when
 // that returns true and the pet is free, roomInviteAsk() shows "Skippy opened
 // a Pickleball room": true means join (game and roomId are filled in).
 void roomInviteHeard(const uint8_t *data, size_t len);

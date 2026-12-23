@@ -145,10 +145,21 @@ struct __attribute__((packed)) LiveScoreMessage {
 // Only a hint: the pet that hears it looks the room up on the server (which
 // lists only rooms that pet may join) and takes the host's name and bet from
 // there, never from this packet. Older firmware drops it (unknown type).
+//
+// Nearby play (0.1.20): the host adds its room's nearby code, which the server
+// gave to the host alone. Only pets in radio range hear it; with it a pet from
+// another family may join that open room. A packet without the code (an older
+// host) is still taken: RoomInviteMessage is the part every invite has, and
+// older pets read just that part of a longer one.
 struct __attribute__((packed)) RoomInviteMessage {
   uint8_t type;           // MSG_ROOM_INVITE
   uint8_t game;           // PetGame
   uint8_t room[16];       // the room id (a UUID)
+};
+#define ROOM_NEARBY_CODE_LEN 12
+struct __attribute__((packed)) RoomInviteNearbyMessage {
+  RoomInviteMessage invite;
+  uint8_t nearbyCode[ROOM_NEARBY_CODE_LEN];  // the room's nearby code (raw bytes)
 };
 
 // ---- Receive queue ----

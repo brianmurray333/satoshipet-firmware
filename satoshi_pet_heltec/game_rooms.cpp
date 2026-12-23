@@ -317,12 +317,21 @@ static bool roomPollCollect(Room &room) {
   return false;
 }
 
+// The nearby code of the invite the player said yes to, when joining that room
+// (empty otherwise). See "Room invites to pets nearby" below.
+static String acceptedInviteCode(const char *roomId);
+
 // POST an action to a room; on success the reply's room view replaces `room`.
 static bool roomAction(Room &room, const char *action, JsonDocument *extra = nullptr) {
   JsonDocument body;
   if (extra) body = *extra;
   body["action"] = action;
-  if (strcmp(action, "join") == 0) body["mac"] = espnowGetMacString();
+  if (strcmp(action, "join") == 0) {
+    body["mac"] = espnowGetMacString();
+    // From another family's room heard nearby: the code proves we're near it
+    String nearby = acceptedInviteCode(room.id);
+    if (nearby.length()) body["nearbyCode"] = nearby;
+  }
   JsonDocument out;
   String path = String("/api/game/rooms/") + room.id;
   int code = roomsRequest(path, &body, out);
@@ -721,17 +730,56 @@ static void uuidFromBytes(const uint8_t in[16], char out[37]) {
            in[12], in[13], in[14], in[15]);
 }
 
+// A room's nearby code: 24 hex characters from the server <-> 12 bytes
+static bool nearbyCodeFromHex(const char *hex, uint8_t out[ROOM_NEARBY_CODE_LEN]) {
+  if (!hex || strlen(hex) != ROOM_NEARBY_CODE_LEN * 2) return false;
+  for (int i = 0; i < ROOM_NEARBY_CODE_LEN * 2; i++) {
+    char c = hex[i];
+    int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    if (v < 0) return false;
+    if (i % 2 == 0) out[i / 2] = (uint8_t)(v << 4);
+    else out[i / 2] |= (uint8_t)v;
+  }
+  return true;
+}
+
+static String nearbyCodeHex(const uint8_t in[ROOM_NEARBY_CODE_LEN]) {
+  char hex[ROOM_NEARBY_CODE_LEN * 2 + 1];
+  for (int i = 0; i < ROOM_NEARBY_CODE_LEN; i++) snprintf(hex + i * 2, 3, "%02x", in[i]);
+  return String(hex);
+}
+
+// The host's room and its nearby code (the server sends it once, when the room
+// opens). Kept for the lobby's invites, also after a menu exit back into the
+// room; lost on a reboot (the room is then only for family, as before 0.1.20).
+static char s_hostNearbyRoom[40] = "";
+static uint8_t s_hostNearbyCode[ROOM_NEARBY_CODE_LEN];
+
+static void rememberHostNearbyCode(const Room &room, const char *hex) {
+  if (room.id[0] && nearbyCodeFromHex(hex, s_hostNearbyCode)) {
+    copyStr(s_hostNearbyRoom, sizeof(s_hostNearbyRoom), room.id);
+  } else {
+    s_hostNearbyRoom[0] = 0;
+  }
+}
+
 // The host's "I opened a room", about once a second while it waits. ESP-NOW
 // is turned on for it if it wasn't on, and off again afterwards.
 struct InviteBeacon {
-  RoomInviteMessage msg = {};
+  RoomInviteNearbyMessage msg = {};
+  size_t len = sizeof(RoomInviteMessage);
   bool valid = false;
   bool startedEspnow = false;
   unsigned long sentAt = 0;
   explicit InviteBeacon(const Room &room) {
-    msg.type = MSG_ROOM_INVITE;
-    msg.game = room.game;
-    valid = uuidToBytes(room.id, msg.room);
+    msg.invite.type = MSG_ROOM_INVITE;
+    msg.invite.game = room.game;
+    valid = uuidToBytes(room.id, msg.invite.room);
+    // With this room's nearby code, pets from other families nearby can join
+    if (s_hostNearbyRoom[0] && strcmp(s_hostNearbyRoom, room.id) == 0) {
+      memcpy(msg.nearbyCode, s_hostNearbyCode, ROOM_NEARBY_CODE_LEN);
+      len = sizeof(RoomInviteNearbyMessage);
+    }
   }
   void tick(unsigned long now) {
     if (!valid || now - sentAt < 1000 || !wifiReady()) return;
@@ -740,7 +788,7 @@ struct InviteBeacon {
       if (!espnowInit()) { valid = false; return; }
       startedEspnow = true;
     }
-    espnowSendToAll((const uint8_t *)&msg, sizeof(msg));
+    espnowSendToAll((const uint8_t *)&msg, len);
   }
   ~InviteBeacon() {
     if (startedEspnow) espnowDeinit();  // a game turns it on again with its own peers
@@ -754,6 +802,10 @@ static bool s_inviteReady = false;      // checked: a room this pet may join
 static char s_inviteRoom[40] = "";
 static uint8_t s_inviteGame = 0;
 static RoomListing s_inviteListing;
+static bool s_inviteHasCode = false;    // the invite carried the room's nearby code
+static uint8_t s_inviteCode[ROOM_NEARBY_CODE_LEN];
+static char s_acceptedRoom[40] = "";    // the invite the player said yes to...
+static String s_acceptedCode;           // ...and its nearby code (hex), for the join
 static char s_lastInviteRoom[40] = "";  // asked about (or checked) already
 static unsigned long s_lastInviteAt = 0;
 static const unsigned long INVITE_REPEAT_MS = 10UL * 60UL * 1000UL;
@@ -770,7 +822,13 @@ void roomInviteHeard(const uint8_t *data, size_t len) {
   copyStr(s_lastInviteRoom, sizeof(s_lastInviteRoom), id);
   s_lastInviteAt = millis();
   s_inviteGame = m->game;
+  s_inviteHasCode = len >= sizeof(RoomInviteNearbyMessage);
+  if (s_inviteHasCode) memcpy(s_inviteCode, ((const RoomInviteNearbyMessage *)data)->nearbyCode, ROOM_NEARBY_CODE_LEN);
   s_inviteHeard = true;
+}
+
+static String acceptedInviteCode(const char *roomId) {
+  return roomId && s_acceptedRoom[0] && strcmp(roomId, s_acceptedRoom) == 0 ? s_acceptedCode : String();
 }
 
 static void inviteChecked(NetBatch *b) {
@@ -798,6 +856,12 @@ bool roomInviteService() {
     b->kind = NET_KIND_ROOMS;
     b->onDone = inviteChecked;
     b->req[0] = roomsBuild(String("/api/game/rooms?game=") + petGameApiName(s_inviteGame), nullptr);
+    // Nearby play: the code from the invite lets the server list this room
+    // even if it's another family's
+    if (s_inviteHasCode) {
+      b->req[0].header("X-Nearby-Room", s_inviteRoom);
+      b->req[0].header("X-Nearby-Code", nearbyCodeHex(s_inviteCode));
+    }
     b->count = 1;
     if (netWorkerSubmit(b)) {
       s_inviteHeard = false;
@@ -820,6 +884,9 @@ bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen
   s_inviteReady = false;
   game = s_inviteGame;
   copyStr(roomId, roomIdLen, s_inviteListing.id);
+  // Kept apart from the invite state: another invite may be heard before the join
+  copyStr(s_acceptedRoom, sizeof(s_acceptedRoom), s_inviteListing.id);
+  s_acceptedCode = s_inviteHasCode ? nearbyCodeHex(s_inviteCode) : String();
   const uint16_t bet = s_inviteListing.bet;
   const unsigned long HOLD_MS = bet ? 1500 : HOLD_SELECT_MS;
   char line1[32], line2[32];
@@ -1476,6 +1543,7 @@ static bool openRoom(SSD1306Wire &d, uint8_t game, uint16_t bet, Room &room) {
     return false;
   }
   parseRoom(out["room"], room);
+  rememberHostNearbyCode(room, out["room"]["nearbyCode"] | "");
   return true;
 }
 
