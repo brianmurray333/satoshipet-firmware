@@ -3338,12 +3338,24 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
     waitOrPress(900, 200);
     int rank = leaderboardResponse.currentScoreRank;
     playCelebration(display, topFive ? (rank == 1 ? 0 : 1) : 2, score, rank);
-    if (topFive) {
-      renderLeaderboard(display, leaderboardResponse);
-      waitOrPress(5000);
-    }
+    // Then the leaderboard (a personal best below the top 5 sees where it stands)
+    renderLeaderboard(display, leaderboardResponse);
+    waitOrPress(5000);
+  } else if (leaderboardSuccess) {
+    // Not on the leaderboard this time: "Nice try!", then the leaderboard anyway
+    waitOrPress(1500);
+    display.clear();
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(64, 14, "Nice try!");
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 38, "Score: " + String(score));
+    display.display();
+    waitOrPress(1800);
+    renderLeaderboard(display, leaderboardResponse);
+    waitOrPress(5000);
   } else {
-    waitOrPress(leaderboardSuccess ? 2500 : 2000);
+    waitOrPress(2000);
   }
 
   savePetStats();
