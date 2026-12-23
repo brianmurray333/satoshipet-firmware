@@ -66,7 +66,6 @@ struct SfPet {
   uint16_t hurt = 0;           // frames of blinking left
   uint16_t bolt = 0;           // frames of the bolt left
   bool shield = false;
-  uint8_t heartsInWins = 0;    // hearts left at the end of each round it won, added up
 };
 
 struct SfShot {
@@ -101,9 +100,26 @@ inline SfSkill sfSkillFor(uint8_t level) {
   static const SfSkill T[3] = {
     {20, 45, 5, 50, 90, 10, 30},
     {12, 70, 3, 32, 60, 50, 60},
-    {7, 90, 1, 22, 40, 85, 90},
+    {9, 80, 2, 24, 44, 75, 85},
   };
   return T[level > 2 ? 1 : level];
+}
+
+// In a run the computer gets a little sharper with every match you win (up
+// to 10), so a streak ends sooner or later on every level
+inline SfSkill sfSkillForRun(uint8_t level, uint16_t streak) {
+  SfSkill k = sfSkillFor(level);
+  int n = streak > 10 ? 10 : (int)streak;
+  auto lo = [](int v, int m) { return (uint8_t)(v < m ? m : v); };
+  auto hi = [](int v, int m) { return (uint8_t)(v > m ? m : v); };
+  k.reactFrames = lo(k.reactFrames - n, 5);
+  k.dodgePct = hi(k.dodgePct + 4 * n, 95);
+  k.jumpJitter = lo(k.jumpJitter - n / 3, 1);
+  k.fireGapMin = lo(k.fireGapMin - 2 * n, 16);
+  k.fireGapMax = lo(k.fireGapMax - 3 * n, k.fireGapMin + 10);
+  k.aimPct = hi(k.aimPct + 5 * n, 95);
+  k.powerPct = hi(k.powerPct + 5 * n, 95);
+  return k;
 }
 
 struct SfState {
@@ -168,11 +184,14 @@ inline void sfHitBox(const SfState &s, uint8_t side, float &x, float &y, float &
 }
 inline float sfShotSize(const SfShot &sh) { return sh.big ? (float)SF_SHOT_BIG : (float)SF_SHOT; }
 
-// Score for the leaderboard (solo): the hearts you had left in each round you
-// won, plus 3 for winning the match. 0 (lost 0-2) to 9 (won 2-0 untouched).
-#define SF_MATCH_WIN_POINTS 3
-inline int sfScore(const SfState &s, uint8_t side) {
-  return s.pet[side].heartsInWins + (s.matchWinner == (int8_t)side ? SF_MATCH_WIN_POINTS : 0);
+// Solo scoring: a win streak. A run is matches against the computer one
+// after another; each match won adds 1, the first match lost ends the run,
+// and the streak (matches won in a row) is the score. One game coin a run.
+struct SfRun { uint16_t streak = 0; bool over = false; };
+inline void sfRunNoteMatch(SfRun &r, bool won) {
+  if (r.over) return;
+  if (won) r.streak++;
+  else r.over = true;
 }
 
 inline void sfStartRound(SfState &s) {
@@ -197,14 +216,15 @@ inline void sfStartRound(SfState &s) {
   s.cpuPowerDecided = false;
 }
 
-inline void sfSetup(SfState &s, uint8_t level, uint32_t seed) {
+inline void sfSetupSkill(SfState &s, const SfSkill &skill, uint32_t seed) {
   s = SfState();
   s.rng = seed ? seed : 0x5EED1234u;
-  s.skill = sfSkillFor(level);
+  s.skill = skill;
   s.round = 1;
   s.powerNext = (uint8_t)(sfRandU(s) & 1);
   sfStartRound(s);
 }
+inline void sfSetup(SfState &s, uint8_t level, uint32_t seed) { sfSetupSkill(s, sfSkillFor(level), seed); }
 
 inline bool sfFire(SfState &s, uint8_t side) {
   SfPet &p = s.pet[side];
@@ -255,8 +275,8 @@ inline void sfCpuThink(SfState &s, uint8_t me, SfInput &in) {
   // plan a jump to be in the air when it arrives
   for (auto &sh : s.shots) {
     if (!sh.on || sh.owner == me || sh.judged || sh.age < k.reactFrames) continue;
+    if (mine.inAir || s.cpuJumpIn > 0) continue;   // busy: looks at it again once landed
     sh.judged = true;
-    if (mine.inAir || s.cpuJumpIn > 0) continue;
     if ((int)(sfRandU(s) % 100) >= k.dodgePct) continue;
     float hx, hy, hw, hh;
     sfHitBox(s, me, hx, hy, hw, hh);
@@ -435,7 +455,6 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
       uint8_t w = out1 ? 0 : 1;
       s.roundWinner = (int8_t)w;
       s.pet[w].rounds++;
-      s.pet[w].heartsInWins = (uint8_t)(s.pet[w].heartsInWins + s.pet[w].hearts);
     }
     for (auto &sh : s.shots) sh.on = false;
     s.power.on = false;
