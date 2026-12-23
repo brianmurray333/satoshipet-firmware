@@ -92,7 +92,7 @@ static void countdown(SSD1306Wire &d, unsigned long t) {
   int n = 3 - (int)(t / 600);
   d.setColor(BLACK);
   if (n < 1) d.fillRect(44, 20, 40, 24);
-  else d.fillRect(52, 18, 24, 28);
+  else d.fillRect(44, 18, 40, 28);   // as wide as "VS", so none of it shows beside the digit
   d.setColor(WHITE);
   drawText(d, n < 1 ? String("GO!") : String(n), 64, n < 1 ? 22 : 20, ArialMT_Plain_24, true);
 }

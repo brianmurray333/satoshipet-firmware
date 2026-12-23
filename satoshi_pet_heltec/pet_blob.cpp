@@ -87,6 +87,16 @@ const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h) {
   h = a.height;
   return a.frames[constrain(index, 0, a.frameCount - 1)];
 }
+// Frame `index` (clamped) of animation `state` of any pet kind (the room screens)
+const uint8_t *petKindStateFrame(PetKind kind, int state, int index, int &w, int &h) {
+  const PetSpriteAnim &a = getPetSpriteAnim(kind, (PetAnimationState)state);
+  w = a.width;
+  h = a.height;
+  return a.frames[constrain(index, 0, a.frameCount - 1)];
+}
+int petKindStateFrameCount(PetKind kind, int state) {
+  return getPetSpriteAnim(kind, (PetAnimationState)state).frameCount;
+}
 int petStateFrameCount(int state) {
   return getPetSpriteAnim(currentPetKind(), (PetAnimationState)state).frameCount;
 }

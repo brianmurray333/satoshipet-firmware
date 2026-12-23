@@ -24,6 +24,9 @@ void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &we
 // A pet of any kind wearing a shop item (or none), drawn into buf (bw x bh
 // bytes, 1 = on): centred, standing on the bottom row (the versus screen)
 void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh);
+// The same for frame `frame` of animation `state` (a PetAnimationState: 0 idle,
+// 2 sad); the item stays where it sits on the first idle frame
+void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh);
 
 // The accessories in the Shop list (after the foods)
 int shopItemCount();
