@@ -48,6 +48,10 @@ assert 'fitLine' not in card and 'textScrollOffset(extra, JOB_TITLE_LINE, t)' in
 assert 'drawVerticalLine(126' in card and 'd.drawString(JOB_TITLE_X, 34, amount)' in card
 assert 'drawTwoLines' not in blob
 
+# Solo games: Easy, Medium, Hard, Back, and the cursor starts on Easy
+assert '{"Easy", "Medium", "Hard", "Back"}' in ino
+assert 'runListMenu(GAME_OPTIONS[game], DIFF_OPTIONS, 4, 0)' in ino
+
 stub_arduino = r'''
 #pragma once
 #include <cstdint>
