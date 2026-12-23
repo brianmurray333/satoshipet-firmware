@@ -3661,7 +3661,7 @@ static bool anyButtonDownForGame() {
 // ============================================================================
 // Sat Catcher
 // The pet walks along the ground and turns around on every tap. Sats and
-// rocks fall from the sky: catch sats (+1), dodge rocks (3 lives). Things
+// skulls fall from the sky: catch sats (+1), dodge skulls (3 lives). Things
 // fall faster and more often as the score climbs. Costs a game like Flappy.
 // ============================================================================
 
@@ -3670,8 +3670,8 @@ static const ToneNote SC_HIT[]   = {{196, 90}, {147, 140}};
 
 // 7x6 heart for the lives counter
 static const unsigned char SC_HEART[] PROGMEM = {0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0x08};
-// 7x7 rock
-static const unsigned char SC_ROCK[] PROGMEM = {0x1C, 0x3E, 0x7B, 0x7F, 0x6F, 0x3E, 0x1C};
+// 8x8 skull: the things to dodge. A round rock looked too much like a coin.
+static const unsigned char SC_SKULL[] PROGMEM = {0x7E, 0xFF, 0x99, 0x99, 0xFF, 0x66, 0x3C, 0x54};
 
 // One Sat Catcher run on the current course (courseRngSeed first). Returns
 // the score; no coin cost, happiness or leaderboard.
@@ -3681,7 +3681,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   const int GROUND_Y = 62;             // ground line
   const int PET_W = 16, PET_H = 16;
   const int PET_Y = GROUND_Y - PET_H;  // pet stands on the ground
-  const int ITEM = 8;                  // sats are 8x8, rocks 7x7
+  const int ITEM = 8;                  // sats and skulls are 8x8
   const int MAX_ITEMS = 6;
   const unsigned long FRAME_MS = 30;
 
@@ -3698,7 +3698,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   display.drawString(64, 4, "Sat Catcher");
   display.setFont(ArialMT_Plain_10);
   display.drawString(64, 26, "Tap to turn around");
-  display.drawString(64, 39, "Catch sats, dodge rocks");
+  display.drawString(64, 39, "Catch sats, dodge skulls");
   display.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
     esp_task_wdt_reset();
@@ -3835,7 +3835,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
     for (int i = 0; i < MAX_ITEMS; i++) {
       const Item &it = items[i];
       if (!it.active) continue;
-      if (it.rock) display.drawXbm((int)it.x, (int)it.y, 7, 7, SC_ROCK);
+      if (it.rock) display.drawXbm((int)it.x, (int)it.y, 8, 8, SC_SKULL);
       else display.drawXbm((int)it.x, (int)it.y, 8, 8, bitcoin_spin_frames[(now / 120 + i) % 4]);
     }
 
