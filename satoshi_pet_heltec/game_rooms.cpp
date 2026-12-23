@@ -9,12 +9,17 @@
 #include "pet_blob.h"
 #include "espnow_comm.h"
 #include "versus.h"
+#include "room_screens.h"
+#include "menu_icons.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 
 // Defined in satoshi_pet_heltec.ino
 extern bool anyButtonDown();
+extern PetKind petKindNow();  // pet_blob.cpp
+extern void drawTwinkle(SSD1306Wire &d, int x, int y, int size);   // satoshi_pet_heltec.ino
+
 extern void playButtonChirp();
 extern void playMenuSelectTone();
 extern void playMenuSelectToneBlocking();
@@ -73,6 +78,8 @@ struct RoomListing {
   uint8_t players = 0;
   uint8_t maxPlayers = 0;
   bool canAfford = true;
+  int8_t hostKind = -1;        // the host's pet (a PetKind); -1: not sent or unknown
+  char hostWearing[16] = "";   // the host's shop item ("" for none)
 };
 
 // The last request's error, for the screen ("Not enough sats", "Room is full")
@@ -84,14 +91,6 @@ static uint8_t gameFromName(const char *name) {
   if (strcmp(name, "pickleball") == 0) return GAME_PICKLEBALL;
   if (strcmp(name, "satcatcher") == 0) return GAME_SATCATCHER;
   return GAME_FLAPPY;
-}
-
-static const char *gameTitle(uint8_t game) {
-  switch (game) {
-    case GAME_PICKLEBALL: return "PICKLEBALL";
-    case GAME_SATCATCHER: return "SAT CATCHER";
-    default: return "FLAPPY PET";
-  }
 }
 
 static const char *gameLabel(uint8_t game) {
@@ -239,11 +238,56 @@ struct RadarScreen {
   ~RadarScreen() { s_loadDisplay = nullptr; }
 };
 
+// ----- The screen that's showing, kept moving while a request is out -----
+// A screen sets its frame function for as long as a ScreenRedraw is in scope;
+// blocking requests (roomsWaitIdle) and waits (serviceWait, waitOrPress) then
+// redraw it about 25 times a second, so nothing freezes. Display only: it
+// changes no request, no timing and reads no buttons. An inner one (a message
+// over the screen) wins until it goes out of scope.
+typedef void (*RoomFrameFn)(SSD1306Wire &d, void *ctx);
+static SSD1306Wire *s_frameDisplay = nullptr;
+static RoomFrameFn s_frameFn = nullptr;
+static void *s_frameCtx = nullptr;
+static unsigned long s_frameDrawn = 0;
+
+struct ScreenRedraw {
+  SSD1306Wire *prevDisplay;
+  RoomFrameFn prevFn;
+  void *prevCtx;
+  ScreenRedraw(SSD1306Wire &d, RoomFrameFn fn, void *ctx)
+      : prevDisplay(s_frameDisplay), prevFn(s_frameFn), prevCtx(s_frameCtx) {
+    s_frameDisplay = &d;
+    s_frameFn = fn;
+    s_frameCtx = ctx;
+    s_frameDrawn = millis();
+  }
+  ~ScreenRedraw() {
+    s_frameDisplay = prevDisplay;
+    s_frameFn = prevFn;
+    s_frameCtx = prevCtx;
+  }
+  ScreenRedraw(const ScreenRedraw &) = delete;
+  ScreenRedraw &operator=(const ScreenRedraw &) = delete;
+};
+
+static const unsigned long FRAME_MS = 40;  // 25 fps
+
+static void screenRedrawTick() {
+  if (!s_frameFn || !s_frameDisplay || millis() - s_frameDrawn < FRAME_MS) return;
+  s_frameDrawn = millis();
+  s_frameFn(*s_frameDisplay, s_frameCtx);
+  s_frameDisplay->display();
+}
+
 static bool roomsWaitIdle(void *, unsigned long) {
   soundUpdate();
-  if (s_loadDisplay && millis() - s_loadDrawn >= 50) {
-    s_loadDrawn = millis();
-    drawRadar(*s_loadDisplay, s_loadDrawn - s_loadStart, s_loadWord1, s_loadWord2);
+  if (s_loadDisplay) {
+    if (millis() - s_loadDrawn >= 50) {
+      s_loadDrawn = millis();
+      drawRadar(*s_loadDisplay, s_loadDrawn - s_loadStart, s_loadWord1, s_loadWord2);
+    }
+  } else {
+    screenRedrawTick();
   }
   return true;
 }
@@ -365,6 +409,11 @@ static int parseRoomListings(const JsonDocument &out, RoomListing *rooms) {
     l.players = r["players"] | 0;
     l.maxPlayers = r["maxPlayers"] | 0;
     l.canAfford = r["canAfford"] | true;
+    // The host's look, for the invite and the room cards (newer servers).
+    // Missing, null or an unknown type: the game's icon shows instead; an item
+    // id this firmware doesn't know draws nothing.
+    l.hostKind = (int8_t)roomPetKindFromType(r["hostPetType"] | "");
+    roomCopyBounded(l.hostWearing, sizeof(l.hostWearing), r["hostWearing"] | "");
   }
   return n;
 }
@@ -399,6 +448,7 @@ static void serviceWait(unsigned long ms) {
   while (millis() - start < ms) {
     esp_task_wdt_reset();
     soundUpdate();
+    screenRedrawTick();
     delay(10);
   }
 }
@@ -410,33 +460,90 @@ static bool waitOrPress(unsigned long ms) {
   while (millis() - start < ms) {
     esp_task_wdt_reset();
     soundUpdate();
+    screenRedrawTick();
     if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) return true;
     delay(15);
   }
   return false;
 }
 
-// Title with a rule under it, up to three lines, and a footer.
-static void drawScreen(SSD1306Wire &d, const char *title, const char *l1, const char *l2,
-                       const char *l3, const char *foot) {
-  d.clear();
-  d.setFont(ArialMT_Plain_10);
-  d.setTextAlignment(TEXT_ALIGN_LEFT);
-  d.drawString(0, 0, title);
-  d.drawLine(0, 12, 127, 12);
-  if (l1) d.drawString(0, 14, l1);
-  if (l2) d.drawString(0, 26, l2);
-  if (l3) d.drawString(0, 38, l3);
-  if (foot) d.drawString(0, 50, foot);
-}
+struct MessageView { const char *l1, *l2; };
 
-static void showMessage(SSD1306Wire &d, const char *l1, const char *l2, unsigned long ms = 2200) {
+static void drawMessage(SSD1306Wire &d, void *ctx) {
+  const MessageView &m = *(const MessageView *)ctx;
   d.clear();
   d.setFont(ArialMT_Plain_10);
   d.setTextAlignment(TEXT_ALIGN_CENTER);
-  if (l1) d.drawString(64, l2 ? 18 : 25, l1);
-  if (l2) d.drawString(64, 34, l2);
+  if (m.l1) d.drawString(64, m.l2 ? 18 : 25, m.l1);
+  if (m.l2) d.drawString(64, 34, m.l2);
+}
+
+// A plain message ("You left the room"); a screen behind it doesn't redraw over it
+static void showMessage(SSD1306Wire &d, const char *l1, const char *l2, unsigned long ms = 2200) {
+  MessageView m{l1, l2};
+  drawMessage(d, &m);
   d.display();
+  ScreenRedraw redraw(d, drawMessage, &m);
+  waitOrPress(ms);
+}
+
+// ----- Pets on the room screens -----
+
+// Your own pet as it is now; the others as the server says
+static void buildYou(RoomPet &p, float k, int state = 0, int frames = 1) {
+  roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames);
+}
+
+static void buildPlayer(RoomPet &p, const RoomPlayer &pl, float k, int state = 0, int frames = 1) {
+  if (pl.isYou) buildYou(p, k, state, frames);
+  else roomPetBuild(p, pl.kind, pl.wearing, k, state, frames);
+}
+
+static int hostIndex(const Room &room) {
+  for (int i = 0; i < room.count; i++)
+    if (room.players[i].isHost) return i;
+  return -1;
+}
+
+static const int8_t TWINKLES_SIDE[6][2] = {{4, 8}, {52, 12}, {2, 34}, {58, 30}, {8, 54}, {54, 52}};
+
+// ----- "Oops!": your pet, sad, beside what went wrong -----
+
+struct ErrorView {
+  RoomPet pet;
+  char l1[40] = "", l2[40] = "";
+  unsigned long start = 0;
+};
+
+static int widthOf10(const char *s, void *ctx) {
+  SSD1306Wire *d = (SSD1306Wire *)ctx;
+  d->setFont(ArialMT_Plain_10);
+  return d->getStringWidth(s);
+}
+
+static void drawError(SSD1306Wire &d, void *ctx) {
+  ErrorView &v = *(ErrorView *)ctx;
+  unsigned long t = millis() - v.start;
+  d.clear();
+  rsText(d, 94, 10, "Oops!", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  rsText(d, 94, 30, v.l1, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  if (v.l2[0]) rsText(d, 94, 41, v.l2, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  // The pet's middle level with the middle of the words ("Oops!" from row
+  // 13 to the last line's foot)
+  int mid = v.l2[0] ? 31 : 26;
+  if (v.pet.ok()) rsPutMid(d, v.pet.frame(min<unsigned long>(v.pet.n - 1, t / 200)), 30, mid);
+}
+
+// A failure ("Couldn't join", "Room is full"): reason if there is one, else fallback
+static void showError(SSD1306Wire &d, const char *reason, const char *fallback, unsigned long ms = 2200) {
+  ErrorView v;
+  const char *text = reason && reason[0] ? reason : fallback;
+  roomWrap2(text ? text : "", 66, widthOf10, &d, v.l1, v.l2, sizeof(v.l1));
+  buildYou(v.pet, 1.5f, 2, ROOM_PET_MAX_FRAMES);  // ANIM_SAD
+  v.start = millis();
+  drawError(d, &v);
+  d.display();
+  ScreenRedraw redraw(d, drawError, &v);
   waitOrPress(ms);
 }
 
@@ -449,27 +556,59 @@ static String betText(uint16_t bet) {
 }
 
 // Why a room ended without a winner, in the pet's words.
+struct VoidView {
+  RoomPet pet;
+  const char *l1 = "", *l2 = "";
+  uint16_t bet = 0;
+  unsigned long start = 0;
+};
+
+// "No winner": your pet, sad, the reason on the right, and the bet coming back
+static void drawVoid(SSD1306Wire &d, void *ctx) {
+  VoidView &v = *(VoidView *)ctx;
+  unsigned long t = millis() - v.start;
+  d.clear();
+  rsText(d, 64, -2, "No winner", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  if (v.pet.ok()) rsPutMid(d, v.pet.frame(min<unsigned long>(v.pet.n - 1, t / 250)), 22, 33);
+  rsText(d, 96, 22, v.l1, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  rsText(d, 96, 33, v.l2, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  if (v.bet > 0) {
+    String back = satsText(v.bet) + " back";
+    rsChip(d, 64 - rsChipWidth(d, back) / 2, 51, back);
+  } else {
+    rsTapHint(d, 64 - rsTapHintWidth(d, "Tap: OK") / 2, 51, "Tap: OK");
+  }
+}
+
 static void showVoid(SSD1306Wire &d, const Room &room) {
-  const char *why = "Game didn't finish";
-  if (strcmp(room.voidReason, "expired") == 0) why = "Nobody started in time";
-  else if (strcmp(room.voidReason, "host_left") == 0) why = "The host left";
-  else if (strcmp(room.voidReason, "results_disagree") == 0) why = "Results didn't match";
-  drawScreen(d, "GAME DIDN'T FINISH", why,
-             room.bet > 0 ? "Everyone got their" : nullptr,
-             room.bet > 0 ? "sats back." : nullptr, "Tap: OK");
+  VoidView v;
+  roomVoidLines(room.voidReason, v.l1, v.l2);
+  v.bet = room.bet;  // every bet goes back when a game doesn't finish
+  buildYou(v.pet, 2.0f, 2, ROOM_PET_MAX_FRAMES);  // ANIM_SAD
+  v.start = millis();
+  drawVoid(d, &v);
   d.display();
+  ScreenRedraw redraw(d, drawVoid, &v);
   waitOrPress(6000);
 }
 
 // A money decision: a long hold (1.5 s) with the bar filling, so a habitual
 // hold can't spend sats by accident. A tap (or 20 s) says no.
+// The big coin turning beside the amount, a line each for win and lose
+static void drawConfirmBet(SSD1306Wire &d, uint16_t bet, unsigned long t) {
+  d.clear();
+  rsCoinSpin(d, 2, 6, t, 90);
+  rsText(d, 86, 2, satsText(bet), ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  rsText(d, 86, 21, "Win: the pot", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  rsText(d, 86, 33, "Lose: " + String(bet), ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  rsHoldHint(d, 0, 51, "Hold: bet", t);
+  rsTapHint(d, 81, 51, "Tap: no");
+}
+
 static bool confirmBet(SSD1306Wire &d, uint16_t bet, int32_t balance) {
   const unsigned long HOLD_MS = 1500;
-  char l1[24], l3[24];
-  snprintf(l1, sizeof(l1), "Win: get the pot");
-  snprintf(l3, sizeof(l3), "You have %ld", (long)balance);
-  String lose = "Lose: " + satsText(bet) + " gone";
-  String title = "BET " + satsText(bet) + "?";
+  (void)balance;  // checked by the caller; the screen no longer shows it
+  const unsigned long shownAt = millis();
   // The hold that picked the room must end first: only a fresh press can bet
   while (anyButtonDown()) {
     esp_task_wdt_reset();
@@ -490,7 +629,7 @@ static bool confirmBet(SSD1306Wire &d, uint16_t bet, int32_t balance) {
       if (now - pressStart >= 40) return false;  // a tap: no
     }
     wasDown = down;
-    drawScreen(d, title.c_str(), l1, lose.c_str(), l3, "Hold to bet  Tap: no");
+    drawConfirmBet(d, bet, now - shownAt);
     if (down) {
       unsigned long held = now - pressStart;
       if (held >= HOLD_MS) {
@@ -578,7 +717,7 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
     } else if (ev == PRESS_HOLD) {
       if (idx == N) return LIST_BACK;
       if (BETS[idx] > balance) {
-        showMessage(d, "Not enough sats", "Pick a smaller bet", 1600);
+        showError(d, "Not enough sats", nullptr, 1600);
         lastInput = millis();
         continue;
       }
@@ -594,27 +733,65 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
 // Tap shows the next room, then a "Back" item; with just one room, Tap is
 // back. Returns its index, LIST_BACK for Back, or LIST_TIMEOUT when nothing
 // was picked in 30 s.
+// One room as a menu card: the host's pet in the icon slot (the game's icon
+// when the server doesn't say), the host's name big, the bet and how many are
+// in; a dot per card below (or what the presses do, while hints show)
+static void drawRoomCard(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, int n, int idx, const RoomPet &pet,
+                         unsigned long t, bool single) {
+  d.clear();
+  rsText(d, 64, -1, "Open rooms", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  d.drawRect(2, 13, 124, 36);
+  bool afford = true;
+  if (idx < n) {
+    const RoomListing &r = rooms[idx];
+    afford = r.canAfford;
+    if (pet.ok()) rsPutMid(d, pet.frame(0), 20, 31, false, roomHop(t, 900, 1));
+    else rsGameIcon(d, game, 5, 17, t);
+    rsText(d, 81, 14, rsFit(d, r.host, 84, ArialMT_Plain_16), ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+    if (r.bet) {
+      uiCoin(d, 62, 38);
+      rsText(d, 69, 32, String(r.bet), ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+    } else {
+      rsText(d, 57, 32, "Free", ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+    }
+    rsText(d, 122, 32, String(r.players) + " in", ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+  } else {
+    drawMenuIcon(d, MICON_BACK, 5, 17, t);
+    rsText(d, 81, 21, "Back", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  }
+  if (!afford) {
+    rsText(d, 64, 51, "Not enough sats", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  } else if (holdHintsVisible()) {
+    const char *hold = idx < n ? "Hold: join" : "Hold: back";
+    rsHoldHint(d, 1, 51, hold, t);
+    rsTapHint(d, 73, 51, single ? "Tap: back" : "Tap: next");
+  } else {
+    int x0 = 64 - n * 5;   // n rooms and Back
+    for (int i = 0; i <= n; i++) {
+      if (i == idx) d.fillCircle(x0 + i * 10, 56, 2);
+      else d.drawCircle(x0 + i * 10, 56, 2);
+    }
+  }
+}
+
 static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, int n) {
   const bool single = n == 1;
   int idx = 0;
   unsigned long lastInput = millis();
+  const unsigned long shownAt = millis();
+  RoomPet pet;           // the host's, for the card showing (built when it changes)
+  int petFor = -1;
   holdPressSwallow();
   while (millis() - lastInput < 30000) {
     esp_task_wdt_reset();
     soundUpdate();
-    char title[24];
-    if (idx < n) {
-      snprintf(title, sizeof(title), "OPEN ROOMS  %d of %d", idx + 1, n);
-      const RoomListing &r = rooms[idx];
-      String who = String(r.host) + "'s room";
-      String bet = r.bet == 0 ? String("Free") : satsText(r.bet) + " each";
-      bet += " - " + String(r.players) + " in";
-      const char *foot = r.canAfford ? (single ? "Tap: back  Hold: join" : "Tap: next  Hold: join")
-                                     : (single ? "Can't afford  Tap: back" : "Can't afford  Tap: next");
-      drawScreen(d, title, who.c_str(), gameLabel(game), bet.c_str(), foot);
-    } else {
-      drawScreen(d, "OPEN ROOMS", "Back", nullptr, nullptr, "Hold: back");
+    if (petFor != idx) {
+      petFor = idx;
+      roomPetFree(pet);
+      if (idx < n && rooms[idx].hostKind >= 0)
+        roomPetBuild(pet, (PetKind)rooms[idx].hostKind, rooms[idx].hostWearing, 2.5f);
     }
+    drawRoomCard(d, game, rooms, n, idx, pet, millis() - shownAt, single);
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (holdPressActive()) lastInput = millis();
     holdPressDrawBar(d, false);
@@ -627,7 +804,7 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
     } else if (ev == PRESS_HOLD) {
       if (idx == n) return LIST_BACK;
       if (!rooms[idx].canAfford) {
-        showMessage(d, "Not enough sats", "for this room", 1600);
+        showError(d, "Not enough sats", nullptr, 1600);
         lastInput = millis();
         continue;
       }
@@ -877,6 +1054,48 @@ bool roomInviteService() {
 
 void roomInviteDismiss() { s_inviteReady = false; }
 
+struct InviteView {
+  uint8_t game = 0;
+  const RoomListing *listing = nullptr;
+  RoomPet pet;
+  String title;
+};
+
+static void drawInvite(SSD1306Wire &d, const InviteView &v, unsigned long t) {
+  const RoomListing &l = *v.listing;
+  d.clear();
+  rsPing(d, 64, 33, t, 17, 30, 36, 11, 92, 50);
+  if (v.pet.ok()) {
+    // Up from below, then hopping, in the middle of the rings
+    float up = roomEase(t / 400.0f);
+    int lift = t > 400 ? roomHop((long)t - 400, 700, 3) : 0;
+    rsPutMid(d, v.pet.frame(t / 260), 64, 31 + (int)((1 - up) * 50), false, lift, true);
+    rsGameIcon(d, v.game, 2, 16, t);
+  } else {
+    d.setColor(BLACK);
+    d.fillCircle(64, 33, 15);
+    d.setColor(WHITE);
+    rsGameIcon(d, v.game, 50, 19, t);
+  }
+  if (l.bet) {
+    uiCoin(d, 110, 22);
+    rsText(d, 110, 30, String(l.bet), ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  } else {
+    rsText(d, 110, 22, "Free", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  }
+  d.setColor(BLACK);
+  d.fillRect(0, 0, 128, 11);
+  d.fillRect(0, 52, 128, 12);
+  d.setColor(WHITE);
+  rsText(d, 64, -1, v.title, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  if (l.canAfford) {
+    const char *label = l.bet ? "Hold to bet" : "Hold: join";
+    rsHoldHint(d, 64 - rsHoldHintWidth(d, label) / 2, 51, label, t);
+  } else {
+    rsTapHint(d, 64 - rsTapHintWidth(d, "Not enough sats") / 2, 51, "Not enough sats");
+  }
+}
+
 // "Skippy opened a Pickleball room": hold joins, a tap (or 20 s) says no.
 // In a room with a bet this is also the bet's confirmation (the same long
 // hold as "BET 50 sats?"), so joining never asks twice.
@@ -889,12 +1108,16 @@ bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen
   s_acceptedCode = s_inviteHasCode ? nearbyCodeHex(s_inviteCode) : String();
   const uint16_t bet = s_inviteListing.bet;
   const unsigned long HOLD_MS = bet ? 1500 : HOLD_SELECT_MS;
-  char line1[32], line2[32];
-  snprintf(line1, sizeof(line1), "%s: %s", s_inviteListing.host, gameTitle(game));
-  String line2s = bet ? "Bet " + satsText(bet) + ", win the pot" : String("Free game");
-  copyStr(line2, sizeof(line2), line2s.c_str());
-  const char *line3 = !s_inviteListing.canAfford ? "Not enough sats to join" : bet ? "Lose: the bet is gone" : nullptr;
-  const char *foot = !s_inviteListing.canAfford ? "Tap: OK" : bet ? "Hold to bet  Tap: no" : "Hold: join  Tap: no";
+  // "Ping": the host's pet in radar rings (built once; the game's icon when
+  // the server didn't say what it looks like)
+  InviteView view;
+  view.game = game;
+  view.listing = &s_inviteListing;
+  if (s_inviteListing.hostKind >= 0)
+    roomPetBuild(view.pet, (PetKind)s_inviteListing.hostKind, s_inviteListing.hostWearing, 1.5f, 0, ROOM_PET_MAX_FRAMES);
+  d.setFont(ArialMT_Plain_10);
+  view.title = rsFit(d, s_inviteListing.host, 128 - d.getStringWidth(" wants to play!"), ArialMT_Plain_10) +
+               " wants to play!";
   soundPlay(SND_TURN, NOTES(SND_TURN), false);
   while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
   unsigned long start = millis(), pressStart = 0;
@@ -908,7 +1131,7 @@ bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen
     if (down && !wasDown) pressStart = now;
     if (!down && wasDown && now - pressStart >= 40) break;  // a tap: no
     wasDown = down;
-    drawScreen(d, "COME PLAY!", line1, line2, line3, foot);
+    drawInvite(d, view, t);
     if (down && s_inviteListing.canAfford) {
       unsigned long held = now - pressStart;
       if (held >= HOLD_MS) { join = true; d.display(); break; }
@@ -926,15 +1149,43 @@ bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen
 
 // "Leave the room?": hold leaves, a tap (or 10 s) stays. Leaving is never a
 // hold on the lobby itself: players hold expecting to start or get ready.
+// Your pet (sad) under an arrow pointing at a door standing ajar; what
+// leaving does on the right
+static void drawLeave(SSD1306Wire &d, const RoomPet &pet, const String &l1, const String &l2, unsigned long t) {
+  d.clear();
+  if (pet.ok()) {
+    int last = pet.n - 1;
+    rsPutMid(d, pet.frame(t < 1500 ? min<unsigned long>(last, t / 250) : last), 21, 35);
+  }
+  int s = (int)((t / 120) % 5);
+  d.drawHorizontalLine(8 + s, 9, 20);
+  d.drawLine(27 + s, 9, 23 + s, 5);
+  d.drawLine(27 + s, 9, 23 + s, 13);
+  d.drawRect(42, 6, 20, 44);         // the frame
+  d.drawLine(49, 10, 60, 7);         // the door swung in, a gap beside it
+  d.drawLine(49, 45, 60, 48);
+  d.drawVerticalLine(49, 10, 36);
+  d.drawVerticalLine(60, 7, 42);
+  d.fillCircle(52, 29, 1);           // its knob
+  rsText(d, 95, 4, "Leave?", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  rsText(d, 95, 24, l1, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  if (l2.length()) rsText(d, 95, 35, l2, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  rsHoldHint(d, 0, 51, "Hold: leave", t);
+  rsTapHint(d, 73, 51, "Tap: stay");
+}
+
 static bool confirmLeave(SSD1306Wire &d, const Room &room) {
   holdPressSwallow();
-  String back = room.bet ? "Your " + satsText(room.bet) + " come back" : String();
+  RoomPet pet;
+  buildYou(pet, 1.5f, 2, ROOM_PET_MAX_FRAMES);  // ANIM_SAD
+  String back = room.bet ? satsText(room.bet) + " back" : String();
+  String l1 = room.youAreHost ? String("Room closes") : back.length() ? back : String("Rejoin later");
+  String l2 = room.youAreHost ? back : String();
   unsigned long start = millis();
   while (millis() - start < 10000) {
     esp_task_wdt_reset();
     soundUpdate();
-    drawScreen(d, "LEAVE THE ROOM?", room.youAreHost ? "The room closes" : "You can join again",
-               back.length() ? back.c_str() : nullptr, nullptr, "Hold: leave  Tap: stay");
+    drawLeave(d, pet, l1, l2, millis() - start);
     PressEvent ev = holdPressUpdate(anyButtonDown());
     holdPressDrawBar(d, false);
     d.display();
@@ -973,6 +1224,201 @@ static void showVersusOnce(SSD1306Wire &d, const Room &room) {
 
 enum LobbyResult { LOBBY_STARTED, LOBBY_LEFT, LOBBY_ENDED };
 
+// ----- The lobby's pictures -----
+
+struct LobbyView {
+  const Room *room = nullptr;
+  unsigned long start = 0;
+  long secs = 0;                  // until the server closes the room
+  bool canStart = false;
+  const char *busy = nullptr;     // "Starting" / "Leaving" while that request is out
+  RoomPet pets[4];
+  uint8_t layout = 0;
+  uint32_t sig = 0;               // the player list the pictures were built for
+  int lastCount = -1;
+  unsigned long arrivedAt = 0;    // a friend joined (the host's slide-in and "Derek's in!")
+  char arrived[NAME_LEN] = "";
+};
+
+static uint32_t lobbySignature(const Room &room) {
+  uint32_t h = 2166136261u;
+  auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+  mix(room.count);
+  mix(room.youAreHost);
+  for (int i = 0; i < room.count; i++) {
+    const RoomPlayer &p = room.players[i];
+    mix(p.isYou);
+    mix(p.isHost);
+    mix(p.kind);
+    for (const char *c = p.wearing; *c; c++) mix((uint8_t)*c);
+  }
+  return h;
+}
+
+// The players in the order the layout shows them: you first, then the rest
+// (the guest's screen: you and the host)
+static int lobbyOrder(const Room &room, uint8_t layout, int *out, int max) {
+  int n = 0;
+  for (int i = 0; i < room.count && n < max; i++) if (room.players[i].isYou) out[n++] = i;
+  if (layout == ROOM_LOBBY_GUEST) {
+    int h = hostIndex(room);
+    if (h >= 0 && !room.players[h].isYou && n < max) out[n++] = h;
+    return n;
+  }
+  for (int i = 0; i < room.count && n < max; i++) if (!room.players[i].isYou) out[n++] = i;
+  return n;
+}
+
+// Builds the pictures when the player list changes (never per frame)
+static void lobbyPets(LobbyView &v) {
+  const Room &room = *v.room;
+  uint32_t sig = lobbySignature(room);
+  if (sig == v.sig) return;
+  v.sig = sig;
+  v.layout = roomLobbyLayout(room.youAreHost, room.count);
+  int order[4];
+  int n = lobbyOrder(room, v.layout, order, 4);
+  float k = v.layout == ROOM_LOBBY_CROWD ? 2.5f : 2.0f;
+  for (int i = 0; i < 4; i++) {
+    if (i < n) buildPlayer(v.pets[i], room.players[order[i]], k);
+    else roomPetFree(v.pets[i]);
+  }
+}
+
+// The bottom row: its hint, "Tap: leave" in turns with it while hints show
+// (as the menu cards), or "Starting..." while that request is out
+static void lobbyFoot(SSD1306Wire &d, const LobbyView &v, unsigned long t, bool holdHint, int x,
+                      const String &waitText) {
+  if (v.busy) {
+    rsDotsText(d, 64, 51, v.busy, t, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+    return;
+  }
+  if (holdHintsVisible() && (t / 3000) % 2) {
+    rsTapHint(d, x < 0 ? 0 : 64 - rsTapHintWidth(d, "Tap: leave") / 2, 51, "Tap: leave");
+    return;
+  }
+  if (holdHint) rsHoldHint(d, 34, 51, "Hold: start", t);
+  else rsDotsText(d, x < 0 ? 0 : 64, 51, waitText, t, ArialMT_Plain_10, x < 0 ? TEXT_ALIGN_LEFT : TEXT_ALIGN_CENTER);
+}
+
+static void lobbyHeader(SSD1306Wire &d, const Room &room) {
+  // On black, so a tall hat in the line-up doesn't run into the words
+  d.setColor(BLACK);
+  d.fillRect(0, 0, rsWidth(d, gameLabel(room.game), ArialMT_Plain_10) + 1, 12);
+  String right = room.bet ? String(room.pot) : String("Free");
+  int rw = rsWidth(d, right, ArialMT_Plain_10) + (room.bet ? 8 : 0);
+  d.fillRect(127 - rw - 1, 0, rw + 1, 12);
+  d.setColor(WHITE);
+  rsText(d, 0, -1, gameLabel(room.game), ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+  if (room.bet) {
+    String pot = String(room.pot);
+    int w = rsWidth(d, pot, ArialMT_Plain_10);
+    uiCoin(d, 127 - w - 7, 5);
+    rsText(d, 127, -1, pot, ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+  } else {
+    rsText(d, 127, -1, "Free", ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+  }
+}
+
+static String hostNameOf(const Room &room) {
+  int h = hostIndex(room);
+  return h >= 0 ? String(room.players[h].name) : String("the host");
+}
+
+static void drawLobby(SSD1306Wire &d, LobbyView &v) {
+  const Room &room = *v.room;
+  unsigned long now = millis(), t = now - v.start;
+  lobbyPets(v);
+  // A friend just joined (on the host's pet): it slides in, "Derek's in!"
+  if (v.lastCount >= 0 && room.count > v.lastCount && room.youAreHost) {
+    v.arrivedAt = now;
+    copyStr(v.arrived, sizeof(v.arrived), "");
+    for (int i = room.count - 1; i >= 0; i--)
+      if (!room.players[i].isYou) { copyStr(v.arrived, sizeof(v.arrived), room.players[i].name); break; }
+  }
+  v.lastCount = room.count;
+  d.clear();
+  switch (v.layout) {
+    case ROOM_LOBBY_ALONE: {
+      lobbyHeader(d, room);
+      if (v.pets[0].ok()) rsPutMid(d, v.pets[0].frame(0), 24, 32, false, roomHop(t, 900, 2));
+      rsWaves(d, 46, 32, t, 3, false, 900);
+      rsRing(d, 96, 33, 12 + ((t / 450) % 2 ? 1 : 0), 2);   // the empty seat, breathing
+      rsText(d, 96, 24, "?", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+      char tm[12];
+      roomClockText(v.secs, tm, sizeof(tm));
+      int hx = 127 - rsWidth(d, tm, ArialMT_Plain_10) - 8;
+      rsHourglass(d, hx, 54);
+      rsText(d, 127, 51, tm, ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+      if (v.busy) rsDotsText(d, 0, 51, v.busy, t, ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+      else if (holdHintsVisible() && (t / 3000) % 2) rsTapHint(d, 0, 51, "Tap: leave");
+      else rsDotsText(d, 0, 51, "Calling pals", t, ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+      break;
+    }
+    case ROOM_LOBBY_PAIR: {
+      unsigned long ta = now - v.arrivedAt;
+      bool arriving = v.arrivedAt && ta < 2200;
+      if (v.pets[0].ok()) rsPutMid(d, v.pets[0].frame(0), 24, 32, false, roomHop(t, 900, 2));
+      float u = v.arrivedAt ? roomEase(ta / 400.0f) : 1.0f;
+      if (v.pets[1].ok())
+        rsPutMid(d, v.pets[1].frame(0), (int)(150 + (104 - 150) * u), 32, false,
+                 v.arrivedAt && ta > 400 ? roomHop((long)ta - 400, 600, 3) : 0);
+      if (v.arrivedAt && ta > 400 && ta < 1600) {
+        static const int8_t SPOTS[4][2] = {{86, 20}, {122, 16}, {84, 44}, {124, 40}};
+        rsTwinkles(d, ta, SPOTS, 4, 120);
+      }
+      if (room.game == GAME_PICKLEBALL) rsPaddleIcon(d, 50, 16, t);
+      else rsGameIcon(d, room.game, 50, 16, t);
+      if (arriving) rsText(d, 64, -1, rsFit(d, v.arrived, 100, ArialMT_Plain_10) + "'s in!", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+      else lobbyHeader(d, room);
+      lobbyFoot(d, v, t, true, 34, String());
+      break;
+    }
+    case ROOM_LOBBY_GUEST: {
+      lobbyHeader(d, room);
+      if (v.pets[0].ok()) rsPutMid(d, v.pets[0].frame(0), 24, 32, false, roomHop(t, 600, 3));
+      if (v.pets[1].ok()) rsPutMid(d, v.pets[1].frame(0), 104, 34);
+      rsThought(d, 70, 17, t);
+      d.setFont(ArialMT_Plain_10);
+      String host = rsFit(d, hostNameOf(room), 124 - d.getStringWidth("Waiting for ..."), ArialMT_Plain_10);
+      lobbyFoot(d, v, t, false, 64, "Waiting for " + host);
+      break;
+    }
+    default: {   // 3 and more: a line-up, the CPU's robot in Pickleball's 4th seat
+      bool robot;
+      int extra;
+      int shown = roomCrowdSlots(room.count, room.game == GAME_PICKLEBALL, robot, extra);
+      int order[4];
+      int n = lobbyOrder(room, v.layout, order, 4);
+      for (int i = 0; i < shown && i < n; i++) {
+        int cx = 16 + i * 32;
+        if (v.pets[i].ok()) rsPut(d, v.pets[i].frame(0), cx, 38, false, roomHop((long)t + i * 230, 700, 2));
+        const RoomPlayer &p = room.players[order[i]];
+        rsText(d, cx, 38, p.isYou ? String("You") : rsFit(d, p.name, 31, ArialMT_Plain_10), ArialMT_Plain_10,
+               TEXT_ALIGN_CENTER);
+      }
+      if (robot) {
+        rsRobot(d, 112, t);
+        rsText(d, 112, 38, "CPU", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+      } else if (extra > 0) {
+        rsText(d, 112, 18, "+" + String(extra), ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+        rsText(d, 112, 38, "more", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+      }
+      lobbyHeader(d, room);
+      if (room.youAreHost) {
+        lobbyFoot(d, v, t, true, 34, String());
+      } else {
+        d.setFont(ArialMT_Plain_10);
+        String host = rsFit(d, hostNameOf(room), 124 - d.getStringWidth("Waiting for ..."), ArialMT_Plain_10);
+        lobbyFoot(d, v, t, false, 64, "Waiting for " + host);
+      }
+      break;
+    }
+  }
+}
+
+static void lobbyFrame(SSD1306Wire &d, void *ctx) { drawLobby(d, *(LobbyView *)ctx); }
+
 static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   const unsigned long POLL_MS = 2500;
   unsigned long lastPoll = millis();      // when the room view was last refreshed
@@ -985,6 +1431,10 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   // The host tells pets nearby (ESP-NOW) that the room is open; they look it
   // up on the server and offer to join. Off again when the lobby ends.
   InviteBeacon beacon(room);
+  LobbyView view;
+  view.room = &room;
+  view.start = millis();
+  view.lastCount = room.count;
   holdPressSwallow();
   while (true) {
     esp_task_wdt_reset();
@@ -1006,33 +1456,12 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     couldStart = canStart;
 
     // Screen
-    char title[28];
-    snprintf(title, sizeof(title), "%s  %s", gameTitle(room.game),
-             room.bet == 0 ? "FREE" : (String(room.bet) + " ea").c_str());
-    String names[3];
-    for (int i = 0; i < 3; i++) names[i] = "";
-    int shown = 0;
-    for (int i = 0; i < room.count && shown < 2; i++) {
-      names[shown++] = String(room.players[i].name) + (room.players[i].isYou ? " (you)" : "");
-    }
-    if (room.count > 2) names[1] += "  +" + String(room.count - 2);
-    String status;
     // secondsLeft: time until the server closes the room if nobody starts it
     // (it then voids as "Nobody started in time"). Counted down between polls.
     long secs = (long)room.secondsLeft - (long)((millis() - lastPoll) / 1000);
     if (secs < 0) secs = 0;
-    if (room.youAreHost && room.count < 2) {
-      names[1] = "Waiting for friends";
-      status = String("Room closes in ") + String(secs / 60) + ":" + (secs % 60 < 10 ? "0" : "") + String(secs % 60);
-    } else if (room.youAreHost) {
-      status = room.bet ? "Pot: " + satsText(room.pot)
-             : (room.game == GAME_PICKLEBALL && room.count == 3) ? String("Ready! CPU plays 4th")
-             : String("Ready!");
-    } else {
-      status = room.bet ? "Pot: " + satsText(room.pot) : String("Waiting for host");
-    }
-    // Hold is always "go" (start), tap is "leave" (which asks first)
-    String foot = canStart ? String("Hold: start  Tap: leave") : String("Tap: leave");
+    view.secs = secs;
+    view.canStart = canStart;
     unsigned long cycleT = (millis() - cycleStart) % (LOBBY_SHOW_MS + PB_HOWTO_PAGES * PB_HOWTO_PAGE_MS);
     bool showHowTo = room.game == GAME_PICKLEBALL && !canStart && cycleT >= LOBBY_SHOW_MS &&
                      !holdPressActive();
@@ -1040,7 +1469,7 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
       unsigned long ht = cycleT - LOBBY_SHOW_MS;
       drawPbLobbyHowTo(d, (int)(ht / PB_HOWTO_PAGE_MS), ht % PB_HOWTO_PAGE_MS);
     } else {
-      drawScreen(d, title, names[0].c_str(), names[1].length() ? names[1].c_str() : nullptr, status.c_str(), foot.c_str());
+      drawLobby(d, view);
     }
 
     PressEvent ev = holdPressUpdate(anyButtonDown());
@@ -1052,13 +1481,16 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     d.display();
 
     if (ev == PRESS_HOLD && canStart) {
-      drawScreen(d, title, "Starting...", nullptr, nullptr, nullptr);
+      view.busy = "Starting";
+      drawLobby(d, view);
       d.display();
+      ScreenRedraw redraw(d, lobbyFrame, &view);  // the lobby keeps moving while it starts
       if (roomAction(room, "start") && isStatus(room, "playing")) {
         playMenuSelectTone();
         return LOBBY_STARTED;
       }
-      showMessage(d, "Couldn't start", lastError, 1800);
+      view.busy = nullptr;
+      showError(d, lastError, "Couldn't start", 1800);
       lastPollSent = 0;  // refresh right away
     } else if (ev == PRESS_HOLD) {
       // Nothing to start yet: say what's happening instead of leaving
@@ -1067,8 +1499,10 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
     } else if (ev == PRESS_TAP) {
       playButtonChirp();
       if (confirmLeave(d, room)) {
-        drawScreen(d, title, "Leaving...", nullptr, nullptr, nullptr);
+        view.busy = "Leaving";
+        drawLobby(d, view);
         d.display();
+        ScreenRedraw redraw(d, lobbyFrame, &view);  // the lobby keeps moving while it leaves
         uint16_t bet = room.bet;
         if (roomAction(room, "leave")) {
           if (bet > 0) {
@@ -1078,7 +1512,8 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
           }
           return LOBBY_LEFT;
         }
-        showMessage(d, "Couldn't leave", lastError, 1800);
+        view.busy = nullptr;
+        showError(d, lastError, "Couldn't leave", 1800);
       }
       lastPollSent = 0;  // refresh right away
     }
@@ -1093,17 +1528,45 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
 // The result screen with a "Play again / Leave" choice in the footer (tap:
 // switch, hold: pick). Returns true for Play again; Leave, or 30 s without
 // input, returns false.
-static bool chooseAgain(SSD1306Wire &d, const char *title, const char *l1, const char *l2,
-                        const char *l3) {
+// The result screens draw their picture (ResultView: when it started, and
+// whether the pills show yet); chooseAgain adds the pills on top.
+struct ResultView {
+  unsigned long start = 0;
+  bool pills = true;      // drawn now (the podium shows its title first)
+  bool pillsTop = false;  // in the title row (the podium) or down the right (Pickleball)
+};
+typedef void (*ResultDrawFn)(SSD1306Wire &d, ResultView &v);
+
+static void drawAgainPills(SSD1306Wire &d, const ResultView &v, int choice, bool timeUp) {
+  if (!v.pills) return;
+  if (v.pillsTop) {
+    d.setColor(BLACK);
+    d.fillRect(0, 0, 128, 13);
+    d.setColor(WHITE);
+    if (timeUp) rsText(d, 2, -1, "Time's up", ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+    else rsPill(d, 2, 0, 62, "Play again", choice == 0);
+    rsPill(d, 68, 0, 58, "Leave", timeUp || choice == 1);
+  } else {
+    if (timeUp) rsText(d, 96, 33, "Time's up", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+    else rsPill(d, 66, 33, 60, "Play again", choice == 0);
+    rsPill(d, 66, 48, 60, "Leave", timeUp || choice == 1);
+  }
+}
+
+static bool chooseAgain(SSD1306Wire &d, ResultDrawFn draw, ResultView &view) {
   int choice = 0;  // 0 = Play again, 1 = Leave
   unsigned long lastInput = millis();
+  bool pressed = false;   // any press shows the pills at once
   holdPressSwallow();  // a press already down (e.g. the last shot) doesn't count
   // Out of game time: the game just played counted in full; now only Leave
   if (gameTimeUp()) {
     while (millis() - lastInput < 30000) {
       esp_task_wdt_reset();
       soundUpdate();
-      drawScreen(d, title, l1, l2, l3, "Game time's up  > Leave");
+      if (holdPressActive()) pressed = true;
+      view.pills = !view.pillsTop || roomPillsShown(millis() - view.start, pressed);
+      draw(d, view);
+      drawAgainPills(d, view, 1, true);
       PressEvent ev = holdPressUpdate(anyButtonDown());
       holdPressDrawBar(d, false);
       d.display();
@@ -1118,7 +1581,10 @@ static bool chooseAgain(SSD1306Wire &d, const char *title, const char *l1, const
   while (millis() - lastInput < 30000) {
     esp_task_wdt_reset();
     soundUpdate();
-    drawScreen(d, title, l1, l2, l3, choice == 0 ? "> Play again    Leave" : "  Play again  > Leave");
+    if (holdPressActive()) pressed = true;
+    view.pills = !view.pillsTop || roomPillsShown(millis() - view.start, pressed);
+    draw(d, view);
+    drawAgainPills(d, view, choice, false);
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (holdPressActive()) lastInput = millis();
     holdPressDrawBar(d, false);
@@ -1136,6 +1602,48 @@ static bool chooseAgain(SSD1306Wire &d, const char *title, const char *l1, const
   return false;
 }
 
+// The podium: the top three on blocks as high as their place (ties alike),
+// the winner hopping; the title row turns into Play again / Leave
+struct PodiumView : ResultView {
+  const Room *room = nullptr;
+  int order[3] = {-1, -1, -1};
+  int places[3] = {0, 0, 0};
+  int n = 0;
+  RoomPet pets[3];
+  String title, money;
+};
+
+static void drawPodium(SSD1306Wire &d, ResultView &rv) {
+  PodiumView &v = (PodiumView &)rv;
+  unsigned long t = millis() - v.start;
+  d.clear();
+  for (int k = 0; k < v.n; k++) {
+    const RoomPlayer &p = v.room->players[v.order[k]];
+    int x = roomPodiumX(k), w = 38, top = roomPodiumTop(v.places[k]);
+    float u = roomEase(((long)t - k * 200) / 350.0f);
+    int yy = (int)(64 - (64 - top) * u);
+    if (yy < 64) d.drawRect(x, yy, w, 64 - yy + 1);
+    if (64 - yy > 12) rsText(d, x + w / 2, yy + 1, String(p.score), ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+    if (u >= 1 && v.pets[k].ok())
+      rsPut(d, v.pets[k].frame(0), x + w / 2, top - 1, false,
+            v.places[k] == 1 ? (int)(fabsf(sinf(t / 220.0f)) * 4) : 0);
+  }
+  if (t > 700) {
+    static const int8_t SPOTS[4][2] = {{48, 16}, {80, 14}, {44, 30}, {84, 30}};
+    rsTwinkles(d, t, SPOTS, 4);
+  }
+  if (!v.pills) {
+    rsText(d, 0, -1, v.title, ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+    if (v.money.length()) {
+      int w = rsWidth(d, v.money, ArialMT_Plain_10);
+      uiCoin(d, 127 - w - 7, 5);
+      rsText(d, 127, -1, v.money, ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+    }
+  }
+}
+
+static void podiumFrame(SSD1306Wire &d, void *ctx) { drawPodium(d, *(ResultView *)ctx); }
+
 static int showTurnResults(SSD1306Wire &d, const Room &room, bool &again) {
   // Rank by score (seat order breaks ties for display)
   int order[ROOM_MAX_PLAYERS];
@@ -1143,18 +1651,6 @@ static int showTurnResults(SSD1306Wire &d, const Room &room, bool &again) {
   for (int i = 0; i < room.count; i++)
     for (int j = i + 1; j < room.count; j++)
       if (room.players[order[j]].score > room.players[order[i]].score) { int t = order[i]; order[i] = order[j]; order[j] = t; }
-  String lines[3];
-  for (int k = 0; k < 3; k++) {
-    if (k >= room.count) break;
-    const RoomPlayer &p = room.players[order[k]];
-    // Equal scores share a place (1, 1, 3), so a tie doesn't read as a win
-    // for whoever played first
-    int place = 1;
-    for (int i = 0; i < room.count; i++) if (room.players[i].score > p.score) place++;
-    char buf[28];
-    snprintf(buf, sizeof(buf), "%d %-10s %ld", place, p.isYou ? "You" : p.name, (long)p.score);
-    lines[k] = buf;
-  }
   // Top score shared by more than one player: a tie (the server splits the
   // pot between them), not a win for whoever went first
   long top = room.count > 0 ? (long)room.players[order[0]].score : 0;
@@ -1164,32 +1660,98 @@ static int showTurnResults(SSD1306Wire &d, const Room &room, bool &again) {
     if ((long)room.players[i].score == top) { atTop++; if (room.players[i].isYou) youAtTop = true; }
   bool tie = youAtTop && atTop > 1;
   bool won = !tie && (room.bet > 0 ? room.yourPayout > 0 : youAtTop);
-  // The outcome is the title; the ranking (winner first) is below it
-  String title;
-  if (tie) title = room.yourPayout > 0 ? "IT'S A TIE!  +" + satsText(room.yourPayout) : String("IT'S A TIE!");
-  else if (room.yourPayout > 0) title = "YOU WIN!  +" + satsText(room.yourPayout);
-  else if (room.bet > 0) title = "You lost " + satsText(room.bet);
-  else title = won ? String("YOU WIN!") : String("GOOD GAME!");
-  drawScreen(d, title.c_str(), lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
-             lines[2].length() ? lines[2].c_str() : nullptr, nullptr);
+  // The outcome is the title; the money beside it
+  PodiumView v;
+  v.room = &room;
+  v.pillsTop = true;
+  v.pills = false;
+  v.title = tie ? String("It's a tie!") : won || room.yourPayout > 0 ? String("You win!")
+          : room.bet > 0 ? String("You lost") : String("Good game!");
+  if (room.yourPayout > 0) v.money = "+" + String(room.yourPayout);
+  else if (room.bet > 0) v.money = "-" + String(room.bet);
+  int32_t scores[ROOM_MAX_PLAYERS];
+  for (int i = 0; i < room.count; i++) scores[i] = room.players[i].score;
+  v.n = min(3, (int)room.count);
+  for (int k = 0; k < v.n; k++) {
+    v.order[k] = order[k];
+    v.places[k] = roomPlace(scores, room.count, order[k]);   // equal scores share a place (1, 1, 3)
+    buildPlayer(v.pets[k], room.players[order[k]], 2.5f);
+  }
+  v.start = millis();
+  drawPodium(d, v);
   d.display();
-  if (won || tie) soundPlayBlocking(SND_WIN, NOTES(SND_WIN), false);
-  else soundPlayBlocking(SND_LOSE, NOTES(SND_LOSE), false);
-  again = chooseAgain(d, title.c_str(), lines[0].c_str(), lines[1].length() ? lines[1].c_str() : nullptr,
-                      lines[2].length() ? lines[2].c_str() : nullptr);
+  {
+    // The podium rises while the fanfare plays (presses wait, as before)
+    ScreenRedraw redraw(d, podiumFrame, &v);
+    soundPlay(won || tie ? SND_WIN : SND_LOSE, won || tie ? NOTES(SND_WIN) : NOTES(SND_LOSE), false);
+    while (soundBusy()) {
+      esp_task_wdt_reset();
+      soundUpdate();
+      screenRedrawTick();
+      delay(2);
+    }
+  }
+  again = chooseAgain(d, drawPodium, v);
   return won ? 30 : tie ? 22 : 15;
+}
+
+// The winner's pet jumping in twinkles, the score and the sats beside it
+struct PbResultView : ResultView {
+  RoomPet pet;
+  bool iWon = false;
+  String name, score, money;
+};
+
+static void drawPbResult(SSD1306Wire &d, ResultView &rv) {
+  PbResultView &v = (PbResultView &)rv;
+  unsigned long t = millis() - v.start;
+  d.clear();
+  int jump = (int)(fabsf(sinf(t / 260.0f)) * 6);
+  if (v.pet.ok()) rsPutMid(d, v.pet.frame(0), 30, 34, false, jump);
+  rsTwinkles(d, t, TWINKLES_SIDE, v.iWon ? 6 : 4);
+  if (v.iWon) {
+    rsText(d, 96, -2, "You win!", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+    rsText(d, 66, 17, v.score, ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+    if (v.money.length()) {
+      uiCoin(d, 98, 23);
+      rsText(d, 105, 17, v.money, ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+    }
+  } else {
+    rsText(d, 96, -2, v.name, ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+    rsText(d, 96, 16, v.score, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  }
 }
 
 // Returns true for Play again.
 static bool showPickleballResult(SSD1306Wire &d, const Room &room, const PbMatchOutcome &m) {
-  char score[16];
-  snprintf(score, sizeof(score), "%u - %u", (unsigned)m.scoreLeft, (unsigned)m.scoreRight);
-  // One line says who won; the next only adds the money, if any
-  String money;
-  if (room.yourPayout > 0) money = "+" + satsText(room.yourPayout) + "!";
-  else if (room.bet > 0) money = "Lost " + satsText(room.bet);
-  return chooseAgain(d, "PICKLEBALL", score, m.iWon ? "You win!" : "You lose",
-                     money.length() ? money.c_str() : nullptr);
+  PbResultView v;
+  v.iWon = m.iWon;
+  // Your side's score first
+  int mySide = 0, winner = -1;
+  for (int i = 0; i < room.count; i++)
+    if (room.players[i].isYou) mySide = roomPbSide(room.players[i].seat);
+  unsigned mine = mySide == 0 ? m.scoreLeft : m.scoreRight, theirs = mySide == 0 ? m.scoreRight : m.scoreLeft;
+  String score = String(mine) + "-" + String(theirs);
+  if (m.iWon) {
+    buildYou(v.pet, 1.5f);
+    v.score = score;
+    if (room.yourPayout > 0) v.money = "+" + String(room.yourPayout);
+  } else {
+    // The winner celebrates: the first pet on the winning side
+    for (int i = 0; i < room.count && winner < 0; i++)
+      if (!room.players[i].isYou && roomPbSide(room.players[i].seat) == m.winnerSide) winner = i;
+    if (winner >= 0) {
+      buildPlayer(v.pet, room.players[winner], 1.5f);
+      v.name = rsFit(d, room.players[winner].name, 62, ArialMT_Plain_16);
+    } else {
+      v.name = "They win";
+    }
+    String full = "wins  " + score + (room.bet > 0 ? "  -" + String(room.bet) : String());
+    v.score = rsWidth(d, full, ArialMT_Plain_10) <= 62 ? full
+            : room.bet > 0 ? score + "  -" + String(room.bet) : "wins " + score;
+  }
+  v.start = millis();
+  return chooseAgain(d, drawPbResult, v);
 }
 
 // ============================================================================
@@ -1286,6 +1848,109 @@ static void liveReceive(const Room &room, LiveView &v) {
 // Playing
 // ============================================================================
 
+// ----- Turn games: your turn, someone else's, your score going out -----
+
+struct TurnView {
+  const Room *room = nullptr;
+  unsigned long start = 0;
+  RoomPet you;
+  RoomPet player;          // whoever's turn it is
+  int playerFor = -1;
+  int best = -1;           // the best score so far (-1: none yet)
+  int bestIdx = -1;
+  long secs = 0, secsMax = 1;
+  // watching
+  int turnIdx = -1;
+  int played = 0;
+  bool showLive = false;
+  int liveScore = 0;
+  bool liveOver = false;
+  // sending
+  int score = 0;
+};
+
+// "Your turn!": your pet hops beside the score to beat and the game; a
+// little clock counts down the time to start
+static void drawYourTurn(SSD1306Wire &d, TurnView &v) {
+  unsigned long t = millis() - v.start;
+  d.clear();
+  rsText(d, 64, -2, "Your turn!", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  if (v.you.ok()) rsPutMid(d, v.you.frame(0), 20, 33, false, roomHop(t, 420, 4));
+  if (v.best >= 0) {
+    rsText(d, 66, 16, "Beat", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+    rsText(d, 66, 26, String(v.best), ArialMT_Plain_24, TEXT_ALIGN_CENTER);
+  } else {
+    rsText(d, 66, 20, "Set the", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+    rsText(d, 66, 31, "score", ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  }
+  rsGameIcon(d, v.room->game, 96, 18, t);
+  rsHoldHint(d, 0, 51, "Hold: play", t);
+  d.drawCircle(120, 57, 6);
+  float ang = (1.0f - (float)v.secs / (float)max(1L, v.secsMax)) * 6.2832f;
+  d.drawLine(120, 57, 120 + (int)lroundf(5 * sinf(ang)), 57 - (int)lroundf(5 * cosf(ang)));
+  rsText(d, 111, 51, String(v.secs) + "s", ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+}
+
+static void yourTurnFrame(SSD1306Wire &d, void *ctx) { drawYourTurn(d, *(TurnView *)ctx); }
+
+// Someone else's turn: their pet with the game flying beside it, their live
+// score big (dots while none comes), a dot per turn, the best so far
+static void drawWatching(SSD1306Wire &d, TurnView &v) {
+  const Room &room = *v.room;
+  unsigned long t = millis() - v.start;
+  if (v.playerFor != v.turnIdx) {   // a new player's turn: their picture, once
+    v.playerFor = v.turnIdx;
+    if (v.turnIdx >= 0) buildPlayer(v.player, room.players[v.turnIdx], 2.0f);
+    else roomPetFree(v.player);
+  }
+  d.clear();
+  // Dots: played, playing (blinking), to come; right-aligned
+  int x0 = 127 - 4 - (room.count - 1) * 9;
+  for (int i = 0; i < room.count; i++) {
+    int x = x0 + i * 9;
+    int st = roomTurnDot(room.players[i].played, i == v.turnIdx);
+    if (st == 1) d.fillCircle(x, 6, 2);
+    else if (st == 2) { if ((t / 300) % 2) d.drawCircle(x, 6, 3); else d.fillCircle(x, 6, 2); }
+    else d.drawCircle(x, 6, 2);
+  }
+  String who = v.turnIdx >= 0 ? String(room.players[v.turnIdx].name) : String("Someone");
+  rsText(d, 0, -1, rsFit(d, who, x0 - 8 - rsWidth(d, "'s turn", ArialMT_Plain_10), ArialMT_Plain_10) + "'s turn",
+         ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+  int by = 22 + (int)(4 * sinf(t / 180.0f));
+  if (v.player.ok()) {
+    rsPutMid(d, v.player.frame(0), 20, 33, false, roomHop(t, 500, 2));
+    rsGameIcon(d, room.game, 36, by - 14, t);
+  } else {
+    rsGameIcon(d, room.game, 10, by - 14, t);
+  }
+  if (v.showLive) rsText(d, 98, 14, String(v.liveScore), ArialMT_Plain_24, TEXT_ALIGN_CENTER);
+  else {
+    int n = roomDotCount(t);
+    for (int i = 0; i < n; i++) d.fillRect(88 + i * 8, 28, 3, 3);
+  }
+  String best = v.bestIdx >= 0
+      ? "Best: " + (room.players[v.bestIdx].isYou ? String("you") : rsFit(d, room.players[v.bestIdx].name, 50, ArialMT_Plain_10)) +
+        " " + String(v.best)
+      : String("No scores yet");
+  rsText(d, 127, 51, best, ArialMT_Plain_10, TEXT_ALIGN_RIGHT);
+}
+
+// Your score going out: big in the middle, pinging out; "Sending" stays put
+static void drawScoreSend(SSD1306Wire &d, TurnView &v) {
+  unsigned long t = millis() - v.start;
+  d.clear();
+  rsPing(d, 64, 34, t, 16, 34, 0, 12, 127, 63);
+  String sc = String(v.score);
+  int w = rsWidth(d, sc, ArialMT_Plain_24);
+  d.setColor(BLACK);
+  d.fillRect(64 - w / 2 - 4, 22, w + 8, 24);
+  d.setColor(WHITE);
+  rsText(d, 64, 20, sc, ArialMT_Plain_24, TEXT_ALIGN_CENTER);
+  rsDotsText(d, 64, -1, "Sending", t, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+}
+
+static void scoreSendFrame(SSD1306Wire &d, void *ctx) { drawScoreSend(d, *(TurnView *)ctx); }
+
 // again: set when the player picks "Play again" on the result screen.
 static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
   again = false;
@@ -1295,6 +1960,12 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
   bool turnAnnounced = false;
   LiveSession liveSession(room);
   LiveView live;
+  TurnView view;
+  view.room = &room;
+  view.start = millis();
+  buildYou(view.you, 2.0f);
+  int32_t secsSeen = -1;            // the turn's time left, counted down between polls
+  unsigned long secsAt = millis();
   holdPressSwallow();
   while (true) {
     esp_task_wdt_reset();
@@ -1323,19 +1994,15 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
         soundPlay(SND_TURN, NOTES(SND_TURN), false);
         turnAnnounced = true;
       }
-      String beat = best >= 0 ? "Beat " + String(best) : String("Set the score");
-      String pot = room.bet ? "Pot: " + satsText(room.pot) : String("Free game");
-      String foot = "Hold: play (" + String(room.secondsLeft) + "s)";
-      d.clear();
-      d.setFont(ArialMT_Plain_10);
-      d.setTextAlignment(TEXT_ALIGN_LEFT);
-      d.drawString(0, 0, "YOUR TURN!");
-      d.drawLine(0, 12, 127, 12);
-      d.setFont(ArialMT_Plain_16);
-      d.drawString(0, 14, beat);
-      d.setFont(ArialMT_Plain_10);
-      d.drawString(0, 34, pot);
-      d.drawString(0, 50, foot);
+      if (room.secondsLeft != secsSeen) {
+        if (secsSeen < 0 || room.secondsLeft > view.secsMax) view.secsMax = max<long>(1, room.secondsLeft);
+        secsSeen = room.secondsLeft;
+        secsAt = millis();
+      }
+      view.secs = max(0L, (long)room.secondsLeft - (long)((millis() - secsAt) / 1000));
+      view.best = best;
+      drawYourTurn(d, view);
+      ScreenRedraw redraw(d, yourTurnFrame, &view);  // still moving while turn_begin is out
       PressEvent ev = holdPressUpdate(anyButtonDown());
       holdPressDrawBar(d, false);
       d.display();
@@ -1343,7 +2010,7 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
         // Blocking: turn_begin and the game don't service soundUpdate()
         playMenuSelectToneBlocking();
         if (!roomAction(room, "turn_begin")) {
-          showMessage(d, "Couldn't start turn", lastError, 1800);
+          showError(d, lastError, "Couldn't start turn", 1800);
           lastPoll = 0;
           continue;
         }
@@ -1357,8 +2024,11 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
         }
         // Send the score; retry through a dropped connection
         bool sent = false;
+        view.score = score;
+        view.start = millis();
+        ScreenRedraw sending(d, scoreSendFrame, &view);  // moving while it sends and between tries
         for (int attempt = 0; attempt < 4 && !sent; attempt++) {
-          drawScreen(d, "YOUR SCORE", String(score).c_str(), "Sending...", nullptr, nullptr);
+          drawScoreSend(d, view);
           d.display();
           JsonDocument extra;
           extra["score"] = score;
@@ -1366,47 +2036,56 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
           if (!sent && strcmp(lastError, "No connection") != 0) break;  // the server said no
           if (!sent) serviceWait(1500);
         }
-        if (!sent) showMessage(d, "Score not sent", lastError, 2200);
+        if (!sent) showError(d, lastError, "Score not sent", 2200);
         else showMessage(d, "Score sent!", (String(score) + " - nice run").c_str(), 1400);
         turnAnnounced = false;
         lastPoll = 0;
+        view.start = millis();
         holdPressSwallow();
       }
     } else {
       turnAnnounced = false;
-      String who = turnIdx >= 0 ? String(room.players[turnIdx].name) : String("Someone");
-      who.toUpperCase();
-      String title = who + " IS PLAYING";
-      String turnLine = "Turn " + String(played + 1) + " of " + String(room.count);
-      String bestLine = bestIdx >= 0
-          ? "Best: " + String(room.players[bestIdx].isYou ? "You" : room.players[bestIdx].name) + " " + String(best)
-          : String("No scores yet");
-      String pot = room.bet ? "Pot: " + satsText(room.pot) : String("Free game");
       // Their score as they play, while packets keep coming (3 s grace)
       bool showLive = turnIdx >= 0 && live.player == turnIdx && !room.players[turnIdx].played &&
                       millis() - live.at < 3000;
-      if (showLive) {
-        d.clear();
-        d.setFont(ArialMT_Plain_10);
-        d.setTextAlignment(TEXT_ALIGN_LEFT);
-        d.drawString(0, 0, title);
-        d.drawLine(0, 12, 127, 12);
-        d.setFont(ArialMT_Plain_16);
-        d.drawString(0, 14, String(live.over ? "Final: " : "Score: ") + String(live.score));
-        d.setFont(ArialMT_Plain_10);
-        d.setTextAlignment(TEXT_ALIGN_RIGHT);
-        d.drawString(127, 18, String(played + 1) + "/" + String(room.count));
-        d.setTextAlignment(TEXT_ALIGN_LEFT);
-        d.drawString(0, 36, bestLine);
-        d.drawString(0, 50, pot);
-      } else {
-        drawScreen(d, title.c_str(), turnLine.c_str(), bestLine.c_str(), pot.c_str(), nullptr);
-      }
+      view.turnIdx = turnIdx;
+      view.played = played;
+      view.best = best;
+      view.bestIdx = bestIdx;
+      view.showLive = showLive;
+      view.liveScore = live.score;
+      view.liveOver = live.over;
+      drawWatching(d, view);
       d.display();
       holdPressUpdate(anyButtonDown());  // presses while waiting do nothing
     }
     delay(25);
   }
+}
+
+// "Checking score...": the final score between you and the other side. Your
+// report in: a check over your pet; the others (no per-pet flag from the
+// server, so all of them): a ring pinging out while the server waits on them
+struct CheckView {
+  RoomPet you, other;
+  String score;
+  bool reported = false;
+  unsigned long start = 0;
+};
+
+static void drawChecking(SSD1306Wire &d, void *ctx) {
+  CheckView &v = *(CheckView *)ctx;
+  unsigned long t = millis() - v.start;
+  d.clear();
+  rsDotsText(d, 64, -1, "Checking score", t, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  rsText(d, 64, 14, v.score, ArialMT_Plain_24, TEXT_ALIGN_CENTER);
+  if (v.you.ok()) {
+    int top = rsPutMid(d, v.you.frame(0), 20, 34);
+    if (v.reported) rsCheck(d, 20, top - 6);
+  }
+  float ph = (t % 1200) / 1200.0f;
+  rsRing(d, 106, 34, 13 + (int)(ph * 8), 3, 92, 12, 127, 63);
+  if (v.other.ok()) rsPutMid(d, v.other.frame(0), 106, 34, false, roomHop(t, 900, 2), true);
 }
 
 static int playPickleball(SSD1306Wire &d, Room &room, bool &again) {
@@ -1446,6 +2125,23 @@ static int playPickleball(SSD1306Wire &d, Room &room, bool &again) {
     return 0;
   }
 
+  // The checking screen: you and the other side (pictures built once)
+  CheckView check;
+  {
+    int mySide = roster[myIndex].side;
+    unsigned mine = mySide == 0 ? m.scoreLeft : m.scoreRight, theirs = mySide == 0 ? m.scoreRight : m.scoreLeft;
+    check.score = String(mine) + "-" + String(theirs);
+    buildYou(check.you, 2.0f);
+    int other = -1;
+    for (int i = 0; i < room.count && other < 0; i++)
+      if (!room.players[i].isYou && roomPbSide(room.players[i].seat) != mySide) other = i;
+    for (int i = 0; i < room.count && other < 0; i++)
+      if (!room.players[i].isYou) other = i;
+    if (other >= 0) buildPlayer(check.other, room.players[other], 2.0f);
+    check.start = millis();
+  }
+  ScreenRedraw checking(d, drawChecking, &check);  // moving through the report and the wait
+
   // Every pet reports what it saw; the server pays once they all agree
   JsonDocument extra;
   extra["winner"] = m.winnerSide == 0 ? "left" : "right";
@@ -1453,16 +2149,17 @@ static int playPickleball(SSD1306Wire &d, Room &room, bool &again) {
   extra["right"] = m.scoreRight;
   bool sent = false;
   for (int attempt = 0; attempt < 5 && !sent; attempt++) {
-    drawScreen(d, "PICKLEBALL", "Checking result...", nullptr, nullptr, nullptr);
+    drawChecking(d, &check);
     d.display();
     sent = roomAction(room, "report", &extra);
     if (!sent && strcmp(lastError, "No connection") != 0) break;
     if (!sent) serviceWait(1500);
   }
+  check.reported = sent;
   // Wait for the other pets' reports (the server gives them 2 minutes)
   unsigned long waitStart = millis();
   while (isStatus(room, "playing") && millis() - waitStart < 150000UL) {
-    drawScreen(d, "PICKLEBALL", "Checking result...", "Waiting for the", "other pets", nullptr);
+    drawChecking(d, &check);
     d.display();
     serviceWait(2500);
     roomPoll(room);
@@ -1539,7 +2236,7 @@ static bool openRoom(SSD1306Wire &d, uint8_t game, uint16_t bet, Room &room) {
   body["mac"] = espnowGetMacString();
   JsonDocument out;
   if (roomsRequest("/api/game/rooms", &body, out) != 200) {
-    showMessage(d, "Couldn't open room", lastError);
+    showError(d, lastError, "Couldn't open room");
     return false;
   }
   parseRoom(out["room"], room);
@@ -1548,21 +2245,102 @@ static bool openRoom(SSD1306Wire &d, uint8_t game, uint16_t bet, Room &room) {
 }
 
 // Join a listed room. Fills room; false on failure.
-static bool joinRoom(SSD1306Wire &d, const RoomListing &listing, Room &room) {
-  RadarScreen radar(d, "Joining", "room");
-  copyStr(room.id, sizeof(room.id), listing.id);
-  if (!roomAction(room, "join") || !room.youAreIn) {
-    showMessage(d, "Couldn't join", lastError);
-    return false;
+struct JoinedView {
+  RoomPet you, host;
+  String room;   // "Chewy's room"
+};
+
+// "You're in!": the two pets slide together and meet in a burst of twinkles
+static void joinedFrame(SSD1306Wire &d, unsigned long t, void *ctx) {
+  JoinedView &v = *(JoinedView *)ctx;
+  d.clear();
+  float u = roomEase(t / 500.0f);
+  int bump = t >= 500 && t < 620 ? 2 : 0;
+  if (v.you.ok())
+    rsPutMid(d, v.you.frame(0), (int)(-20 + (42 + bump + 20) * u), 35, false, t > 620 ? roomHop((long)t - 620, 500, 3) : 0);
+  if (v.host.ok())
+    rsPutMid(d, v.host.frame(0), (int)(150 + (86 - bump - 150) * u), 35, false, t > 620 ? roomHop((long)t - 870, 500, 3) : 0, true);
+  if (t >= 500 && t < 1200) {
+    unsigned long g = t - 500;
+    for (int k = 0; k < 8; k++) {
+      float a = k * 3.14159265f / 4, r = 6 + min<unsigned long>(g, 400) / 400.0f * 16;
+      drawTwinkle(d, 64 + (int)(r * cosf(a)), 30 + (int)(r * sinf(a) * 0.8f), (g / 100 + k) % 2 ? 2 : 3);
+    }
   }
+  if (t >= 450) rsText(d, 64, t > 600 ? 0 : -6 + (int)(t - 450) / 25, "You're in!", ArialMT_Plain_16, TEXT_ALIGN_CENTER);
+  if (t >= 700) rsText(d, 64, 52, v.room, ArialMT_Plain_10, TEXT_ALIGN_CENTER);
+  d.display();
+}
+
+static void showJoined(SSD1306Wire &d, const Room &room) {
+  JoinedView v;
+  buildYou(v.you, 2.0f);
+  int h = hostIndex(room);
+  if (h >= 0 && !room.players[h].isYou) {
+    buildPlayer(v.host, room.players[h], 2.0f);
+    v.room = rsFit(d, room.players[h].name, 90, ArialMT_Plain_10) + "'s room";
+  }
+  uiAnimate(d, 1800, joinedFrame, &v, 500);  // a press skips it
+}
+
+static bool joinRoom(SSD1306Wire &d, const RoomListing &listing, Room &room) {
+  {
+    RadarScreen radar(d, "Joining", "room");
+    copyStr(room.id, sizeof(room.id), listing.id);
+    if (!roomAction(room, "join") || !room.youAreIn) {
+      showError(d, lastError, "Couldn't join");
+      return false;
+    }
+  }
+  showJoined(d, room);  // display only, once the join has succeeded
   return true;
 }
 
 // Play again as a guest: wait (up to 30 s, tap cancels) for the last game's
 // host to open a new room for this game with the same bet. Refreshes the
 // listing; returns the room's index in it, or -1.
+struct RematchView {
+  RoomPet host;
+  uint8_t game = 0;
+  String name;
+  const uint8_t *font = ArialMT_Plain_16;   // the small one for a long name
+  unsigned long start = 0;
+};
+
+// "Waiting for Chewy...": the host's pet with rings pinging out of its face
+static void drawRematch(SSD1306Wire &d, void *ctx) {
+  RematchView &v = *(RematchView *)ctx;
+  unsigned long t = millis() - v.start;
+  d.clear();
+  rsText(d, 0, 4, "Waiting for", ArialMT_Plain_10, TEXT_ALIGN_LEFT);
+  rsDotsText(d, 0, v.font == ArialMT_Plain_16 ? 16 : 18, v.name, t, v.font, TEXT_ALIGN_LEFT);
+  int face = v.host.ok() ? 30 - rsPicHeight(v.host.frame(0)) / 10 : 30;
+  rsPing(d, 100, face, t, 12, 20, 80, 0, 127, 50);
+  if (v.host.ok()) {
+    rsPutMid(d, v.host.frame(0), 100, 30, false, roomHop(t, 900, 2), true);
+  } else {
+    d.setColor(BLACK);
+    d.fillCircle(100, 30, 15);
+    d.setColor(WHITE);
+    rsGameIcon(d, v.game, 86, 16, t);
+  }
+  rsTapHint(d, 0, 51, "Tap: cancel");
+}
+
 static int waitForRematchRoom(SSD1306Wire &d, uint8_t game, const char *host, uint16_t bet,
-                              RoomListing *rooms, int &n, int32_t &balance) {
+                              RoomListing *rooms, int &n, int32_t &balance,
+                              int8_t hostKind = -1, const char *hostWearing = "") {
+  RematchView view;
+  view.game = game;
+  // The name and its dots stay left of the rings (76 px)
+  if (rsWidth(d, String(host) + "...", ArialMT_Plain_16) <= 76) view.name = host;
+  else {
+    view.font = ArialMT_Plain_10;
+    view.name = rsFit(d, host, 76 - rsWidth(d, "...", ArialMT_Plain_10), ArialMT_Plain_10);
+  }
+  if (hostKind >= 0) roomPetBuild(view.host, (PetKind)hostKind, hostWearing, 2.0f);
+  view.start = millis();
+  ScreenRedraw redraw(d, drawRematch, &view);  // moving through the waits and the list requests
   unsigned long start = millis();
   while (true) {
     for (int i = 0; i < n; i++) {
@@ -1572,7 +2350,7 @@ static int waitForRematchRoom(SSD1306Wire &d, uint8_t game, const char *host, ui
       showMessage(d, "No new room yet", "Pick a room or start one", 1800);
       return -1;
     }
-    drawScreen(d, "PLAY AGAIN", "Waiting for", host, "to open a new room", "Tap: cancel");
+    drawRematch(d, &view);
     d.display();
     if (waitOrPress(2500)) return -1;
     static Room ignored;  // static: keeps ~0.5 KB off the loop task stack
@@ -1589,7 +2367,7 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
   if (!wifiReady()) {
     showMessage(d, "Connecting WiFi...", nullptr, 10);
     if (!wifiEnsureConnected(15000)) {
-      showMessage(d, "WiFi failed", "Try again later");
+      showError(d, "WiFi failed", nullptr);
       return 0;
     }
     startedWifi = true;
@@ -1605,7 +2383,7 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
     showMessage(d, "Getting ready...", nullptr, 10);
     bool ok = fetchGanamosConfig();
     if (!ok) {
-      showMessage(d, "Can't reach Ganamos", "Try again later");
+      showError(d, "Can't reach Ganamos", nullptr);
       return 0;
     }
     if (!hasGameSecret() && !linkPetForBets(d)) return 0;
@@ -1616,6 +2394,8 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
   enum : uint8_t { REMATCH_NONE, REMATCH_HOST, REMATCH_GUEST } rematch = REMATCH_NONE;
   uint16_t rematchBet = 0;
   char rematchHost[NAME_LEN] = "";
+  int8_t rematchHostKind = -1;          // the host's look, for the wait (display only)
+  char rematchHostWearing[16] = "";
   char finishedId[sizeof(Room::id)] = "";  // the game just played
 
   int bonus = 0;
@@ -1641,7 +2421,7 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
         listed = roomsList(game, rooms, n, balance, room, inRoom);
       }
       if (!listed) {
-        showMessage(d, "Can't reach Ganamos", lastError[0] ? lastError : "Try again later");
+        showError(d, lastError, "Can't reach Ganamos");
         return bonus;
       }
       // The game we just finished isn't one to go back to
@@ -1655,17 +2435,18 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
       rematch = REMATCH_NONE;
       if (asHost) {
         if ((int32_t)rematchBet > balance) {
-          showMessage(d, "Not enough sats", "for the same bet", 1800);
+          showError(d, "Not enough sats", nullptr, 1800);
           continue;
         }
         // A new game is a new bet: confirm it like joining a room with one
         if (rematchBet > 0 && !confirmBet(d, rematchBet, balance)) continue;
         if (!openRoom(d, game, rematchBet, room)) continue;
       } else {
-        int idx = waitForRematchRoom(d, game, rematchHost, rematchBet, rooms, n, balance);
+        int idx = waitForRematchRoom(d, game, rematchHost, rematchBet, rooms, n, balance, rematchHostKind,
+                                     rematchHostWearing);
         if (idx < 0) continue;  // the MULTIPLAYER menu
         if (!rooms[idx].canAfford) {
-          showMessage(d, "Not enough sats", "for this room", 1800);
+          showError(d, "Not enough sats", nullptr, 1800);
           continue;
         }
         if (rooms[idx].bet > 0 && !confirmBet(d, rooms[idx].bet, balance)) continue;
@@ -1729,7 +2510,7 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
         } else {
           idx = pick;  // a "Join ..." item
           if (!rooms[idx].canAfford) {
-            showMessage(d, "Not enough sats", "for this room", 1800);
+            showError(d, "Not enough sats", nullptr, 1800);
             continue;
           }
           if (rooms[idx].bet > 0 && !confirmBet(d, rooms[idx].bet, balance)) continue;
@@ -1763,6 +2544,13 @@ int runFriendsGame(SSD1306Wire &d, uint8_t game, uint8_t *exitTo, const char *jo
       rematchHost[0] = 0;
       for (int i = 0; i < room.count; i++) {
         if (room.players[i].isHost) copyName(rematchHost, room.players[i].name);
+      }
+      rematchHostKind = -1;
+      rematchHostWearing[0] = 0;
+      int h = hostIndex(room);
+      if (h >= 0 && !room.players[h].isYou) {
+        rematchHostKind = (int8_t)room.players[h].kind;
+        roomCopyBounded(rematchHostWearing, sizeof(rematchHostWearing), room.players[h].wearing);
       }
       round = 0;  // a new game, not a retry
       continue;

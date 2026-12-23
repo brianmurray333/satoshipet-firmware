@@ -147,19 +147,28 @@ int shopWornDrop(const String &itemId, int petX, int petY) {
 }
 
 void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh) {
+  shopCompositePetFrame(kind, itemId, 0, 0, buf, bw, bh);
+}
+
+void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh) {
   extern const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h);
+  extern const uint8_t *petKindStateFrame(PetKind kind, int state, int index, int &w, int &h);
   memset(buf, 0, bw * bh);
   auto put = [&](int x, int y, uint8_t v) { if (x >= 0 && x < bw && y >= 0 && y < bh) buf[y * bw + x] = v; };
+  // The item sits where it does on the first idle frame (so it doesn't jump
+  // between frames); the frame itself stands on the bottom row, centred
+  int w0, h0;
+  const uint8_t *f0 = petKindFrame(kind, 0, w0, h0);
   int w, h;
-  const uint8_t *f = petKindFrame(kind, 0, w, h);
+  const uint8_t *f = petKindStateFrame(kind, state, frame, w, h);
   int rb = (w + 7) >> 3, px = (bw - w) / 2, py = bh - h;
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++)
       if ((pgm_read_byte(f + y * rb + (x >> 3)) >> (x & 7)) & 1) put(px + x, py + y, 1);
   const ShopItemArt *art = itemId && itemId[0] ? artFor(itemId) : nullptr;
-  if (!art) return;
+  if (!art) return;   // none, or an item this firmware can't draw: nothing
   int x, y;
-  artPosition(*art, measureAnchors(f, w, h, kind), px, py, x, y);
+  artPosition(*art, measureAnchors(f0, w0, h0, kind), (bw - w0) / 2, bh - h0, x, y);
   int irb = (art->w + 7) >> 3;
   for (int pass = 0; pass < 2; pass++) {
     const uint8_t *bits = pass == 0 ? art->mask : art->on;
