@@ -1312,15 +1312,15 @@ void showPetConnected(SSD1306Wire &display, const String &petName) {
 // plays afterwards in the new-job slot, with the same rules as a new job: one
 // thing at a time, never over a game, a menu or another alert, it wakes a
 // sleeping screen only outside quiet hours (at night it waits until someone
-// wakes the pet), and a press skips it. About 3.8 s:
+// wakes the pet), and a press skips it. About 8 s:
 //   0-0.4 s   the kid's pet, sad, on the left
 //   0.4-1.5 s a big magic wand sweeps left to right over the whole pet, its
 //             star leaving a trail of sparkles; as the stick crosses the
 //             pet's middle the pet pops happy (with what it wears) and the
 //             happy tune plays
 //   1.5 s     "New me!" on the right, twinkles around the pet
-//   1.9 s     "Now running" and the version under it
-static const unsigned long UPGRADE_NOTICE_MS = 3800;
+//   1.9 s     "Now running" and the version under it, held until 8 s
+static const unsigned long UPGRADE_NOTICE_MS = 8000;   // the finished card stays ~6 s
 static const unsigned long WAND_FROM = 400, WAND_MS = 1100;
 static const float WAND_COS = 0.342f, WAND_SIN = 0.940f;   // the stick leans 70 degrees
 static const int WAND_LEN = 58;
