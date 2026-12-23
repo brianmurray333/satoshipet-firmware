@@ -1425,7 +1425,7 @@ static void renderUpgradeNotice(SSD1306Wire &display) {
 
   // Twinkles around the pet once it's happy
   if (happy) {
-    static const int8_t SPOTS[6][2] = {{5, 6}, {22, 3}, {40, 5}, {57, 10}, {2, 28}, {58, 32}};
+    static const int8_t SPOTS[6][2] = {{5, 6}, {22, 3}, {40, 5}, {55, 9}, {2, 28}, {56, 31}};
     for (int i = 0; i < 6; i++) {
       int ph = (int)((t / 160 + i * 2) % 6);
       if (ph < 4) drawTwinkle(display, SPOTS[i][0], SPOTS[i][1], (ph < 2 ? ph + 1 : 4 - ph) + 1);
