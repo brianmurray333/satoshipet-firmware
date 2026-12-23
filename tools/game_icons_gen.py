@@ -7,50 +7,13 @@ in a comment ('#' = lit), so the website can copy the pixels.
 
   Pong:        a court with a wall top and bottom, a dotted net, a paddle
                each side and the ball going back and forth (8 frames)
-  Sat Fighter: a pet shooting a sat to the right, a lightning bolt above
-               (6 frames). A placeholder until a pet-style design is picked:
-               replace fighter_frame() (any frame count, 28x28) and rerun;
-               the firmware only uses SATFIGHTER_ICON / SATFIGHTER_ICON_FRAMES.
+  Sat Fighter: the app's dog face wearing a karate headband (1 frame)
   Power-ups:   a lightning bolt and a shield
 
 Run: python3 tools/game_icons_gen.py [preview.png]"""
 import os, sys
 
 W = H = 28
-
-# The 16x16 game pet (pet_sprites_simple.h, game_character_bitmap)
-PET = [
-    "................",
-    "................",
-    "................",
-    "........########",
-    ".##......######.",
-    ".#.......######.",
-    "##......########",
-    ".#......#######.",
-    ".##.###########.",
-    "...##########...",
-    "...##########...",
-    "...##########...",
-    "...####..#..#...",
-    "...#..#..#..#...",
-    "...#..#..#..#...",
-    "................",
-]
-
-# An 8x8 sat (display_assets.h, bitcoin_spin_frames[0])
-SAT = [0x3c, 0x42, 0x99, 0xa5, 0xa5, 0x99, 0x42, 0x3c]
-
-BOLT = [
-    "....###.",
-    "...###..",
-    "..###...",
-    ".######.",
-    "...###..",
-    "..###...",
-    ".##.....",
-    "#.......",
-]
 
 POWER_BOLT = [
     "......##..",
@@ -124,27 +87,43 @@ def pong_frame(k):
     return g
 
 
-def fighter_frame(k):
+# The Sat Fighter menu picture: the app's dog face wearing a karate
+# headband (one frame)
+FIGHTER_ICON = [
+    "............................",
+    "............................",
+    "............................",
+    "............................",
+    "............................",
+    "....####..........####....#.",
+    "...#....#..####..#....#..#..",
+    "..#......##....##......##...",
+    ".#..##################..#.##",
+    ".#..##.###.####.###.##..#...",
+    "#...##################...#..",
+    "#..#..................#...#.",
+    "#..#..##..........##..#...#.",
+    "#..#....##......##....#...#.",
+    "#..#..................#...#.",
+    ".#.#....##......##....#..#..",
+    "..##....##......##....##....",
+    "...#..................#.....",
+    "...#.......####.......#.....",
+    "....#.......##.......#......",
+    "....#.......##.......#......",
+    "....#....#..##..#....#......",
+    ".....#....######....#.......",
+    "......#............#........",
+    ".......##........##.........",
+    ".........########...........",
+    "............................",
+    "............................",
+]
+
+
+def fighter_frame():
     g = blank()
-    for x in range(0, 28):          # ground
-        put(g, x, 27)
-    recoil = 1 if k == 0 else 0
-    art(g, PET, -recoil, 12)
-    art(g, BOLT, 20, 1 if k % 2 == 0 else 2)
-    if k < 5:
-        cx = 16 + k
-        for j, row in enumerate(SAT):
-            for i in range(8):
-                if (row >> i) & 1:
-                    put(g, cx + i, 16 + j)
-        # a speed line behind it, clear of the pet
-        for i in range(k + 1):
-            put(g, cx - 2 - i, 19)
-            put(g, cx - 2 - i, 20)
-    else:
-        # it hit something off to the right: a little burst
-        for (dx, dy) in ((0, 0), (-2, -2), (2, -2), (-2, 2), (2, 2), (0, -3), (0, 3), (-3, 0), (3, 0)):
-            put(g, 24 + dx, 20 + dy)
+    art(g, FIGHTER_ICON, 0, 0)
     return g
 
 
@@ -175,7 +154,7 @@ def carray(name, frames, w, h):
 
 if __name__ == '__main__':
     pong = [pong_frame(k) for k in range(8)]
-    fighter = [fighter_frame(k) for k in range(6)]
+    fighter = [fighter_frame()]
     bolt, shield = blank(10, 10), blank(10, 10)
     art(bolt, POWER_BOLT, 0, 0)
     art(shield, POWER_SHIELD, 0, 0)
@@ -192,7 +171,7 @@ if __name__ == '__main__':
         f.write(f'// Pong: {len(pong)} frames, ~120 ms each. Frame 0:\n{ascii(pong[0])}\n')
         f.write('#define PONG_ICON_FRAMES 8\n')
         f.write(carray('PONG_ICON', pong, W, H) + '\n')
-        f.write(f'// Sat Fighter (placeholder design): {len(fighter)} frames, ~110 ms each. Frame 2:\n{ascii(fighter[2])}\n')
+        f.write(f'// Sat Fighter: the dog in a headband, {len(fighter)} frame:\n{ascii(fighter[0])}\n')
         f.write(f'#define SATFIGHTER_ICON_FRAMES {len(fighter)}\n')
         f.write(carray('SATFIGHTER_ICON', fighter, W, H) + '\n')
         f.write(f'// Lightning bolt power-up:\n{ascii(bolt)}\n')
