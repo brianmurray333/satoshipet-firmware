@@ -54,7 +54,7 @@ void drawMenuIcon(SSD1306Wire &d, uint8_t icon, int x, int y, unsigned long t) {
       d.drawXbm(x, y, GAME_ICON_W, GAME_ICON_H, PONG_ICON[(t / 120) % PONG_ICON_FRAMES]);
       break;
     case MICON_SATFIGHTER:
-      // A pet shooting a sat, a lightning bolt above
+      // The dog in a karate headband
       d.drawXbm(x, y, GAME_ICON_W, GAME_ICON_H, SATFIGHTER_ICON[(t / 110) % SATFIGHTER_ICON_FRAMES]);
       break;
     case MICON_PICKLEBALL: {
