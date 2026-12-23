@@ -35,9 +35,13 @@ std::string portalUrlEncode(const std::string &s) {
   return out;
 }
 
-static const char *LOCK_SVG =
-    "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.5' stroke-linecap='round' aria-label='Password'>"
-    "<rect x='5' y='11' width='14' height='10' rx='2'/><path d='M8 11V7a4 4 0 0 1 8 0v4'/></svg>";
+// The lock is drawn once per page and reused on each network row (a page
+// with 15 networks is about 2 KB smaller, so it reaches the phone sooner)
+static const char *LOCK_DEF =
+    "<svg width='0' height='0' style='position:absolute' aria-hidden='true'><symbol id='lk' viewBox='0 0 24 24'>"
+    "<g fill='none' stroke='currentColor' stroke-width='2.5' stroke-linecap='round'>"
+    "<rect x='5' y='11' width='14' height='10' rx='2'/><path d='M8 11V7a4 4 0 0 1 8 0v4'/></g></symbol></svg>";
+static const char *LOCK_SVG = "<svg aria-label='Password'><use href='#lk'/></svg>";
 static const char *REFRESH_SVG =
     "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
     "<path d='M21 12a9 9 0 1 1-3-6.7L21 8'/><path d='M21 3v5h-5'/></svg>";
@@ -92,6 +96,7 @@ std::string portalPageNetworks(const std::vector<PortalNet> &nets, bool scanning
   } else if (nets.empty()) {
     p += "<p class='muted center'>No networks found yet.</p>";
   } else {
+    p += LOCK_DEF;
     for (const PortalNet &n : nets) {
       // Work/school networks need a username too: listed (so nobody wonders
       // where theirs went) but not tappable

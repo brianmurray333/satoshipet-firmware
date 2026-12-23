@@ -70,11 +70,37 @@ int main() {
   assert(portalFormValue("s=x", "p").empty() && !portalFormHas("s=x", "p"));
   assert(portalFormHas("s=x&open=1", "open") && portalFormHas("open", "open"));
   assert(portalFormValue("s=%zz%4", "s") == "%zz%4");
+  // 0.1.19: the lock is drawn once and reused per row, and a full list
+  // (15 networks, the most shown) stays small enough to arrive quickly
+  { std::vector<PortalNet> many;
+    for (int i = 0; i < 15; i++) many.push_back({"HomeNetwork-" + std::to_string(i), -50 - 3 * i, true});
+    std::string q = portalPageNetworks(many, false, "");
+    size_t locks = 0;
+    for (size_t at = q.find("href='#lk'"); at != std::string::npos; at = q.find("href='#lk'", at + 1)) locks++;
+    assert(locks == 15 && has(q, "<symbol id='lk'"));
+    printf("network page: %zu bytes with 15 networks\n", q.size());
+    assert(q.size() < 12000); }
   // Tap feedback script is on every page
   assert(has(portalPagePassword("x", true), "Joining..."));
   puts("portal pages ok");
 }
 '''
+# The setup portal's server (setup_portal.cpp, hardware: text checks). Phones'
+# "is there internet?" checks get a tiny redirect at once, never the page;
+# icons get a quick 404 instead of the page again; the captive portal API
+# (DHCP option 114) gets its JSON; several connections at once fit
+portal = (root / 'setup_portal.cpp').read_text()
+for probe in ['"/hotspot-detect.html"', '"/generate_204"', '"/gen_204"', '"/connecttest.txt"', '"/ncsi.txt"']:
+    assert probe in portal, probe
+assert '} else if (isProbe(path)) {\n    sendRedirectHome(c);' in portal
+assert portal.index('isProbe(path)') < portal.index('path == "/" && method == "GET"')
+assert '"/favicon.ico"' in portal and '404 Not Found' in portal
+assert 'application/captive+json' in portal and 'user-portal-url' in portal
+assert 'WiFiServer server(80, LISTEN_QUEUE);' in portal and 'static const int MAX_CONNS = 10;' in portal
+assert 'WiFi.setSleep(false);' in portal
+# Timing lines a real-device log can be read for
+assert 'probe answered' in portal and 'page served' in portal and 'captive API answered' in portal
+
 cxx = shutil.which('clang++') or shutil.which('g++')
 with tempfile.TemporaryDirectory() as d:
     t = Path(d) / 't.cpp'

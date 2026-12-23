@@ -34,7 +34,7 @@ GanamosConfig ganamosConfig = {
   ""           // rejectionPostTitle
 };
 int lastHttpCode = 0; // Track last HTTP response code
-bool pairingScanned = false;  // unpaired: someone opened this pet's QR link (the 404 says so)
+PairScanView pairScan;  // unpaired: someone opened this pet's QR link (each 404 says so, or not)
 
 static const char GANAMOS_BASE_URL[] = "https://www.ganamos.earth";
 static const uint16_t GANAMOS_HTTP_TIMEOUT_MS = 5000;
@@ -642,7 +642,7 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
     // Drain the error body so the connection stays reusable. An unpaired
     // pet's 404 says whether its QR link has been opened (pet setup started)
     String body = http.getString();
-    if (lastHttpCode == 404) pairingScanned = body.indexOf("\"scanned\":true") >= 0;
+    if (lastHttpCode == 404) pairScan.noteAnswer(body.indexOf("\"scanned\":true") >= 0, millis());
   }
   http.end();
   if (lastHttpCode < 0) {

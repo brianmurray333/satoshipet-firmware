@@ -80,4 +80,89 @@ inline bool setupNeedsPower(bool charging, float volts) {
   return !setupOnPower(charging, volts) && volts < SETUP_MIN_BATTERY_V;
 }
 
+// "Plugged in?" from the voltage alone can miss a charger: a slow cable, or a
+// charger that holds the reading nearly still, never shows the rise. So a
+// reading that hasn't fallen over the last minute counts as plugged in too
+// (prev: the battery sample before the latest, gapMs apart: at least about
+// a minute, and not so old it says nothing). On battery the cell sags only
+// slowly, so this can keep a pet on battery awake too; the empty-battery
+// sleep still catches that.
+static const float SETUP_FALL_V = 0.02f;  // a drop this big is a real fall, not noise
+inline bool setupOnPowerTrend(bool charging, float volts, float prevVolts, unsigned long gapMs) {
+  if (setupOnPower(charging, volts)) return true;
+  bool minuteOld = gapMs >= 45000UL && gapMs <= 15UL * 60000UL;
+  return minuteOld && prevVolts > 0 && volts - prevVolts > -SETUP_FALL_V;
+}
+
+// The "Plug me in / to set up" screen before the setup network. Readings
+// every couple of seconds; it goes on by itself once the cell reads enough,
+// or reads fairly well and holds steady (a charger that barely lifts it), and
+// a tap goes on anyway unless the cell is really low and falling. A weak cell
+// that browns out on Wi-Fi is still caught at boot (waitForPowerAtBoot).
+static const float SETUP_STEADY_V = 3.70f;     // with 15 s steady: go on
+static const float SETUP_TOO_LOW_V = 3.50f;    // under this and falling: stay
+static const unsigned long SETUP_STEADY_SHORT_MS = 15000;
+static const unsigned long SETUP_STEADY_LONG_MS = 60000;
+static const unsigned long SETUP_FALLING_MS = 15000;  // a fall counts this long
+
+struct PowerTrend {
+  float v = 0, peak = 0;  // smoothed reading, and its highest since it last fell
+  unsigned long steadySince = 0, fellAt = 0;
+  bool any = false, fell = false;
+  void note(float raw, unsigned long now) {
+    if (!any) {
+      any = true;
+      v = peak = raw;
+      steadySince = now;
+      return;
+    }
+    v = 0.6f * v + 0.4f * raw;
+    if (v > peak) peak = v;  // rising is fine
+    if (peak - v >= SETUP_FALL_V) {
+      fell = true;
+      fellAt = steadySince = now;
+      peak = v;
+    }
+  }
+  unsigned long steadyMs(unsigned long now) const { return any ? now - steadySince : 0; }
+  bool falling(unsigned long now) const { return fell && now - fellAt < SETUP_FALLING_MS; }
+};
+
+inline bool setupPowerAutoGo(float volts, unsigned long steadyMs) {
+  return volts >= SETUP_MIN_BATTERY_V || (volts >= SETUP_STEADY_V && steadyMs >= SETUP_STEADY_SHORT_MS) ||
+         (volts >= SETUP_TOO_LOW_V && steadyMs >= SETUP_STEADY_LONG_MS);
+}
+inline bool setupPowerTapGoes(float volts, bool falling) { return !(volts < SETUP_TOO_LOW_V && falling); }
+
+// ---- The pairing screen after the QR link was opened ----
+// The server's check-in answer says "scanned" while the grown-up is setting
+// the pet up on the phone; the pet shows the hatching egg then. Each answer
+// counts only briefly (check-ins are every 7 s), so the code comes back soon
+// after the server stops saying so. A tap on the egg shows the code again,
+// for at least a minute, even if the server still says "scanned" (the
+// grown-up backed out and needs to scan again).
+static const unsigned long PAIR_SCAN_FRESH_MS = 20000;     // about three check-ins
+static const unsigned long PAIR_SHOW_CODE_MS = 60000;
+
+struct PairScanView {
+  bool scanned = false;
+  unsigned long seenAt = 0, codeAt = 0;
+  bool codeAsked = false;
+  // Each check-in the server answered (the 404 of an unpaired pet)
+  void noteAnswer(bool saysScanned, unsigned long now) {
+    scanned = saysScanned;
+    seenAt = now;
+  }
+  void tapShowCode(unsigned long now) {
+    codeAsked = true;
+    codeAt = now;
+  }
+  bool showEgg(unsigned long now) {
+    if (!scanned || now - seenAt > PAIR_SCAN_FRESH_MS) return false;
+    if (codeAsked && now - codeAt < PAIR_SHOW_CODE_MS) return false;
+    codeAsked = false;
+    return true;
+  }
+};
+
 #endif

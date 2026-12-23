@@ -19,8 +19,12 @@ static const unsigned long DIRECT_TRY_MS = 8000;
 // WebServer handles one connection at a time and waits up to 5 s for it to
 // send a request; iPhones open spare connections ahead of time, so a tap
 // could sit behind an idle one for seconds. Here idle connections just wait
-// in their own slot and are dropped after a few seconds.
-static const int MAX_CONNS = 6;
+// in their own slot and are dropped after a few seconds. An iPhone opening
+// its setup sheet makes several connections at once, so there are slots for
+// them all, and the listen queue holds more than the core's 4 (a connection
+// that doesn't fit waits a second or more for the phone to try again).
+static const int MAX_CONNS = 10;
+static const int LISTEN_QUEUE = 12;
 static const size_t MAX_REQUEST = 2048;  // headers + form body; ours are tiny
 static const unsigned long CONN_IDLE_MS = 4000;
 
@@ -49,6 +53,8 @@ static int s_bestChannel = 1;                 // channel of the strongest networ
 // once the page is on the phone
 static volatile bool s_phoneJoinedEvt = false, s_phoneLeftEvt = false;
 static bool s_pageServed = false;
+static volatile unsigned long s_phoneJoinedAt = 0;  // for the timing logs
+static bool s_probeLogged = false, s_pageLogged = false;
 enum PortalScreen { SCREEN_QR, SCREEN_PHONE, SCREEN_PICK };
 static PortalScreen s_screen = SCREEN_QR;
 static volatile int s_lastReason = 0;         // last station disconnect reason
@@ -144,6 +150,25 @@ static void sendStatus(WiFiClient &c) {
                   std::to_string(body.size()) + "\r\n\r\n" + body);
 }
 
+// Milliseconds since the phone joined the setup network, for the logs
+static unsigned long sinceJoined() { return s_phoneJoinedAt ? millis() - s_phoneJoinedAt : 0; }
+
+// The addresses phones and computers load to ask "is there internet?". The
+// answer decides when the setup sheet opens (iPhone: anything but its
+// "Success" page; Android: anything but 204), so they get a tiny redirect
+// straight away, never the full page.
+static bool isProbe(const std::string &path) {
+  static const char *const PROBES[] = {
+      "/hotspot-detect.html", "/library/test/success.html",  // Apple
+      "/generate_204", "/gen_204",                            // Android, Chrome
+      "/connecttest.txt", "/ncsi.txt", "/redirect",          // Windows
+      "/success.txt", "/canonical.html", "/check_network_status.txt"};
+  for (const char *p : PROBES) {
+    if (path == p) return true;
+  }
+  return false;
+}
+
 static void sendRedirectHome(WiFiClient &c) {
   std::string loc = std::string("http://") + s_ip.toString().c_str() + "/";
   writeAll(c, "HTTP/1.1 302 Found\r\nLocation: " + loc + "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -151,10 +176,21 @@ static void sendRedirectHome(WiFiClient &c) {
 
 // One complete request: method, path, query string and (for POST) form body.
 static void route(WiFiClient &c, const std::string &method, const std::string &path, const std::string &query,
-                  const std::string &body) {
+                  const std::string &body, bool captiveJson) {
   s_lastActivity = millis();
   // Timestamped so a slow setup sheet can be traced (path only, never the body)
   Serial.printf("Portal %lu ms: %s %s\n", millis(), method.c_str(), path.c_str());
+  if (captiveJson) {
+    // The captive portal API (RFC 8908), at the address the setup network's
+    // DHCP hands out (option 114): phones that use it open the setup page
+    // from this answer without waiting for their own internet check
+    std::string j = s_joinState == JOIN_OK ? "{\"captive\":false}"
+                                           : std::string("{\"captive\":true,\"user-portal-url\":\"http://") + s_ip.toString().c_str() + "/\"}";
+    writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: application/captive+json\r\nCache-Control: private\r\nConnection: close\r\nContent-Length: " +
+                    std::to_string(j.size()) + "\r\n\r\n" + j);
+    Serial.printf("Portal %lu ms: captive API answered (%lu ms after the phone joined)\n", millis(), sinceJoined());
+    return;
+  }
   if (s_joinState == JOIN_OK && path != "/status") {
     // Joined. The phone's "is there internet?" checks now get the answer
     // that means online, so its setup sheet shows Done and doesn't open
@@ -169,10 +205,27 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
     } else {
       sendPage(c, portalPageConnecting(s_joinSsid, true));
     }
+  } else if (isProbe(path)) {
+    sendRedirectHome(c);
+    if (!s_probeLogged) {
+      s_probeLogged = true;
+      Serial.printf("Portal %lu ms: probe answered (%lu ms after the phone joined)\n", millis(), sinceJoined());
+    }
+  } else if (path == "/favicon.ico" || path.compare(0, 17, "/apple-touch-icon") == 0) {
+    // Icons the browser asks for on its own: none here. Without this they
+    // were redirected to the full page, sent again for nothing.
+    writeAll(c, "HTTP/1.1 404 Not Found\r\nCache-Control: max-age=600\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   } else if (path == "/" && method == "GET") {
     s_pageServed = true;
     pollScan();
-    sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
+    unsigned long t0 = millis();
+    std::string page = portalPageNetworks(s_nets, s_scanning, s_error);
+    sendPage(c, page);
+    if (!s_pageLogged) {
+      s_pageLogged = true;
+      Serial.printf("Portal %lu ms: page served (%u bytes in %lu ms, %lu ms after the phone joined)\n", millis(),
+                    (unsigned)page.size(), millis() - t0, sinceJoined());
+    }
   } else if (path == "/status" && method == "GET") {
     sendStatus(c);
   } else if (path == "/scan" && method == "GET") {
@@ -243,7 +296,8 @@ static bool tryHandle(Conn &k) {
   if (k.buf.size() < headEnd + 4 + contentLength) return false;  // body still arriving
 
   std::string body = k.buf.substr(headEnd + 4, contentLength);
-  route(k.client, method, path, query, body);
+  bool captiveJson = lower.find("application/captive+json") != std::string::npos;
+  route(k.client, method, path, query, body, captiveJson);
   return true;
 }
 
@@ -514,7 +568,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   dns.setErrorReplyCode(DNSReplyCode::NoError);
   dns.start(53, "*", s_ip);  // every name resolves to the pet: captive portal
 
-  WiFiServer server(80);
+  WiFiServer server(80, LISTEN_QUEUE);
   server.begin();
   server.setNoDelay(true);
 
@@ -526,6 +580,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   wifi_event_id_t apEvents = WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t) {
     if (event == ARDUINO_EVENT_WIFI_AP_STACONNECTED) {
       Serial.printf("Portal %lu ms: phone joined\n", millis());
+      s_phoneJoinedAt = millis();
       s_phoneJoinedEvt = true;
     }
     if (event == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) {
@@ -553,6 +608,8 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
   bool joined = false;
   s_lastActivity = millis();
   s_phoneJoinedEvt = s_phoneLeftEvt = s_pageServed = false;
+  s_phoneJoinedAt = 0;
+  s_probeLogged = s_pageLogged = false;
   s_screen = SCREEN_QR;
   while (true) {
     dns.processNextRequest();
@@ -561,6 +618,7 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
     // The pet's screen follows the phone (drawn here, not in the Wi-Fi event)
     if (s_phoneJoinedEvt) {
       s_phoneJoinedEvt = false;
+      s_probeLogged = s_pageLogged = false;  // time this phone's sheet
       if (s_screen == SCREEN_QR) {
         s_pageServed = false;
         s_screen = SCREEN_PHONE;
@@ -586,8 +644,13 @@ bool runSetupPortal(const char *apName, unsigned long timeoutMs, PortalStatusFn 
       }
     }
     // A phone still on the setup network counts as someone setting up (they
-    // may be typing a password), so only an empty network times out
-    if (WiFi.softAPgetStationNum() > 0) s_lastActivity = millis();
+    // may be typing a password), so only an empty network times out. Asked
+    // a few times a second, not every pass: each ask waits on the Wi-Fi task
+    static unsigned long lastStaCheck = 0;
+    if (millis() - lastStaCheck >= 250) {
+      lastStaCheck = millis();
+      if (WiFi.softAPgetStationNum() > 0) s_lastActivity = millis();
+    }
     if (timeoutMs && millis() - s_lastActivity > timeoutMs) {
       // Plugged in: no need to close for lack of a phone
       if (!keepOpen || !keepOpen()) break;

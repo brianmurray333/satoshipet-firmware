@@ -590,6 +590,7 @@
     Serial.println(maskForLog(pairingCode));
   #endif
     // Once the QR link has been opened, the egg rocks instead of the code
+    // (while the server keeps saying so; a tap brings the code back)
     static unsigned long scannedSince = 0;
     if (!wifiReady() && wifiLastConnectFailed && !wifiConnecting) {
       // Offline: the code can't pair, so say how to fix it instead
@@ -597,7 +598,7 @@
     } else if (wifiReady() && serverReach.unreachable()) {
       // On Wi-Fi, but it doesn't reach Ganamos: the same, a hold changes Wi-Fi
       drawNoInternetPairingScreen(display);
-    } else if (pairingScanned) {
+    } else if (pairScan.showEgg(millis())) {
       if (!scannedSince) scannedSince = millis();
       drawScannedEggScreen(display, millis() - scannedSince);
     } else {
@@ -1095,6 +1096,7 @@
   static String portalLine1, portalLine2;
   static bool portalHasLine2 = false;
   static unsigned long portalShownAt = 0, portalDrawnAt = 0;
+  static bool portalStill = false;  // the QR screens don't move: drawn once
 
   static void drawFitted(SSD1306Wire &d, int y, const String &text) {
     String s = text;
@@ -1117,6 +1119,7 @@
       drawWifiQrScreen(d, portalLine2, !joinScreen, noInternet ? "No internet." : nullptr);
       d.display();
       portalDrawnAt = millis();
+      portalStill = true;
       return;
     }
     d.clear();
@@ -1164,6 +1167,7 @@
     portalHasLine2 = line2 != nullptr;
     portalLine2 = line2 ? line2 : "";
     portalShownAt = millis();
+    portalStill = false;
     drawPortalFrame();
   }
 
@@ -1172,7 +1176,9 @@
 
   void portalScreenTick() {
     serialCommands();
-    if (portalShownAt && millis() - portalDrawnAt >= 150) drawPortalFrame();
+    // Each redraw holds up the setup network's replies for a moment (the
+    // screen takes ~20 ms to send), so a still screen isn't redrawn at all
+    if (portalShownAt && !portalStill && millis() - portalDrawnAt >= 150) drawPortalFrame();
   }
 
   // Enter WiFi config portal to connect to a new network
@@ -1549,21 +1555,38 @@
 
   // ===== Power during setup (setup_logic.h) =====
   // Plugged in: the setup screens, the setup network and the pairing screen
-  // stay up instead of sleeping
+  // stay up instead of sleeping. A reading that hasn't fallen over the last
+  // minute counts too: a slow charger may never show the rise that sets
+  // batteryCharging (setupOnPowerTrend)
   bool setupKeepAwake() {
-    return setupOnPower(batteryCharging, getBatteryVoltage());
+    float v = getBatteryVoltage();
+    float prev = 0;
+    unsigned long gap = 0;
+    if (battHistoryN >= 2) {
+      prev = battHistory[battHistoryN - 2];
+      gap = battHistoryAt[battHistoryN - 1] - battHistoryAt[battHistoryN - 2];
+    }
+    return setupOnPowerTrend(batteryCharging, v, prev, gap);
   }
 
   // Hatch me on a weak cell, unplugged: the setup network (full speed, radio
   // on) could brown the board out. "Plug me in to set up" until it's plugged
-  // in (the reading rises) or the cell reads enough. Sleeps like the other
-  // setup screens when nobody plugs it in.
+  // in (the reading rises) or the cell reads enough. The voltage can't always
+  // tell a charger (a slow one barely moves it), so it can never get stuck
+  // here: it goes on by itself once the reading holds steady (setup_logic.h),
+  // and a tap goes on anyway, unless the cell is really low and falling. A
+  // cell too weak for Wi-Fi then browns out and waits at boot
+  // (waitForPowerAtBoot) instead of resetting in a loop. Sleeps like the
+  // other setup screens when nobody touches it.
   void waitForSetupPower() {
     float v = getBatteryVoltage();
     if (!setupNeedsPower(batteryCharging, v)) return;
     Serial.printf("🔋 %.2f V on battery: asking to be plugged in before Wi-Fi setup\n", v);
     float startV = readBatteryVoltsNow(), lowest = startV;
     unsigned long started = millis(), lastRead = started, lastPress = started;
+    PowerTrend trend;
+    trend.note(startV, started);
+    const char *why = "plugged in";
     holdPressSwallow();
     while (true) {
       esp_task_wdt_reset();
@@ -1573,30 +1596,47 @@
         lastRead = now;
         v = readBatteryVoltsNow();
         lowest = min(lowest, v);
+        trend.note(v, now);
         // Plugged in: the charger lifts the reading (as waitForPowerAtBoot)
         if (v - lowest >= 0.03f || v - startV >= 0.03f) batteryCharging = true;
         if (!setupNeedsPower(batteryCharging, v)) break;
+        if (setupPowerAutoGo(trend.v, trend.steadyMs(now))) {
+          why = "steady";
+          break;
+        }
       }
-      if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) lastPress = now;
+      bool tapGoes = setupPowerTapGoes(trend.v, trend.falling(now));
+      PressEvent press = holdPressUpdate(anyButtonDown());
+      if (press != PRESS_NONE) {
+        lastPress = now;
+        if (tapGoes) {
+          why = "tapped";
+          break;
+        }
+      }
       if (now - lastPress > SETUP_SLEEP_MS) {
         setupSleepUntilPress(display);
         lastPress = lastRead = millis();
         startV = lowest = readBatteryVoltsNow();
+        trend = PowerTrend();
+        trend.note(startV, lastRead);
         continue;
       }
       display.clear();
       display.setTextAlignment(TEXT_ALIGN_CENTER);
-      display.drawRect(44, 4, 36, 18);  // a battery with one bar left
-      display.fillRect(80, 9, 4, 8);
-      if (((now - started) / 600) % 2 == 0) display.fillRect(47, 7, 6, 12);  // blinking
+      display.drawRect(46, 1, 32, 15);  // a battery with one bar left
+      display.fillRect(78, 5, 3, 7);
+      if (((now - started) / 600) % 2 == 0) display.fillRect(49, 4, 5, 9);  // blinking
       display.setFont(ArialMT_Plain_16);
-      display.drawString(64, 26, "Plug me in");
+      display.drawString(64, 17, "Plug me in");
       display.setFont(ArialMT_Plain_10);
-      display.drawString(64, 46, "to set up");
+      display.drawString(64, 36, "to set up");
+      // A charger the reading doesn't show: go on anyway
+      if (tapGoes) display.drawString(64, 51, "Tap: set up anyway");
       display.display();
       delay(40);
     }
-    Serial.printf("🔌 Power for setup (%.2f V%s)\n", v, batteryCharging ? ", charging" : "");
+    Serial.printf("🔌 Power for setup (%.2f V%s, %s)\n", v, batteryCharging ? ", charging" : "", why);
     holdPressSwallow();
   }
 
@@ -2567,7 +2607,7 @@ void runShopMenu() {
         }
         // Keep the (static) pairing code on screen
         displayPairingCode();
-      } else if (pairingScanned && !isDisplayOff && now - lastScannedFrame >= 60) {
+      } else if (!isDisplayOff && now - lastScannedFrame >= 60 && pairScan.showEgg(now)) {
         // Setup under way on the phone: the egg animates, and the screen
         // stays on while it does
         lastScannedFrame = now;
@@ -3148,6 +3188,16 @@ void runShopMenu() {
           playMenuSelectToneBlocking();
           enterWifiConfigPortal();
           if (wifiReady()) lastUpdate = 0;  // check in at once: online with the code
+          displayPairingCode();
+          return;
+        }
+        // On the hatching egg (setup under way on the phone): a press shows
+        // the QR code again, for a grown-up who backed out and needs to scan
+        // it again. The code stays the same; pairing still hatches as normal.
+        if (!isPaired && onboardingStep == 0 && (isShortPress || isHoldPress) && pairScan.showEgg(millis())) {
+          Serial.println(F("Tap on the egg: showing the pairing code again"));
+          pairScan.tapShowCode(millis());
+          playButtonChirp();
           displayPairingCode();
           return;
         }

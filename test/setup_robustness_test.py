@@ -2,7 +2,9 @@
 Run: python3 test/setup_robustness_test.py (requires clang++ or g++).
 
 - setup_logic.h: pairing code reuse/expiry, the "can't reach Ganamos" counter,
-  the setup portal's internet check verdict, power during setup
+  the setup portal's internet check verdict, power during setup (0.1.19: the
+  "Plug me in" screen can't trap a plugged-in pet), the hatching egg only
+  while the server says "scanned", and a tap that shows the code again
 - config.cpp: the unpaired pairing code survives a reboot, and a new one is
   made after pairing (pairingCodeForget) or a reset (clearDeviceConfig)
 - satoshi_pet_heltec.ino: a pet the server unpaired forgets the last owner's
@@ -38,6 +40,22 @@ unpaired_reset = block(ino, '          if (got404 && hadSavedConfigOnBoot')
 assert 'forgetPreviousOwner();' in unpaired_reset and 'showUnpairedNotice(display);' in unpaired_reset
 assert 'pairingCodeForget();' in block(config, 'void clearDeviceConfig()')
 assert 'pairingCodeForget();' in block(ino, '        } else if (fetchGanamosConfig()) {')
+# 0.1.19: "scanned" counts per check-in (no flag that sticks), and a press on
+# the egg shows the code again, the same code
+assert 'pairingScanned' not in ino and 'pairingScanned' not in config
+assert 'pairScan.noteAnswer(body.indexOf("\\"scanned\\":true") >= 0, millis());' in config
+egg_tap = block(ino, '        if (!isPaired && onboardingStep == 0 && (isShortPress || isHoldPress) && pairScan.showEgg(millis())) {')
+assert 'pairScan.tapShowCode(millis());' in egg_tap and 'displayPairingCode();' in egg_tap
+assert 'generatePairingCode' not in egg_tap and 'return;' in egg_tap
+assert '} else if (pairScan.showEgg(millis())) {' in block(ino, '  void displayPairingCode() {')
+screens = (root / 'setup_screens.cpp').read_text()
+egg = block(screens, 'void drawScannedEggScreen(')
+assert '"Tap: show code"' in egg and '"Hatching!"' in egg and '"Finish on"' in egg and '"the phone"' in egg
+# "Plug me in" can't trap a plugged-in pet: a tap or a steady reading goes on
+plug = block(ino, '  void waitForSetupPower() {')
+assert '"Tap: set up anyway"' in plug and 'setupPowerTapGoes(' in plug and 'setupPowerAutoGo(' in plug
+assert 'setupOnPowerTrend(' in block(ino, '  bool setupKeepAwake() {')
+
 # A hold on "No internet" opens Wi-Fi setup even though Wi-Fi is up
 assert 'serverReach.unreachable()' in ino[ino.index('isHoldPress && (!wifiReady()'):][:80]
 
@@ -139,6 +157,70 @@ int main() {
   assert(!setupOnPower(false, 3.9f));
   assert(setupNeedsPower(false, 3.6f) && !setupNeedsPower(true, 3.6f) && !setupNeedsPower(false, 3.85f));
   assert(!setupNeedsPower(false, 0.0f));  // USB, no cell
+
+  // 0.1.19: plugged in, but the reading doesn't show it (slow charger)
+  assert(setupOnPowerTrend(false, 3.62f, 3.62f, 60000));     // steady over a minute: plugged in
+  assert(setupOnPowerTrend(false, 3.63f, 3.61f, 120000));    // rising
+  assert(!setupOnPowerTrend(false, 3.58f, 3.62f, 60000));    // falling: on battery
+  assert(!setupOnPowerTrend(false, 3.62f, 3.62f, 10000));    // too soon to tell
+  assert(!setupOnPowerTrend(false, 3.62f, 3.62f, 30UL * 60000UL));  // too old to tell
+  assert(!setupOnPowerTrend(false, 3.62f, 0, 0));            // no earlier sample
+  assert(setupOnPowerTrend(true, 3.5f, 3.6f, 60000) && setupOnPowerTrend(false, 4.15f, 4.2f, 60000));
+
+  // The "Plug me in" screen: readings every 2 s
+  {
+    PowerTrend t; unsigned long now = 0;
+    // 3.72 V and steady (a charger that barely moves it): on after 15 s
+    for (; now <= 14000; now += 2000) { t.note(3.72f + ((now / 2000) % 2) * 0.005f, now); assert(!setupPowerAutoGo(t.v, t.steadyMs(now))); }
+    now = 16000; t.note(3.72f, now); assert(setupPowerAutoGo(t.v, t.steadyMs(now)));
+    assert(setupPowerTapGoes(t.v, t.falling(now)));
+  }
+  {
+    PowerTrend t; unsigned long now = 0;
+    // 3.60 V and steady: on by itself after a minute; a tap goes on any time
+    for (; now < 60000; now += 2000) { t.note(3.60f, now); assert(!setupPowerAutoGo(t.v, t.steadyMs(now))); assert(setupPowerTapGoes(t.v, t.falling(now))); }
+    t.note(3.60f, now); assert(setupPowerAutoGo(t.v, t.steadyMs(now)));
+  }
+  {
+    PowerTrend t; unsigned long now = 0;
+    // 3.45 V and falling: stays, a tap doesn't go on; steady again, a tap does
+    float v = 3.48f;
+    for (; now < 30000; now += 2000, v -= 0.006f) t.note(v, now);
+    assert(t.falling(now - 2000) && !setupPowerTapGoes(t.v, t.falling(now - 2000)));
+    assert(!setupPowerAutoGo(t.v, t.steadyMs(now - 2000)));
+    for (int i = 0; i < 20; i++, now += 2000) t.note(v, now);
+    assert(!t.falling(now - 2000) && setupPowerTapGoes(t.v, t.falling(now - 2000)));
+    // Under 3.5 V it never goes on by itself, however steady
+    for (int i = 0; i < 60; i++, now += 2000) t.note(v, now);
+    assert(!setupPowerAutoGo(t.v, t.steadyMs(now - 2000)));
+  }
+  {
+    PowerTrend t; unsigned long now = 0;
+    // 3.75 V but falling: no auto start until it holds steady 15 s
+    float v = 3.78f;
+    for (; now < 20000; now += 2000, v -= 0.008f) { t.note(v, now); }
+    assert(t.falling(now - 2000) && setupPowerTapGoes(t.v, t.falling(now - 2000)));
+    assert(!setupPowerAutoGo(t.v, t.steadyMs(now - 2000)));
+  }
+  assert(setupPowerAutoGo(3.85f, 0));  // enough: straight on
+
+  // The hatching egg: only while the server says "scanned"; a tap shows the code
+  {
+    PairScanView v;
+    assert(!v.showEgg(0));
+    v.noteAnswer(true, 1000); assert(v.showEgg(1000) && v.showEgg(1000 + PAIR_SCAN_FRESH_MS));
+    assert(!v.showEgg(1000 + PAIR_SCAN_FRESH_MS + 1));       // no fresh answer: back to the code
+    v.noteAnswer(true, 30000); assert(v.showEgg(30000));
+    v.noteAnswer(false, 37000); assert(!v.showEgg(37000));   // the server stopped saying so
+    v.noteAnswer(true, 44000); assert(v.showEgg(44000));
+    // A tap: the code for a minute, even though the server still says scanned
+    v.tapShowCode(45000);
+    for (unsigned long t = 45000; t < 45000 + PAIR_SHOW_CODE_MS; t += 7000) { v.noteAnswer(true, t); assert(!v.showEgg(t)); }
+    v.noteAnswer(true, 45000 + PAIR_SHOW_CODE_MS); assert(v.showEgg(45000 + PAIR_SHOW_CODE_MS));  // still scanned: the egg again
+    // The server stops saying scanned while the code shows: stays on the code
+    v.tapShowCode(200000); v.noteAnswer(false, 207000);
+    assert(!v.showEgg(207000) && !v.showEgg(300000));
+  }
 
   // The pairing code survives a reboot (no clock)
   String first = generatePairingCode();
