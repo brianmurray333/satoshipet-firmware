@@ -202,9 +202,15 @@ void drawMenuCard(SSD1306Wire &d, const char *title, const char *const *options,
   uint8_t icon = menuIconFor(label);
   d.setFont(ArialMT_Plain_16);
   int w = d.getStringWidth(label);
+  // Easy is practice: say so on its card, small, under the name
+  const char *note = strcmp(label, "Easy") == 0 ? "No high scores" : nullptr;
   if (icon != MICON_NONE && w <= 84) {
     drawMenuIcon(d, icon, 5, 17, t);
-    d.drawString(81, 21, label);
+    d.drawString(81, note ? 15 : 21, label);
+    if (note) {
+      d.setFont(ArialMT_Plain_10);
+      d.drawString(81, 34, note);
+    }
   } else if (w <= 118) {
     d.drawString(64, 21, label);
   } else {
