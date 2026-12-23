@@ -149,6 +149,22 @@ void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {
 }
 
 
+// The pet in a 64x64 box at x0, standing on the bottom edge as on the home
+// screen (for "New me!"): animation `state` frame `frame`, wearing `wearing`
+// when it's the idle animation (home doesn't draw it on the sad face either).
+// lift raises it (a little hop). Gives back the pet's middle (cx, cy).
+void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy) {
+  PetAnchors a = anchorsNow();
+  int petX = x0 + (64 - a.w) / 2;
+  int petY = 64 - a.h - lift;
+  int w, h;
+  const uint8_t *f = petStateFrame(state, frame, w, h);
+  d.drawXbm(petX + (a.w - w) / 2, petY + a.h - h, w, h, f);   // sad sprites can be a little bigger
+  if (state == 0) drawWornItem(d, wearing, petX, petY);
+  cx = petX + a.cx;
+  cy = petY + (a.top + a.h) / 2;
+}
+
 // The pet wearing `id` in a 64x64 box at x0: as low as fits a hat on top
 static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long t) {
   PetAnchors a = anchorsNow();

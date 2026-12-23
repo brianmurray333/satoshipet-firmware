@@ -101,6 +101,11 @@ void serviceNewJobQueue();
 // own amount and reason, one at a time (pet_blob.cpp)
 void queueCreditCelebration(int amount, const String &reason);
 void serviceCreditQueue();
+// "New me!" after an over-the-air update: shown once, when the new-job rules
+// allow (call every loop; screenBusy: a press, a warning or another notice
+// is on screen). It plays in the new-job slot (showNewJobNotification).
+void serviceUpgradeNotice(bool screenBusy);
+bool upgradeNoticeOnScreen();
 bool shopAlertAllowed();   // "New in the Shop!" may play now (shop.h)
 // "Good morning": jobs posted overnight that are still open (count, sats)
 void triggerMorningSummary(int count, long sats);

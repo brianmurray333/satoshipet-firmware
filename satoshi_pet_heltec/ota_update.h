@@ -12,6 +12,8 @@
 //      built in (ota_pubkey.h). Anything that doesn't match is thrown away.
 //   3. Once the pet has been idle with the display off for a few minutes
 //      (and it isn't quiet hours) it switches to the new slot and restarts.
+//      That start is quiet (no splash, the screen stays off); "New me!"
+//      shows later, like a new job (pet_blob.cpp, serviceUpgradeNotice).
 //   4. The new firmware has to prove itself: a successful server sync marks
 //      it good. If it restarts 3 times before that (or can't sync for 30
 //      minutes), the pet goes back to the old firmware and never takes that
@@ -30,6 +32,12 @@ void otaMarkHealthy();                // a server sync worked: this firmware is 
 void otaService(bool displayOff, unsigned long idleMs, bool quietHours, int batteryPct, bool charging);
 bool otaBusy();                       // a download is running (keep the radio on)
 void otaCancel();                     // stop a download (it's retried later)
-bool otaJustUpdated(String &version); // first boot after an update: its version
+// The first start after installing an update (the pet restarted itself):
+// start without the splash and leave the screen off
+bool otaQuietBoot();
+// "New me!" is still to show for this firmware (version: e.g. "0.1.18"). Kept
+// in flash until otaUpgradeNoticeShown(), so a restart doesn't lose it.
+bool otaUpgradeNotice(String &version);
+void otaUpgradeNoticeShown();
 
 #endif
