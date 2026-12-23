@@ -3061,12 +3061,12 @@ void runShopMenu() {
                 if (pick < 0) { goHome = true; break; }
                 mode = pick;
                 // Flappy Pet and Sat Catcher alone: how hard? (Picked once;
-                // Play again keeps it, and the cursor starts on the last pick)
+                // Play again keeps it.) The cursor always starts on Easy, so
+                // taps go Easy, Medium, Hard, Back in the order they're listed
                 if (mode == 0 && game != 1) {
                   static const char* const DIFF_OPTIONS[] = {"Easy", "Medium", "Hard", "Back"};
                   extern void setGameDifficulty(uint8_t level);
-                  extern uint8_t gameDifficulty();
-                  int diff = runListMenu(GAME_OPTIONS[game], DIFF_OPTIONS, 4, gameDifficulty());
+                  int diff = runListMenu(GAME_OPTIONS[game], DIFF_OPTIONS, 4, 0);
                   if (diff == LIST_BACK) continue;     // back to Solo / Multiplayer
                   if (diff < 0) { goHome = true; break; }
                   setGameDifficulty((uint8_t)diff);
