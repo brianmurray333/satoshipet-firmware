@@ -6,6 +6,7 @@
 #include "ca_roots.h"
 #include "economy.h"
 #include "setup_logic.h"
+#include "released_games.h"
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -674,7 +675,8 @@ static void configFilter(JsonDocument &filter) {
     "happinessDecayPer24h", "coinsEarnedSinceLastSync", "hasNewJob",
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
-    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness"
+    "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness",
+    "releasedGames"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -776,6 +778,20 @@ static bool applyConfigDoc(JsonDocument &doc) {
     assignIfChanged(ganamosConfig.shopNew, config["shopNew"]);
     extern void shopNewArrived(const String &id);
     if (ganamosConfig.shopNew.length() && ganamosConfig.shopNew != was) shopNewArrived(ganamosConfig.shopNew);
+  }
+  // Games released by the server (shipped hidden in this firmware): an array
+  // of ids such as ["pong","satfighter"]. Missing or not a list: none. One
+  // string ("pong,satfighter") is read too.
+  {
+    uint8_t released = 0;
+    JsonVariantConst rg = config["releasedGames"];
+    if (rg.is<JsonArrayConst>()) {
+      for (JsonVariantConst id : rg.as<JsonArrayConst>())
+        if (id.is<const char *>()) released |= releasedBitForId(id.as<const char *>());
+    } else if (rg.is<const char *>()) {
+      released = releasedMaskFromText(rg.as<const char *>());
+    }
+    releasedGamesApply(released);
   }
   // Game time (sent with 0 when the family has no limit; absent on old servers)
   if (config["gameLimitMin"].is<int>()) {

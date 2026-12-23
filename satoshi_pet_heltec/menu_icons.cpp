@@ -2,6 +2,7 @@
 // choice, drawn in a 28 x 28 box from the time alone.
 #include "menu_icons.h"
 #include "flappy_icon.h"
+#include "game_icons.h"   // Pong and Sat Fighter (tools/game_icons_gen.py)
 #include "hold_press.h"
 #include <string.h>
 #include <math.h>
@@ -14,6 +15,8 @@ uint8_t menuIconFor(const char *label) {
   if (strcmp(label, "Flappy Pet") == 0) return MICON_FLAPPY;
   if (strcmp(label, "Pickleball") == 0) return MICON_PICKLEBALL;
   if (strcmp(label, "Sat Catcher") == 0) return MICON_CATCHER;
+  if (strcmp(label, "Pong") == 0) return MICON_PONG;
+  if (strcmp(label, "Sat Fighter") == 0) return MICON_SATFIGHTER;
   if (strcmp(label, "Play again") == 0) return MICON_REPLAY;
   if (strcmp(label, "Menu") == 0) return MICON_HOME;
   if (strcmp(label, "All games") == 0) return MICON_GAMES;
@@ -45,6 +48,14 @@ void drawMenuIcon(SSD1306Wire &d, uint8_t icon, int x, int y, unsigned long t) {
     case MICON_FLAPPY:
       // The round bird flapping: wing up, level, down, level (flappy_icon.h)
       d.drawXbm(x, y + 2, FLAPPY_ICON_W, FLAPPY_ICON_H, FLAPPY_ICON[(t / 110) % 4]);
+      break;
+    case MICON_PONG:
+      // A court, a paddle each side and the ball going back and forth
+      d.drawXbm(x, y, GAME_ICON_W, GAME_ICON_H, PONG_ICON[(t / 120) % PONG_ICON_FRAMES]);
+      break;
+    case MICON_SATFIGHTER:
+      // A pet shooting a sat, a lightning bolt above
+      d.drawXbm(x, y, GAME_ICON_W, GAME_ICON_H, SATFIGHTER_ICON[(t / 110) % SATFIGHTER_ICON_FRAMES]);
       break;
     case MICON_PICKLEBALL: {
       // A paddle and a ball bouncing off it

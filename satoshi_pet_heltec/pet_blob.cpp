@@ -34,6 +34,7 @@ extern bool lastSyncSucceeded;
 #include "shop.h"
 #include "ota_update.h"
 #include "ota_notice_logic.h"
+#include "released_games.h"
 #include "text_scroll.h"
 
 // Forward declarations
@@ -1462,12 +1463,15 @@ bool upgradeNoticeOnScreen() {
   return showNewJobNotification && newJobIsUpgrade;
 }
 
+static bool upgradeWaiting = false;   // "New me!" still to show (the new-game alert waits for it)
+
 void serviceUpgradeNotice(bool screenBusy) {
   static bool checked = false, pending = false;
   if (!checked) {
     checked = true;
     pending = otaUpgradeNotice(upgradeVersion);
   }
+  upgradeWaiting = pending;
   if (!pending) return;
   extern bool isPaired;
   extern int onboardingStep;
@@ -1489,6 +1493,7 @@ void serviceUpgradeNotice(bool screenBusy) {
   if (!upgradeNoticeMayShow(g)) return;
 
   pending = false;
+  upgradeWaiting = false;
   otaUpgradeNoticeShown();   // once only, even if a press skips it
   showNewJobNotification = true;
   newJobIsUpgrade = true;
@@ -1499,6 +1504,32 @@ void serviceUpgradeNotice(bool screenBusy) {
   upgradeChimed = false;
   Serial.println("✨ New me! Now running v" + upgradeVersion);
   wakeForNotification();
+}
+
+// "New game!" (released_games.h) may play now: never over setup, a menu, a
+// game or another alert (one waiting included), never waking the screen
+// (it waits until someone wakes the pet), not in quiet hours, and one per wake.
+bool newGameAlertAllowed(bool screenBusy) {
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  NewGameAlertGate g;
+  g.paired = isPaired;
+  g.setupOrIntro = onboardingStep > 0;
+  g.inMenu = inMenuMode;
+  g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
+                 jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting ||
+                 shopAlertPending();
+  g.screenBusy = screenBusy;
+  g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
+  g.screenAsleep = isDisplayOff || isScreensaverActive;
+  g.quietHours = isQuietHours();
+  g.clockSet = time(nullptr) >= 1600000000;
+  g.sleptSinceLast = newGameSleptSinceLast(g.screenAsleep);
+  return newGameAlertMayShow(g);
 }
 
 void initPet(String petType) {
@@ -3278,13 +3309,14 @@ static void playCelebration(SSD1306Wire &display, int kind, int score, int rank)
   digitalWrite(RGB_LED, LOW);
 }
 
-// Shared end of every scored game (Flappy, Pickleball solo, Sat Catcher):
+// Shared end of every scored game (Flappy, Pickleball solo, Sat Catcher,
+// Pong, Sat Fighter):
 // +10 happiness for playing, an animated "GAME OVER" with the score, then the
 // score goes to that game's leaderboard (queued if offline). A top-5 or
 // personal-best score earns +20 more and a celebration (a top-5 one also shows
 // the board); a score of 0 never does. Every screen after the score is sent
 // can be left with a press. Saves the pet stats; returns the base happiness.
-// Solo game difficulty, picked before Flappy Pet and Sat Catcher: 0 easy,
+// Solo game difficulty, picked before every solo game but Pickleball: 0 easy,
 // 1 medium (how they always played), 2 hard. Room games always play medium,
 // so everyone in a room gets the same course.
 static uint8_t s_gameDifficulty = 1;
@@ -3301,7 +3333,8 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
 
   // Easy is practice: it cheers the pet up but stays off the leaderboard
   // (medium and hard count the same)
-  bool practice = (game == GAME_FLAPPY || game == GAME_SATCATCHER) && s_gameDifficulty == 0;
+  bool practice = (game == GAME_FLAPPY || game == GAME_SATCATCHER || game == GAME_PONG || game == GAME_SATFIGHTER) &&
+                  s_gameDifficulty == 0;
   String happyLine = petFainted() ? String("Revive to cheer up")
                                   : "Happiness +" + String(happinessIncrease) + (practice ? " (Easy)" : "");
   bool canSend = false;

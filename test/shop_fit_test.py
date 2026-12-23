@@ -50,7 +50,7 @@ assert 'drawTwoLines' not in blob
 
 # Solo games: Easy, Medium, Hard, Back, and the cursor starts on Easy
 assert '{"Easy", "Medium", "Hard", "Back"}' in ino
-assert 'runListMenu(GAME_OPTIONS[game], DIFF_OPTIONS, 4, 0)' in ino
+assert 'runListMenu(gameName, DIFF_OPTIONS, 4, 0)' in ino
 
 stub_arduino = r'''
 #pragma once

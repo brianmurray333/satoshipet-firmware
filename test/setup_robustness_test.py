@@ -111,6 +111,7 @@ static std::set<std::string> calls;
 void clearDeviceConfig() { calls.insert("device"); }
 void clearEconomyData() { calls.insert("economy"); }
 void shopClearLocal() { calls.insert("shop"); }
+void releasedGamesClearLocal() { calls.insert("games"); }
 void resetBalanceBaseline() { calls.insert("baseline"); }
 void knownNetsClear() { assert(!"Wi-Fi must be kept"); }
 void clearWifiFastConnect() { assert(!"Wi-Fi must be kept"); }
@@ -254,6 +255,7 @@ int main() {
   // Unpaired by the server: the last owner's data goes, Wi-Fi stays
   forgetPreviousOwner();
   assert(calls.count("device") && calls.count("economy") && calls.count("shop") && calls.count("baseline"));
+  assert(calls.count("games"));   // released games and "New game!" alerts seen (0.1.23)
 
   // clearEconomyData wipes coins, spends and the queued scores
   nvs["economy"]["localCoins"] = "50";
