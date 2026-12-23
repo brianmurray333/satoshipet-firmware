@@ -27,7 +27,7 @@ static size_t _expectedLen(uint8_t type) {
     case MSG_LOBBY_READY:    return sizeof(LobbyReadyMessage);
     case MSG_GAME_START_ACK: return sizeof(GameStartAckMessage);
     case MSG_LIVE_SCORE:     return sizeof(LiveScoreMessage);
-    case MSG_ROOM_INVITE:    return sizeof(RoomInviteMessage);
+    case MSG_ROOM_INVITE:    return sizeof(RoomInviteMessage);  // + nearby code from 0.1.20 hosts
     default:                 return 0;
   }
 }
