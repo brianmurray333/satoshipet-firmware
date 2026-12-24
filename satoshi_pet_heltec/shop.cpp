@@ -14,6 +14,7 @@
 #include "shop_items.h"
 #include "shop_icons.h"
 #include "shop_monthly.h"
+#include "referral_logic.h"
 #include <Preferences.h>
 #include <utility>
 
@@ -50,16 +51,16 @@ static const int MONTHLY_WINDOW = 6;
 
 // ---- where things go on the pet, measured from its first idle frame ----
 
-struct PetAnchors { int w, h, cx, top, eye, neck, bottom; };
+struct PetAnchors { int w, h, cx, top, eye, neck, bottom, first; };   // first: the pet's top drawn row
 
 static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
   PetAnchors a;
   int rb = (w + 7) >> 3;
   auto on = [&](int x, int y) { return (pgm_read_byte(f + y * rb + (x >> 3)) >> (x & 7)) & 1; };
-  int minx = w, maxx = 0, maxy = 0;
+  int minx = w, maxx = 0, maxy = 0, miny = h;
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++)
-      if (on(x, y)) { minx = min(minx, x); maxx = max(maxx, x); maxy = max(maxy, y); }
+      if (on(x, y)) { minx = min(minx, x); maxx = max(maxx, x); maxy = max(maxy, y); miny = min(miny, y); }
   int cx = (minx + maxx + 1) / 2;
   int top = h;  // top of the head over the middle (between the ears)
   for (int y = 0; y < h && top == h; y++)
@@ -75,6 +76,7 @@ static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
   a.cx = cx;
   a.top = top;
   a.bottom = maxy;   // the lowest drawn row (rows under it are blank)
+  a.first = miny;    // the highest (an ear tip)
   a.eye = top + (int)roundf((maxy - top) * eyeAt);
   // The owl has a body under its head: neck things go under the head
   a.neck = k == PET_OWL ? top + (int)roundf((maxy - top) * 0.55f) : maxy;
@@ -92,8 +94,15 @@ static PetAnchors anchorsNow() {
   return a;
 }
 
-// Clear the mask, then draw the item's pixels (it covers the pet behind it)
-static void drawArt(SSD1306Wire &d, const ShopItemArt &art, int x, int y) {
+static bool isAmbassador(const char *id) { return id && strcmp(id, SHOP_AMBASSADOR_ID) == 0; }
+
+// The kid's referral count, on their rosette (config referralCount)
+static int ownReferrals() { return max(0, ganamosConfig.referralCount); }
+
+// Clear the mask, then draw the item's pixels (it covers the pet behind it).
+// The Ambassador rosette then gets its number (referrals < 0: left blank,
+// for a pet whose count isn't known)
+static void drawArt(SSD1306Wire &d, const ShopItemArt &art, int x, int y, int referrals) {
   int rb = (art.w + 7) >> 3;
   for (int pass = 0; pass < 2; pass++) {
     const uint8_t *bits = pass == 0 ? art.mask : art.on;
@@ -109,6 +118,10 @@ static void drawArt(SSD1306Wire &d, const ShopItemArt &art, int x, int y) {
     }
   }
   d.setColor(WHITE);
+  if (isAmbassador(art.id) && referrals >= 0)
+    ambDrawCount(referrals, x + AMB_WIN_X, y + AMB_WIN_Y, [&](int px, int py) {
+      if (px >= 0 && px <= 127 && py >= 0 && py <= 63) d.setPixel(px, py);
+    });
 }
 
 static void artPosition(const ShopItemArt &art, const PetAnchors &a, int petX, int petY, int &x, int &y) {
@@ -127,17 +140,33 @@ static int artFirstRow(const ShopItemArt &art) {
   return art.h;
 }
 
+// The item's last row with anything in it (a ribbon's end)
+static int artLastRow(const ShopItemArt &art) {
+  int rb = (art.w + 7) >> 3;
+  for (int j = art.h - 1; j >= 0; j--)
+    for (int i = 0; i < art.w; i++)
+      if ((pgm_read_byte(art.mask + j * rb + (i >> 3)) >> (i & 7)) & 1) return j;
+  return -1;
+}
+
 // A tall hat on a tall pet would reach above the screen (the party hat's
 // pom-pom was cut off). The pet then stands lower: into the blank rows under
 // it, and at most 2 px of its feet. Whatever is still too tall sits lower on
 // the head (drawWornItem), so the whole item always shows.
+// A long neck item (liftsPet: the Ambassador rosette) that would hang below
+// the bottom row (floorY: 63 on the screen) lifts the pet instead (a
+// negative drop): just enough, and never so far that the top of the pet (an
+// ear tip) goes above row 0.
 static const int SHOP_FEET_HIDDEN_MAX = 2;
-static int wornDrop(const ShopItemArt &art, const PetAnchors &a, int petX, int petY) {
+static int wornDrop(const ShopItemArt &art, const PetAnchors &a, int petX, int petY, int floorY = 63) {
   int x, y;
   artPosition(art, a, petX, petY, x, y);
   int over = -(y + artFirstRow(art));
-  if (over <= 0) return 0;
-  return min(over, a.h - 1 - a.bottom + SHOP_FEET_HIDDEN_MAX);
+  if (over > 0) return min(over, a.h - 1 - a.bottom + SHOP_FEET_HIDDEN_MAX);
+  if (art.wear != WEAR_NECK || !art.liftsPet) return 0;
+  int under = y + artLastRow(art) - floorY;
+  if (under <= 0) return 0;
+  return -min(under, max(0, petY + a.first));
 }
 
 int shopWornDrop(const String &itemId, int petX, int petY) {
@@ -146,11 +175,12 @@ int shopWornDrop(const String &itemId, int petX, int petY) {
   return art ? wornDrop(*art, anchorsNow(), petX, petY) : 0;
 }
 
-void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh) {
-  shopCompositePetFrame(kind, itemId, 0, 0, buf, bw, bh);
+void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh, int referrals) {
+  shopCompositePetFrame(kind, itemId, 0, 0, buf, bw, bh, referrals);
 }
 
-void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh) {
+void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh,
+                           int referrals) {
   extern const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h);
   extern const uint8_t *petKindStateFrame(PetKind kind, int state, int index, int &w, int &h);
   memset(buf, 0, bw * bh);
@@ -161,14 +191,17 @@ void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int fram
   const uint8_t *f0 = petKindFrame(kind, 0, w0, h0);
   int w, h;
   const uint8_t *f = petKindStateFrame(kind, state, frame, w, h);
-  int rb = (w + 7) >> 3, px = (bw - w) / 2, py = bh - h;
+  const ShopItemArt *art = itemId && itemId[0] ? artFor(itemId) : nullptr;
+  PetAnchors a0 = measureAnchors(f0, w0, h0, kind);
+  // A long neck item (the rosette) lifts the pet so it ends on the bottom row
+  int lift = art ? -min(0, wornDrop(*art, a0, (bw - w0) / 2, bh - h0, bh - 1)) : 0;
+  int rb = (w + 7) >> 3, px = (bw - w) / 2, py = bh - h - lift;
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++)
       if ((pgm_read_byte(f + y * rb + (x >> 3)) >> (x & 7)) & 1) put(px + x, py + y, 1);
-  const ShopItemArt *art = itemId && itemId[0] ? artFor(itemId) : nullptr;
   if (!art) return;   // none, or an item this firmware can't draw: nothing
   int x, y;
-  artPosition(*art, measureAnchors(f0, w0, h0, kind), (bw - w0) / 2, bh - h0, x, y);
+  artPosition(*art, a0, (bw - w0) / 2, bh - h0 - lift, x, y);
   int irb = (art->w + 7) >> 3;
   for (int pass = 0; pass < 2; pass++) {
     const uint8_t *bits = pass == 0 ? art->mask : art->on;
@@ -176,16 +209,18 @@ void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int fram
       for (int i = 0; i < art->w; i++)
         if ((pgm_read_byte(bits + j * irb + (i >> 3)) >> (i & 7)) & 1) put(x + i, y + j, pass);
   }
+  if (isAmbassador(art->id) && referrals >= 0)
+    ambDrawCount(referrals, x + AMB_WIN_X, y + AMB_WIN_Y, [&](int cx, int cy) { put(cx, cy, 1); });
 }
 
-void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {
+void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int referrals) {
   if (!itemId.length()) return;
   const ShopItemArt *art = artFor(itemId.c_str());
   if (!art) return;   // an item this firmware can't draw yet
   int x, y;
   artPosition(*art, anchorsNow(), petX, petY, x, y);
   y = max(y, -artFirstRow(*art));   // never above the screen: lower on the head
-  drawArt(d, *art, x, y);
+  drawArt(d, *art, x, y, referrals < 0 ? ownReferrals() : referrals);
 }
 
 
@@ -193,14 +228,15 @@ void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY) {
 // screen (for "New me!"): animation `state` frame `frame`, wearing `wearing`
 // when it's the idle animation (home doesn't draw it on the sad face either).
 // lift raises it (a little hop). Gives back the pet's middle (cx, cy).
-void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy) {
+void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy,
+                  int referrals) {
   PetAnchors a = anchorsNow();
   int petX = x0 + (64 - a.w) / 2;
   int petY = 64 - a.h + shopWornDrop(wearing, petX, 64 - a.h) - lift;
   int w, h;
   const uint8_t *f = petStateFrame(state, frame, w, h);
   d.drawXbm(petX + (a.w - w) / 2, petY + a.h - h, w, h, f);   // sad sprites can be a little bigger
-  if (state == 0) drawWornItem(d, wearing, petX, petY);
+  if (state == 0) drawWornItem(d, wearing, petX, petY, referrals);
   cx = petX + a.cx;
   cy = petY + (a.top + a.h) / 2;
 }
@@ -214,6 +250,7 @@ static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long
   int petX = x0 + (64 - a.w) / 2;
   int petY = min(64 - a.h, above);
   if (art && above > 64 - a.h) petY = 64 - a.h + wornDrop(*art, a, petX, 64 - a.h);
+  if (art && art->liftsPet) petY += min(0, wornDrop(*art, a, petX, petY));   // a long neck item: higher
   int w, h;
   const uint8_t *f = petStateFrame(0, (t % 3200) > 3000 ? 3 : 0, w, h);   // a blink now and then
   d.drawXbm(petX, petY + a.h - h, w, h, f);
@@ -221,7 +258,7 @@ static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long
     int x, y;
     artPosition(*art, a, petX, petY, x, y);
     y = max(y, -artFirstRow(*art));
-    drawArt(d, *art, x, y);
+    drawArt(d, *art, x, y, ownReferrals());
   }
 }
 
@@ -242,6 +279,7 @@ static bool parseShopState(const String &body) {
   for (JsonObject it : doc["items"].as<JsonArray>()) {
     const char *id = it["id"] | "";
     if (!artFor(id) || shopCount >= SHOP_MAX_ITEMS) continue;   // only what this firmware can draw
+    if (isAmbassador(id)) continue;   // never sold: only ever in "owned" (a referral earns it)
     ShopEntry &e = shopItems[shopCount++];
     strlcpy(e.id, id, sizeof(e.id));
     strlcpy(e.name, it["name"] | artFor(id)->name, sizeof(e.name));
@@ -415,6 +453,7 @@ static void celebrate(SSD1306Wire &d, const char *id, int happy) {
 }
 
 static void buy(SSD1306Wire &d, ShopEntry &e) {
+  if (isAmbassador(e.id)) return;   // never sold (parseShopState leaves it out of the items)
   // A fainted pet only comes back with a revive (an item would cheer it up)
   if (petFainted()) {
     showFor(d, 3000, "Fainted!", "Revive it first", nullptr);
@@ -531,7 +570,10 @@ static void saveOwned() {
 }
 static bool isOwned(const char *id) {
   loadOwned();
-  return ownedIds.indexOf(String(",") + id + ",") >= 0;
+  if (ownedIds.indexOf(String(",") + id + ",") >= 0) return true;
+  // The rosette comes with the first referral: listed (to wear) as soon as
+  // the check-in counts one, before the Shop has been asked
+  return isAmbassador(id) && ganamosConfig.referralCount > 0;
 }
 static int serverPrice(const char *id) {
   for (int i = 0; i < shopCount; i++) if (strcmp(shopItems[i].id, id) == 0) return shopItems[i].price;
@@ -584,6 +626,7 @@ int shopItemCount() {
 
 const char *shopItemName(int i) {
   if (i < 0 || i >= listCount) return "";
+  if (isAmbassador(listIds[i])) return "Ambassador";   // the full name is too wide for the list
   const ShopItemArt *art = artFor(listIds[i]);
   return art ? art->name : listIds[i];
 }
@@ -602,6 +645,14 @@ void drawShopItemPanel(SSD1306Wire &d, int i, int hop) {
   const char *id = listIds[i];
   const unsigned char *icon = iconFor(id);
   if (icon) d.drawXbm(72, hop, 48, 48, icon);
+  // The rosette's picture: the kid's count in the middle, doubled
+  if (isAmbassador(id)) {
+    char label[4];
+    ambCountLabel(ownReferrals(), label);
+    ambDrawLabel(label, 72 + 24 - ambLabelWidth(label), hop + 20 - 5, 2, [&](int x, int y) {
+      if (y >= 0 && y <= 63) d.setPixel(x, y);
+    });
+  }
   // This month's item twinkles
   if (ganamosConfig.shopNew == id) twinkles(d, 72, 0, millis());
   d.setFont(ArialMT_Plain_10);
@@ -759,5 +810,6 @@ void runShopItem(SSD1306Wire &d, int i) {
     holdPressSwallow();
     return;
   }
-  showFor(d, 2500, "Sold out", "Not in the", "shop right now");
+  if (isAmbassador(id)) showFor(d, 3000, "Ambassador", "Invite a friend", "to earn it");
+  else showFor(d, 2500, "Sold out", "Not in the", "shop right now");
 }

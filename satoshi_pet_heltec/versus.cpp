@@ -190,7 +190,7 @@ void runVersusScreen(SSD1306Wire &d, const VsPlayer *players, int count) {
   uint8_t *full = (uint8_t *)malloc(VS_FULL_W * VS_FULL_H);
   bool ok = full != nullptr;
   for (int i = 0; i < n && ok; i++) {
-    shopCompositePet(order[i].kind, order[i].wearing, full, VS_FULL_W, VS_FULL_H);
+    shopCompositePet(order[i].kind, order[i].wearing, full, VS_FULL_W, VS_FULL_H, order[i].referrals);
     ok = shrinkPic(full, k, pics[i]);
   }
   free(full);

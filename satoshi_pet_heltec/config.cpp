@@ -7,6 +7,7 @@
 #include "economy.h"
 #include "setup_logic.h"
 #include "released_games.h"
+#include "referral_logic.h"
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -602,6 +603,51 @@ void clearGameSecret() {
   gameSecretLoaded = false;  // a new one is made on next use
 }
 
+// ---- Referrals (referral_logic.h) ----
+// The count on the Ambassador rosette and the count we've acknowledged are
+// kept in "satoshi-pet" (so an unpaired pet forgets them with the rest)
+static ReferralState referralState;
+static bool referralLoaded = false;
+
+static ReferralState &referralStateNow() {
+  if (!referralLoaded) {
+    referralLoaded = true;
+    Preferences p;
+    if (p.begin("satoshi-pet", true)) {
+      referralState.acked = p.getLong("refSeen", 0);
+      p.end();
+    }
+  }
+  return referralState;
+}
+
+static void saveReferralAck() {
+  Preferences p;
+  if (!p.begin("satoshi-pet", false)) return;
+  if (referralState.acked > 0) p.putLong("refSeen", referralState.acked);
+  else p.remove("refSeen");
+  p.end();
+}
+
+static void saveReferralCount(int n) {
+  Preferences p;
+  if (!p.begin("satoshi-pet", false)) return;
+  p.putInt("refCount", n);
+  p.end();
+}
+
+bool referralAlertWaiting(ReferralNotice &out) {
+  ReferralState &s = referralStateNow();
+  if (!s.alertWaiting) return false;
+  out = s.waiting;
+  return true;
+}
+
+void referralAlertShown() {
+  if (referralOnShown(referralStateNow())) saveReferralAck();
+  Serial.printf("Referral alert shown: acknowledging %ld\n", referralState.acked);
+}
+
 // The config request's extra headers, for either connection
 template <typename AddHeader>
 static void configRequestHeaders(AddHeader add) {
@@ -618,6 +664,9 @@ static void configRequestHeaders(AddHeader add) {
     // Jobs already shown in the night aren't counted again
     if (lastJobSeen().length()) add("X-Night-Seen", lastJobSeen());
   }
+  // "Friend joined!" was shown: say so until the server stops sending it
+  char referralSeen[24];
+  if (referralAckHeader(referralStateNow(), referralSeen)) add("X-Referral-Seen", String(referralSeen));
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) add("X-Game-Secret-Claim", gameSecret());
   // Our version: the server offers a newer signed release (ota_update.h)
@@ -676,7 +725,7 @@ static void configFilter(JsonDocument &filter) {
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
     "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness",
-    "releasedGames"
+    "releasedGames", "referralCount", "referral"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -779,6 +828,21 @@ static bool applyConfigDoc(JsonDocument &doc) {
     extern void shopNewArrived(const String &id);
     if (ganamosConfig.shopNew.length() && ganamosConfig.shopNew != was) shopNewArrived(ganamosConfig.shopNew);
   }
+  // Referrals: the number on the rosette (always sent by servers that have
+  // them, 0 for none), and "Friend joined!" while rewards are unseen
+  if (config["referralCount"].is<int>()) {
+    int n = constrain(config["referralCount"].as<int>(), 0, 100000);
+    if (n != ganamosConfig.referralCount) {
+      ganamosConfig.referralCount = n;
+      saveReferralCount(n);
+    }
+  }
+  {
+    JsonVariantConst r = config["referral"];
+    ReferralNotice n = referralNoticeFrom(r.is<JsonObjectConst>(), r["amount"] | 0L, r["new"] | 1L, r["count"] | 0L);
+    if (referralOnConfig(referralStateNow(), n)) saveReferralAck();
+    if (n.present) Serial.printf("Referral: %d new, %ld sats (count %ld)\n", n.fresh, n.amount, n.count);
+  }
   // Games released by the server (shipped hidden in this firmware): an array
   // of ids such as ["pong","satfighter"]. Missing or not a list: none. One
   // string ("pong,satfighter") is read too.
@@ -822,6 +886,9 @@ static bool applyConfigDoc(JsonDocument &doc) {
       String kind = c["kind"] | "";
       String title = c["title"] | "";
       if (amount <= 0) continue;
+      // Referral rewards: "Friend joined!" shows them (config "referral"),
+      // so no "sats earned" as well
+      if (creditIsReferral(kind.c_str())) continue;
       if (kind == "fix") {
         queueCreditCelebration(amount, title.length() ? "fix: " + title : String());
         extern void petJobDone();
@@ -1051,6 +1118,7 @@ bool loadDeviceConfig() {
     ganamosConfig.petName = preferences.getString("petName", "");
     ganamosConfig.petType = preferences.getString("petType", "");
     ganamosConfig.wearing = preferences.getString("wearing", "");
+    ganamosConfig.referralCount = preferences.getInt("refCount", 0);
     pairingCode = storedPairingCode;
     // Load last known balance, coins, and BTC price to prevent false celebrations and show $0
     ganamosConfig.balance = storedBalance;
@@ -1070,6 +1138,10 @@ void clearDeviceConfig() {
   preferences.begin("satoshi-pet", false);
   preferences.clear();
   preferences.end();
+  // Referrals went with it: the next kid's pet starts with none
+  referralState = ReferralState();
+  referralLoaded = true;
+  ganamosConfig.referralCount = 0;
   clearGameSecret();  // a new pairing gets a new one
   pairingCodeForget();  // and a new code: the server has used the old one
 }

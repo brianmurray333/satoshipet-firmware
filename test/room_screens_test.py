@@ -104,7 +104,8 @@ for fn in ['static void serviceWait(', 'static bool waitOrPress(']:
 
 # The versus countdown box covers "VS"
 assert 'd.fillRect(44, 18, 40, 28);' in versus and 'fillRect(52, 18, 24, 28)' not in versus
-assert '#define FIRMWARE_VERSION "0.1.27"' in version and '#define FIRMWARE_VERSION_CODE 127' in version
+# Released in 0.1.27 (or later)
+assert int(re.search(r'#define FIRMWARE_VERSION_CODE (\d+)', version).group(1)) >= 127
 
 main = r'''
 #include <cassert>

@@ -2344,6 +2344,9 @@ void runShopMenu() {
     // "New me!" after an update: only on the plain home screen or asleep
     serviceUpgradeNotice(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
                          isLowBatteryWarningActive || petWarning || showRejection);
+    // "Friend joined!": a referral reward arrived (the same rules, after "New me!")
+    serviceReferralNotice(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
+                          isLowBatteryWarningActive || petWarning || showRejection);
     // This month's new shop item, once: a press opens the Shop
     if (shopAlertPending() && shopAlertAllowed()) {
       wakeForNotification();

@@ -50,9 +50,18 @@ struct GanamosConfig {
   String wearing;            // shop item the pet wears ("" for none), from config
   int openJobCount = -1;     // open jobs (the Jobs list); -1 not known yet
   String shopNew;            // this month's new shop item id ("" for none)
+  int referralCount = 0;     // friends this kid brought in: the number on the Ambassador rosette (kept in NVS)
 };
 
 extern GanamosConfig ganamosConfig;
+
+// "Friend joined!" (config "referral", referral_logic.h): true with the
+// unseen rewards when the alert should play; referralAlertShown() once it
+// has (or a press skipped it): the next config requests say so
+// (X-Referral-Seen) until the server stops sending the notice
+struct ReferralNotice;
+bool referralAlertWaiting(ReferralNotice &out);
+void referralAlertShown();
 bool fetchGanamosConfig(); // Returns false on 404 (device not found)
 
 // Background config sync (net_worker.h): add the config request to a batch
