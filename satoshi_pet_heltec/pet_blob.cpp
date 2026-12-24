@@ -36,6 +36,7 @@ extern bool lastSyncSucceeded;
 #include "ota_notice_logic.h"
 #include "released_games.h"
 #include "text_scroll.h"
+#include "referral_logic.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -124,6 +125,7 @@ const unsigned long NEW_JOB_NOTIFICATION_DURATION = 10000; // "New job!", the ch
 unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
 static bool newJobIsUpgrade = false;   // this "new job" slot is showing "New me!" instead
+static bool newJobIsReferral = false;  // ... or "Friend joined!"
 int newJobReward = 0;
 
 // Fix rejection notification state
@@ -572,6 +574,8 @@ bool shopAlertAllowed() {
   extern bool inMenuMode;
   extern bool isQuietHours();
   if (showCelebration || showNewJobNotification || showMorningSummary || creditQueueCount > 0) return false;
+  ReferralNotice r;
+  if (referralAlertWaiting(r)) return false;   // "Friend joined!" first
   if (!isPaired || onboardingStep > 0 || inMenuMode) return false;
   return !isQuietHours();
 }
@@ -588,6 +592,7 @@ static unsigned long jobQueueNextAt = 0;
 static void showNewJob(const String &title, int reward) {
   showNewJobNotification = true;
   newJobIsUpgrade = false;
+  newJobIsReferral = false;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
@@ -753,9 +758,14 @@ static int wrapLines(SSD1306Wire &display, const String &text, int maxW, int max
 }
 
 static void renderUpgradeNotice(SSD1306Wire &display);
+static void renderReferralNotice(SSD1306Wire &display);
 void renderNewJobNotification(SSD1306Wire &display) {
   if (newJobIsUpgrade) {
     renderUpgradeNotice(display);
+    return;
+  }
+  if (newJobIsReferral) {
+    renderReferralNotice(display);
     return;
   }
   esp_task_wdt_reset();
@@ -1470,7 +1480,7 @@ static void renderUpgradeNotice(SSD1306Wire &display) {
 }
 
 bool upgradeNoticeOnScreen() {
-  return showNewJobNotification && newJobIsUpgrade;
+  return showNewJobNotification && (newJobIsUpgrade || newJobIsReferral);   // both animate at ~25 fps
 }
 
 static bool upgradeWaiting = false;   // "New me!" still to show (the new-game alert waits for it)
@@ -1507,6 +1517,7 @@ void serviceUpgradeNotice(bool screenBusy) {
   otaUpgradeNoticeShown();   // once only, even if a press skips it
   showNewJobNotification = true;
   newJobIsUpgrade = true;
+  newJobIsReferral = false;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = UPGRADE_NOTICE_MS;
@@ -1520,6 +1531,7 @@ void serviceUpgradeNotice(bool screenBusy) {
 // game or another alert (one waiting included), never waking the screen
 // (it waits until someone wakes the pet), not in quiet hours, and one per wake.
 bool newGameAlertAllowed(bool screenBusy) {
+  ReferralNotice waitingReferral;
   extern bool isPaired;
   extern int onboardingStep;
   extern bool inMenuMode;
@@ -1532,7 +1544,7 @@ bool newGameAlertAllowed(bool screenBusy) {
   g.inMenu = inMenuMode;
   g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
                  jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting ||
-                 shopAlertPending();
+                 shopAlertPending() || referralAlertWaiting(waitingReferral);
   g.screenBusy = screenBusy;
   g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
   g.screenAsleep = isDisplayOff || isScreensaverActive;
@@ -1540,6 +1552,124 @@ bool newGameAlertAllowed(bool screenBusy) {
   g.clockSet = time(nullptr) >= 1600000000;
   g.sleptSinceLast = newGameSleptSinceLast(g.screenAsleep);
   return newGameAlertMayShow(g);
+}
+
+// ---- "Friend joined!" (0.1.28) ----
+// A friend the kid invited got a pet, and the reward (sats, the same number
+// of coins) arrived (config "referral", config.cpp). It plays in the new-job
+// slot by the same rules as "New me!" (one alert at a time, never over a
+// menu, a game or setup, waking the screen only outside quiet hours; a press
+// skips it), after "New me!" and before "New in the Shop!" and "New game!".
+//   0 s      the pet, happy, wearing its Ambassador rosette with the old
+//            number; a cheerful tune and the light blinking; twinkles
+//   0.3 s    "Friend" / "joined!" pops in on the right
+//   1.2 s    the rosette's number ticks up, the pet wiggles, a burst of twinkles
+//   1.6 s    "+10,000 sats" under the words, held until 8 s
+// Once it starts it counts as seen (a press may skip it): the next config
+// requests send X-Referral-Seen until the server stops sending the notice.
+static const unsigned long REFERRAL_NOTICE_MS = 8000;
+static const unsigned long REF_WORDS_AT = 300, REF_TICK_AT = 1200, REF_AMOUNT_AT = 1600;
+static const ToneNote REFERRAL_TUNE[] = {{784, 90}, {988, 90}, {1175, 90}, {1568, 160}, {0, 60}, {1175, 90}, {1568, 90}, {2093, 260}};
+static const ToneNote REFERRAL_TICK[] = {{2093, 50}, {2637, 110}};
+static ReferralNotice shownReferral;
+static bool referralTicked = false;
+
+static void renderReferralNotice(SSD1306Wire &display) {
+  esp_task_wdt_reset();
+  unsigned long t = millis() - newJobNotificationStart;
+  digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
+  long step = (long)(t / 40);   // about 25 frames a second
+  if (step == lastNewJobStepDrawn) return;
+  lastNewJobStepDrawn = step;
+  display.clear();
+
+  bool ticked = t >= REF_TICK_AT;
+  if (ticked && !referralTicked) {
+    referralTicked = true;
+    soundPlay(REFERRAL_TICK, sizeof(REFERRAL_TICK) / sizeof(REFERRAL_TICK[0]));   // muted in quiet hours
+  }
+  int count = ticked ? referralCountAfter(ganamosConfig.referralCount, shownReferral.fresh)
+                     : referralCountBefore(ganamosConfig.referralCount, shownReferral.fresh);
+  // A happy wiggle when the number ticks up (side to side: the rosette
+  // already lifts most pets to the top of the screen), then its idle
+  // gestures once
+  int wiggle = 0, frame = 0;
+  if (ticked && t < REF_TICK_AT + 600) {
+    float u = (t - REF_TICK_AT) / 600.0f;
+    wiggle = (int)lroundf(3 * (1 - u) * sinf(u * 4 * PI));
+  }
+  int frames = petStateFrameCount(ANIM_DEFAULT);
+  if (ticked && t >= REF_TICK_AT + 600 && frames > 1) {
+    int k = 1 + (int)((t - REF_TICK_AT - 600) / 220);
+    if (k < frames) frame = k;
+  }
+  int cx, cy;
+  drawPetInBox(display, -2 + wiggle, ANIM_DEFAULT, frame, SHOP_AMBASSADOR_ID, 0, cx, cy, count);
+
+  // Twinkles around the pet; a bigger burst as the number ticks up
+  static const int8_t SPOTS[6][2] = {{5, 6}, {22, 3}, {40, 5}, {55, 9}, {2, 28}, {58, 31}};
+  bool burst = ticked && t < REF_TICK_AT + 700;
+  for (int i = 0; i < 6; i++) {
+    int ph = (int)((t / 160 + i * 2) % 6);
+    if (burst) drawTwinkle(display, SPOTS[i][0], SPOTS[i][1], 3 + (int)((t / 120 + i) % 2));
+    else if (ph < 4) drawTwinkle(display, SPOTS[i][0], SPOTS[i][1], (ph < 2 ? ph + 1 : 4 - ph) + 1);
+  }
+
+  // The words on the right, centred on x 95 (62 to 127, clear of the pet)
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (t >= REF_WORDS_AT) {
+    char who[16];
+    referralWho(shownReferral.fresh, who);
+    int pop = t < REF_WORDS_AT + 200 ? (int)(REF_WORDS_AT + 200 - t) / 70 : 0;   // pops in a touch high
+    display.setFont(ArialMT_Plain_16);
+    if (display.getStringWidth(who) > 64) display.setFont(ArialMT_Plain_10);
+    display.drawString(95, 2 - pop, who);
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(95, 19 - pop, REFERRAL_JOINED);
+  }
+  if (t >= REF_AMOUNT_AT && shownReferral.amount > 0) {
+    display.setFont(ArialMT_Plain_10);
+    String amount = "+" + uiCommas(shownReferral.amount) + " sats";
+    if (display.getStringWidth(amount) > 64) amount = "+" + formatSatsShort((int)min(shownReferral.amount, 2000000000L)) + " sats";
+    display.drawString(95, 42, amount);
+  }
+  display.display();
+}
+
+void serviceReferralNotice(bool screenBusy) {
+  ReferralNotice n;
+  if (!referralAlertWaiting(n)) return;
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  UpgradeNoticeGate g;   // the same rules as "New me!" (ota_notice_logic.h)
+  g.paired = isPaired;
+  g.setupOrIntro = onboardingStep > 0;
+  g.inMenu = inMenuMode;
+  g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
+                 jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting;
+  g.screenBusy = screenBusy;
+  g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
+  g.screenAsleep = isDisplayOff || isScreensaverActive;
+  g.quietHours = isQuietHours();
+  g.clockSet = time(nullptr) >= 1600000000;
+  if (!upgradeNoticeMayShow(g)) return;
+
+  shownReferral = n;
+  referralAlertShown();   // seen, even if a press skips it
+  showNewJobNotification = true;
+  newJobIsUpgrade = false;
+  newJobIsReferral = true;
+  newJobNotificationStart = millis();
+  lastNewJobStepDrawn = -1;
+  newJobDuration = REFERRAL_NOTICE_MS;
+  referralTicked = false;
+  Serial.printf("🎀 Friend joined! %d new, +%ld sats\n", n.fresh, n.amount);
+  wakeForNotification();
+  soundPlay(REFERRAL_TUNE, sizeof(REFERRAL_TUNE) / sizeof(REFERRAL_TUNE[0]));   // muted in quiet hours
 }
 
 void initPet(String petType) {
@@ -1951,7 +2081,11 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   // A tall hat: the pet stands a little lower so the hat's top shows
   // (measured at the top of a breath, so it doesn't jump as it breathes)
   int homeX = centreX - home.width / 2;
-  spriteY += shopWornDrop(ganamosConfig.wearing, homeX, 64 - home.height - 1);
+  int wornDrop = shopWornDrop(ganamosConfig.wearing, homeX, 64 - home.height - 1);
+  // A long neck item (the Ambassador rosette) lifts the pet instead:
+  // measured at the bottom of a breath, so it never runs off the bottom
+  if (wornDrop < 0) wornDrop = shopWornDrop(ganamosConfig.wearing, homeX, 64 - home.height);
+  spriteY += wornDrop;
   display.drawXbm(spriteX, spriteY, anim.width, anim.height, sprite);
   // The shop item it wears, on the idle animation (not while eating or sad)
   if (currentAnimState == ANIM_DEFAULT) drawWornItem(display, ganamosConfig.wearing, spriteX, spriteY);
@@ -2853,7 +2987,9 @@ void renderFoodSelectionMenu(SSD1306Wire &display, int selectedFood, unsigned lo
       display.drawHorizontalLine(4, y + 6, 7);
       display.drawString(15, y, "Back");
     } else if (i >= FOOD_OPTION_COUNT) {
-      display.drawString(4, y, shopItemName(i - FOOD_OPTION_COUNT));
+      // A long name ("Ambassador") starts a little further left to fit the bar
+      const char *name = shopItemName(i - FOOD_OPTION_COUNT);
+      display.drawString(max(1, min(4, 60 - (int)display.getStringWidth(name))), y, name);
     } else {
       display.drawString(4, y, getFoodOption(getFoodIndexAtRow(i)).name);
     }

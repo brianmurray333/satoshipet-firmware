@@ -53,7 +53,7 @@ struct SfPic { uint8_t px[SF_PET_W * SF_PET_H]; int l = 0, r = 0; };
 static bool makePic(PetKind kind, const char *item, SfPic &out) {
   uint8_t *full = (uint8_t *)malloc(FULL_W * FULL_H);
   if (!full) return false;
-  shopCompositePet(kind, item, full, FULL_W, FULL_H);
+  shopCompositePet(kind, item, full, FULL_W, FULL_H, ganamosConfig.referralCount);   // only yours wears things
   memset(out.px, 0, sizeof(out.px));
   int w = (int)ceilf(FULL_W / SHRINK), h = (int)ceilf(FULL_H / SHRINK);   // 26 x 32
   int ox = (SF_PET_W - w) / 2, oy = SF_PET_H - h;

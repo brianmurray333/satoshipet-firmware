@@ -12,21 +12,29 @@
 // coins and the price (ganamos lib/pet-shop).
 
 // The worn item (a catalog id, "" for none) on the current pet, whose
-// default-frame box has its top-left corner at (petX, petY)
-void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY);
+// default-frame box has its top-left corner at (petX, petY). The Ambassador
+// rosette shows a referral count: `referrals`, or the kid's own
+// (ganamosConfig.referralCount) when it's -1.
+void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int referrals = -1);
 // How many px lower the pet stands so a tall hat fits on the screen (the
-// pet's box at petX, petY; 0 for most items)
+// pet's box at petX, petY; 0 for most items). Negative: how many px higher,
+// so a long neck item (the Ambassador rosette) ends on the bottom row.
 int shopWornDrop(const String &itemId, int petX, int petY);
 // The pet in a 64x64 box at x0 on the bottom edge (state: a PetAnimationState;
 // what it wears shows on the idle one); lift raises it. cx, cy: its middle.
-void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy);
+// referrals: the rosette's number (-1: the kid's own)
+void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy,
+                  int referrals = -1);
 
 // A pet of any kind wearing a shop item (or none), drawn into buf (bw x bh
-// bytes, 1 = on): centred, standing on the bottom row (the versus screen)
-void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh);
+// bytes, 1 = on): centred, standing on the bottom row (the versus screen;
+// a long neck item lifts it so the item ends on the bottom row instead).
+// referrals: the number on an Ambassador rosette (-1: not known, left blank)
+void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh, int referrals = -1);
 // The same for frame `frame` of animation `state` (a PetAnimationState: 0 idle,
 // 2 sad); the item stays where it sits on the first idle frame
-void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh);
+void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh,
+                           int referrals = -1);
 
 // The accessories in the Shop list (after the foods)
 int shopItemCount();

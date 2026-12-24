@@ -37,7 +37,9 @@ struct RoomPet {
 
 // state: 0 idle, 2 sad (PetAnimationState); frames: how many of its frames
 // to keep (at most ROOM_PET_MAX_FRAMES). Frees what was there. k: 1.5, 2, 2.5
-bool roomPetBuild(RoomPet &p, PetKind kind, const char *wearing, float k, int state = 0, int frames = 1);
+// referrals: the number on an Ambassador rosette (-1: not known, left blank)
+bool roomPetBuild(RoomPet &p, PetKind kind, const char *wearing, float k, int state = 0, int frames = 1,
+                  int referrals = -1);
 void roomPetFree(RoomPet &p);
 int roomPetFrameCount(PetKind kind, int state);
 

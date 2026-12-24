@@ -108,7 +108,10 @@ void serviceCreditQueue();
 // allow (call every loop; screenBusy: a press, a warning or another notice
 // is on screen). It plays in the new-job slot (showNewJobNotification).
 void serviceUpgradeNotice(bool screenBusy);
-bool upgradeNoticeOnScreen();
+bool upgradeNoticeOnScreen();   // "New me!" or "Friend joined!" (both animate fast)
+// "Friend joined!" (config "referral"): shown when the new-job rules allow,
+// in the new-job slot, after "New me!" (call every loop; screenBusy as above)
+void serviceReferralNotice(bool screenBusy);
 bool shopAlertAllowed();   // "New in the Shop!" may play now (shop.h)
 bool newGameAlertAllowed(bool screenBusy);   // "New game!" may play now (released_games.h)
 // "Good morning": jobs posted overnight that are still open (count, sats)

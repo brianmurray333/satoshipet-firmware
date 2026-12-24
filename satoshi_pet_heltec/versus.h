@@ -14,6 +14,7 @@
 struct VsPlayer {
   PetKind kind = PET_CAT;
   char wearing[16] = "";
+  int16_t referrals = -1;   // the number on an Ambassador rosette (-1: not known)
   char name[13] = "";
   bool isYou = false;
 };

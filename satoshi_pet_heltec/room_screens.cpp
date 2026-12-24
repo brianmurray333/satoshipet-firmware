@@ -64,7 +64,7 @@ void roomPetFree(RoomPet &p) {
 
 RoomPet::~RoomPet() { roomPetFree(*this); }
 
-bool roomPetBuild(RoomPet &p, PetKind kind, const char *wearing, float k, int state, int frames) {
+bool roomPetBuild(RoomPet &p, PetKind kind, const char *wearing, float k, int state, int frames, int referrals) {
   roomPetFree(p);
   if ((unsigned)kind >= (unsigned)PET_KIND_COUNT) kind = PET_CAT;
   int have = roomPetFrameCount(kind, state);
@@ -74,7 +74,7 @@ bool roomPetBuild(RoomPet &p, PetKind kind, const char *wearing, float k, int st
   uint8_t *full = (uint8_t *)malloc(FULL_W * FULL_H);
   if (!full) return false;
   for (int i = 0; i < frames; i++) {
-    shopCompositePetFrame(kind, wearing, state, i, full, FULL_W, FULL_H);
+    shopCompositePetFrame(kind, wearing, state, i, full, FULL_W, FULL_H, referrals);
     if (!picShrink(full, k, p.f[i])) break;
     p.n = (uint8_t)(i + 1);
   }

@@ -47,6 +47,7 @@ struct RoomPlayer {
   bool hasMac = false;
   PetKind kind = PET_CAT;     // for the versus screen
   char wearing[16] = "";
+  int16_t referrals = -1;     // the number on an Ambassador rosette, if the server says (-1: blank)
 };
 
 struct Room {
@@ -144,6 +145,7 @@ static void parseRoom(JsonVariantConst r, Room &room) {
     pl.hasMac = mac[0] && espnowParseMac(mac, pl.mac);
     pl.kind = petKindFromString(String(p["petType"] | "cat"));
     copyStr(pl.wearing, sizeof(pl.wearing), p["wearing"] | "");
+    pl.referrals = p["referralCount"].is<int>() ? (int16_t)constrain(p["referralCount"].as<int>(), 0, 999) : -1;
   }
 }
 
@@ -491,12 +493,12 @@ static void showMessage(SSD1306Wire &d, const char *l1, const char *l2, unsigned
 
 // Your own pet as it is now; the others as the server says
 static void buildYou(RoomPet &p, float k, int state = 0, int frames = 1) {
-  roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames);
+  roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames, ganamosConfig.referralCount);
 }
 
 static void buildPlayer(RoomPet &p, const RoomPlayer &pl, float k, int state = 0, int frames = 1) {
   if (pl.isYou) buildYou(p, k, state, frames);
-  else roomPetBuild(p, pl.kind, pl.wearing, k, state, frames);
+  else roomPetBuild(p, pl.kind, pl.wearing, k, state, frames, pl.referrals);
 }
 
 static int hostIndex(const Room &room) {
@@ -1216,6 +1218,7 @@ static void showVersusOnce(SSD1306Wire &d, const Room &room) {
       // Your own pet as it is right now; the others as the server says
       v.kind = pl.isYou ? petKindNow() : pl.kind;
       copyStr(v.wearing, sizeof(v.wearing), pl.isYou ? ganamosConfig.wearing.c_str() : pl.wearing);
+      v.referrals = pl.isYou ? (int16_t)constrain(ganamosConfig.referralCount, 0, 999) : pl.referrals;
       copyStr(v.name, sizeof(v.name), pl.name);
       v.isYou = pl.isYou;
     }
