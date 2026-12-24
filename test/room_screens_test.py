@@ -83,7 +83,7 @@ assert 'roomCopyBounded(l.hostWearing, sizeof(l.hostWearing), r["hostWearing"] |
 assert 'int8_t hostKind = -1;' in rooms and 'char hostWearing[16] = "";' in rooms
 # an item this firmware can't draw: nothing
 comp = block(shop, 'void shopCompositePetFrame(')
-assert 'if (!art) return;' in comp
+assert 'if (art) {   // none, or an item this firmware can\'t draw: nothing' in comp
 
 # Pet pictures are built once per screen, never in a frame function
 for fn in ['static void drawInvite(', 'static void drawRoomCard(', 'static void drawYourTurn(',

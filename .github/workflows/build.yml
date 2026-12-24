@@ -79,3 +79,5 @@ jobs:
         run: python3 test/released_games_test.py
       - name: Pong and Sat Fighter rules
         run: python3 test/new_games_logic_test.py
+      - name: Feather in your cap checks
+        run: python3 test/feather_test.py

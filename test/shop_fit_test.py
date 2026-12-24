@@ -12,6 +12,16 @@ Run: python3 test/shop_fit_test.py (requires clang++ or g++).
 - The Shop lists foods cheapest first, then accessories cheapest first; items
   at the same price keep their order
 - A worn item says a hold takes it off
+- 0.1.29: every weekly item is in the firmware (art and Shop picture) and
+  fits on all 9 pets as above; the bow sits on each pet's right ear (the new
+  WEAR_EAR anchor), head items take their dy (chef hat, grad cap 3 px
+  lower), the moustache and bubble gum sit under the eyes (eye slot moved
+  down), the lei, medal and coin lift the pet, the bunny's glasses sit on
+  its eyes (eye line 0.42 of the head)
+- The feather (0.1.29) is always fully on the screen on all 9 pets, with no
+  item and with every item (tucked into a head item's band on the right,
+  else on top of the head), on the home screen, the Shop picture, "New me!"
+  and the versus / room picture
 - A job card shows the whole title: three lines, a longer one scrolls up by
   itself (text_scroll.h) and starts over, the reward clear of the dots
 """
@@ -75,10 +85,13 @@ typedef std::string String;
 #define pgm_read_byte(p) (*(const uint8_t *)(p))
 '''
 
+WEEKLY = 'hairbow ranger necktie buckethat cucumber gradcap chef skullcap cateye icecream eyepatch scuba fez monocle propeller pirate viking halo headphones aviators moustache unicorn antlers astronaut hardhat firehelmet sombrero beret frog cupcake heromask glasses3d nerd bubble earmuffs ninja lei medal btc wings vr sharkfin knight tiara bee pizza rainbow goggles dino'.split()
+
 main = r'''
 #include "pet_sprites_simple.h"
 #include "shop_monthly.h"
 #include "text_scroll.h"
+#include "feather_logic.h"
 #include <cassert>
 #include <cstdio>
 ''' + block(shop, 'struct PetAnchors') + ';\n' \
@@ -88,6 +101,8 @@ main = r'''
     + block(shop, 'static int artLastRow(') + '\n' \
     + 'static const int SHOP_FEET_HIDDEN_MAX = 2;\n' \
     + block(shop, 'static int wornDrop(') + '\n' \
+    + block(shop, 'static void featherSpot(') + '\n' \
+    + block(shop, 'static int roomAbove(') + '\n' \
     + block(shop, 'static void sortByPrice(') + r'''
 
 static int lastRow(const ShopItemArt &art) { return artLastRow(art); }
@@ -147,6 +162,116 @@ int main() {
     for (const ShopItemArt &art : MONTHLY_ART) check(art);
   }
   assert(worstSink <= 10);
+
+  // ---- 0.1.29 ----
+  const char *weekly[] = {WEEKLY_IDS};
+  auto find = [](const char *id) -> const ShopItemArt * {
+    for (const ShopItemArt &art : SHOP_ITEM_ART) if (strcmp(art.id, id) == 0) return &art;
+    return nullptr;
+  };
+  auto hasIcon = [](const char *id) {
+    for (const ShopIcon &ic : SHOP_ICONS) if (strcmp(ic.id, id) == 0) return true;
+    return false;
+  };
+  int nWeekly = 0;
+  for (const char *id : weekly) {
+    const ShopItemArt *art = find(id);
+    assert(art && hasIcon(id) && strlen(id) < 16);
+    assert((int)strlen(art->name) <= 16);
+    nWeekly++;
+  }
+  assert(nWeekly == 49 && !find("banana"));   // the banana peel isn't settled
+  for (const char *id : {"medal", "btc", "lei"}) assert(find(id)->liftsPet && find(id)->wear == WEAR_NECK);
+  for (const ShopItemArt &art : SHOP_ITEM_ART)
+    if (art.liftsPet) assert(!strcmp(art.id, "medal") || !strcmp(art.id, "btc") || !strcmp(art.id, "lei") || !strcmp(art.id, "ambassador"));
+  assert(find("hairbow")->wear == WEAR_EAR);
+  for (const ShopItemArt &art : SHOP_ITEM_ART) if (art.wear == WEAR_EAR) assert(!strcmp(art.id, "hairbow"));
+  assert(find("chef")->dy == 3 && find("gradcap")->dy == 3);
+  for (const char *id : {"moustache", "bubble"}) assert(find(id)->wear == WEAR_EYES && find(id)->dy > 0);
+  for (const ShopItemArt &art : MONTHLY_ART)
+    if (!strcmp(art.id, "bunnyears")) assert(art.w == 29 && art.h == 28);
+
+  for (int k = 0; k < PET_KIND_COUNT; k++) {
+    const PetSpriteAnim &home = getPetSpriteAnim((PetKind)k, ANIM_DEFAULT);
+    const uint8_t *f = home.frames[0];
+    int rb = (home.width + 7) >> 3;
+    auto on = [&](int x, int y) { return (f[y * rb + (x >> 3)] >> (x & 7)) & 1; };
+    PetAnchors a = measureAnchors(f, home.width, home.height, (PetKind)k);
+    // The ear: the first row lit right of the middle, on a lit pixel (the
+    // turtle has no ears: the top right of its head, still on it)
+    assert(a.earX >= a.cx + 6 && on(a.earX, a.earY) && a.earY <= a.top + (k == PET_TURTLE ? 3 : 0));
+    for (int y = 0; y < a.earY; y++)
+      for (int x = a.cx + 6; x < home.width; x++) assert(!on(x, y));
+    // The bow: centred 3 px in from the ear's column, around the row under the head's top
+    {
+      const ShopItemArt &bow = *find("hairbow");
+      int x, y;
+      artPosition(bow, a, 0, 0, x, y);
+      assert(x + bow.w / 2 == a.earX - 3 && y + bow.h / 2 == a.top + 1);
+    }
+    // Head dy: the chef hat 3 px lower than with none
+    {
+      ShopItemArt chef = *find("chef");
+      int x, y, x0, y0;
+      artPosition(chef, a, 0, 0, x, y);
+      chef.dy = 0;
+      artPosition(chef, a, 0, 0, x0, y0);
+      assert(y == y0 + 3 && y0 == a.top - chef.h + 4);
+    }
+    // The mouth items: on the eye line moved down, under the eyes and above the chin
+    for (const char *id : {"moustache", "bubble"}) {
+      const ShopItemArt &m = *find(id);
+      int x, y;
+      artPosition(m, a, 0, 0, x, y);
+      assert(y == a.eye - 5 + m.dy && y > a.eye - 5 && y < a.bottom);
+    }
+    // The bunny's eye line: 0.42 of the head
+    if (k == PET_BUNNY) assert(a.eye == a.top + (int)roundf((a.bottom - a.top) * 0.42f));
+
+    // ---- the feather on screen ----
+    auto featherOk = [&](const ShopItemArt *art) {
+      // home: as pet_blob.cpp renderPet (both breaths)
+      int petX = 54, base = 64 - home.height;
+      int drop = art ? wornDrop(*art, a, petX, base - 1) : 0;
+      if (art && drop < 0) drop = wornDrop(*art, a, petX, base);
+      for (int breath = -1; breath <= 0; breath++) {
+        int fx, fy;
+        featherSpot(art, a, petX, base + breath + drop, 127, true, fx, fy);
+        assert(fx >= 0 && fy >= 0 && fx + FEATHER_W - 1 <= 127 && fy + FEATHER_H - 1 <= 63);
+        if (art && art->wear == WEAR_HEAD) {   // in the band, on the right half of the hat
+          int x, y;
+          artPosition(*art, a, petX, base + breath + drop, x, y);
+          y = max(y, -artFirstRow(*art));
+          assert(fx >= x + art->w / 2 - 1 && fy + FEATHER_H - 1 <= y + art->h - 5);
+        }
+      }
+      // "New me!" box at the left edge (drawPetInBox, x0 -2)
+      {
+        int petX = -2 + (64 - a.w) / 2, petY = 64 - a.h + (art ? wornDrop(*art, a, petX, 64 - a.h) : 0), fx, fy;
+        featherSpot(art, a, petX, petY, 127, true, fx, fy);
+        assert(fx >= 0 && fy >= 0 && fy + FEATHER_H - 1 <= 63 && fx + FEATHER_W - 1 <= 63);
+      }
+      // The Shop picture (drawPetWearing)
+      {
+        int above = roomAbove(art, a), petX = (64 - a.w) / 2, petY = min(64 - a.h, above);
+        if (art && above > 64 - a.h) petY = 64 - a.h + wornDrop(*art, a, petX, 64 - a.h);
+        if (art && art->liftsPet) petY += min(0, wornDrop(*art, a, petX, petY));
+        int fx, fy;
+        featherSpot(art, a, petX, petY, 127, true, fx, fy);
+        assert(fx >= 0 && fy >= 0 && fy + FEATHER_H - 1 <= 63 && fx + FEATHER_W - 1 <= 70);
+      }
+      // The versus / room picture (64x80)
+      {
+        const int bw = 64, bh = 80;
+        int lift = art ? -min(0, wornDrop(*art, a, (bw - a.w) / 2, bh - a.h, bh - 1)) : 0, fx, fy;
+        featherSpot(art, a, (bw - a.w) / 2, bh - a.h - lift, bw - 1, false, fx, fy);
+        assert(fx >= 0 && fy >= 0 && fx + FEATHER_W - 1 <= bw - 1 && fy + FEATHER_H - 1 <= bh - 1);
+      }
+    };
+    featherOk(nullptr);
+    for (const ShopItemArt &art : SHOP_ITEM_ART) featherOk(&art);
+    for (const ShopItemArt &art : MONTHLY_ART) featherOk(&art);
+  }
   // The rosette is there, worn at the neck, and long enough to lift every pet but the owl
   bool found = false;
   for (const ShopItemArt &art : SHOP_ITEM_ART)
@@ -189,7 +314,7 @@ with tempfile.TemporaryDirectory() as d:
     (stub / 'Arduino.h').write_text(stub_arduino)
     (stub / 'HT_SSD1306Wire.h').write_text('#pragma once\nstruct SSD1306Wire {};\n')
     t = Path(d) / 't.cpp'
-    t.write_text(main)
+    t.write_text(main.replace('WEEKLY_IDS', ', '.join('"%s"' % i for i in WEEKLY)))
     exe = Path(d) / 't'
     subprocess.run([cxx, '-std=c++17', '-w', '-I', str(stub), '-I', str(root), str(t), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

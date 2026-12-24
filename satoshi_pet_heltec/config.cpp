@@ -648,6 +648,53 @@ void referralAlertShown() {
   Serial.printf("Referral alert shown: acknowledging %ld\n", referralState.acked);
 }
 
+// ---- "Feather in your cap" (feather_logic.h) ----
+// Whether the kid has it and has it on, and the award week acknowledged,
+// kept in "satoshi-pet" (so an unpaired pet forgets them with the rest)
+static FeatherState featherState;
+static bool featherLoaded = false;
+
+static FeatherState &featherStateNow() {
+  if (!featherLoaded) {
+    featherLoaded = true;
+    Preferences p;
+    if (p.begin("satoshi-pet", true)) {
+      String w = p.getString("featherSeen", "");
+      if (featherWeekValid(w.c_str())) strcpy(featherState.acked, w.c_str());
+      p.end();
+    }
+  }
+  return featherState;
+}
+
+static void saveFeatherAck() {
+  Preferences p;
+  if (!p.begin("satoshi-pet", false)) return;
+  if (featherState.acked[0]) p.putString("featherSeen", featherState.acked);
+  else p.remove("featherSeen");
+  p.end();
+}
+
+void saveFeatherLook() {
+  Preferences p;
+  if (!p.begin("satoshi-pet", false)) return;
+  p.putBool("featherOwn", ganamosConfig.feather.owned);
+  p.putBool("featherOn", ganamosConfig.feather.on);
+  p.end();
+}
+
+bool featherAlertWaiting(FeatherNotice &out) {
+  FeatherState &s = featherStateNow();
+  if (!s.alertWaiting) return false;
+  out = s.waiting;
+  return true;
+}
+
+void featherAlertShown() {
+  if (featherOnShown(featherStateNow())) saveFeatherAck();
+  Serial.printf("Feather alert shown: acknowledging %s\n", featherState.acked);
+}
+
 // The config request's extra headers, for either connection
 template <typename AddHeader>
 static void configRequestHeaders(AddHeader add) {
@@ -667,6 +714,9 @@ static void configRequestHeaders(AddHeader add) {
   // "Friend joined!" was shown: say so until the server stops sending it
   char referralSeen[24];
   if (referralAckHeader(referralStateNow(), referralSeen)) add("X-Referral-Seen", String(referralSeen));
+  // "Top earner!" too
+  char featherSeen[FEATHER_WEEK_LEN + 1];
+  if (featherAckHeader(featherStateNow(), featherSeen)) add("X-Feather-Seen", String(featherSeen));
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) add("X-Game-Secret-Claim", gameSecret());
   // Our version: the server offers a newer signed release (ota_update.h)
@@ -725,7 +775,7 @@ static void configFilter(JsonDocument &filter) {
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
     "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness",
-    "releasedGames", "referralCount", "referral"
+    "releasedGames", "referralCount", "referral", "feather", "featherAward"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -842,6 +892,17 @@ static bool applyConfigDoc(JsonDocument &doc) {
     ReferralNotice n = referralNoticeFrom(r.is<JsonObjectConst>(), r["amount"] | 0L, r["new"] | 1L, r["count"] | 0L);
     if (referralOnConfig(referralStateNow(), n)) saveReferralAck();
     if (n.present) Serial.printf("Referral: %d new, %ld sats (count %ld)\n", n.fresh, n.amount, n.count);
+  }
+  // The feather: won and switched on (absent on older servers: keep ours),
+  // and "Top earner!" while this week's award is unseen
+  {
+    JsonVariantConst f = config["feather"];
+    if (featherLookOnConfig(ganamosConfig.feather, f.is<JsonObjectConst>(), f["owned"] | false, f["on"] | false))
+      saveFeatherLook();
+    JsonVariantConst a = config["featherAward"];
+    FeatherNotice n = featherNoticeFrom(a.is<JsonObjectConst>(), a["week"] | "", a["sats"] | 0L);
+    if (featherOnConfig(featherStateNow(), n)) saveFeatherAck();
+    if (n.present) Serial.printf("Feather award: week %s, %ld sats\n", n.week, n.sats);
   }
   // Games released by the server (shipped hidden in this firmware): an array
   // of ids such as ["pong","satfighter"]. Missing or not a list: none. One
@@ -1119,6 +1180,8 @@ bool loadDeviceConfig() {
     ganamosConfig.petType = preferences.getString("petType", "");
     ganamosConfig.wearing = preferences.getString("wearing", "");
     ganamosConfig.referralCount = preferences.getInt("refCount", 0);
+    ganamosConfig.feather.owned = preferences.getBool("featherOwn", false);
+    ganamosConfig.feather.on = preferences.getBool("featherOn", false);
     pairingCode = storedPairingCode;
     // Load last known balance, coins, and BTC price to prevent false celebrations and show $0
     ganamosConfig.balance = storedBalance;
@@ -1142,6 +1205,10 @@ void clearDeviceConfig() {
   referralState = ReferralState();
   referralLoaded = true;
   ganamosConfig.referralCount = 0;
+  // and the feather
+  featherState = FeatherState();
+  featherLoaded = true;
+  ganamosConfig.feather = FeatherLook();
   clearGameSecret();  // a new pairing gets a new one
   pairingCodeForget();  // and a new code: the server has used the old one
 }

@@ -50,10 +50,10 @@ static const float SHRINK = 2.5f;
 struct SfPic { uint8_t px[SF_PET_W * SF_PET_H]; int l = 0, r = 0; };
 
 // The pet wearing `item`, shrunk into SF_PET_W x SF_PET_H, feet on the bottom
-static bool makePic(PetKind kind, const char *item, SfPic &out) {
+static bool makePic(PetKind kind, const char *item, SfPic &out, bool feather) {
   uint8_t *full = (uint8_t *)malloc(FULL_W * FULL_H);
   if (!full) return false;
-  shopCompositePet(kind, item, full, FULL_W, FULL_H, ganamosConfig.referralCount);   // only yours wears things
+  shopCompositePet(kind, item, full, FULL_W, FULL_H, ganamosConfig.referralCount, feather);   // only yours wears things
   memset(out.px, 0, sizeof(out.px));
   int w = (int)ceilf(FULL_W / SHRINK), h = (int)ceilf(FULL_H / SHRINK);   // 26 x 32
   int ox = (SF_PET_W - w) / 2, oy = SF_PET_H - h;
@@ -278,7 +278,7 @@ static int satFighterRun(SSD1306Wire &d) {
   static SfPic pics[2];
   PetKind mine = petKindNow();
   PetKind theirs = mine == PET_CAT ? PET_DOG : PET_CAT;
-  bool ok = makePic(mine, ganamosConfig.wearing.c_str(), pics[0]) && makePic(theirs, "", pics[1]);
+  bool ok = makePic(mine, ganamosConfig.wearing.c_str(), pics[0], shopFeatherOn()) && makePic(theirs, "", pics[1], false);
   for (unsigned long t = millis(); millis() - t < 2000;) {
     esp_task_wdt_reset();
     soundUpdate();
