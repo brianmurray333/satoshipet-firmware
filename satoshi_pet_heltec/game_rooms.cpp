@@ -10,6 +10,7 @@
 #include "espnow_comm.h"
 #include "versus.h"
 #include "room_screens.h"
+#include "shop.h"
 #include "menu_icons.h"
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -493,7 +494,8 @@ static void showMessage(SSD1306Wire &d, const char *l1, const char *l2, unsigned
 
 // Your own pet as it is now; the others as the server says
 static void buildYou(RoomPet &p, float k, int state = 0, int frames = 1) {
-  roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames, ganamosConfig.referralCount);
+  roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames, ganamosConfig.referralCount,
+               shopFeatherOn());
 }
 
 static void buildPlayer(RoomPet &p, const RoomPlayer &pl, float k, int state = 0, int frames = 1) {

@@ -2347,6 +2347,9 @@ void runShopMenu() {
     // "Friend joined!": a referral reward arrived (the same rules, after "New me!")
     serviceReferralNotice(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
                           isLowBatteryWarningActive || petWarning || showRejection);
+    // "Top earner!": this week's feather (the same rules, after "Friend joined!")
+    serviceFeatherNotice(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
+                         isLowBatteryWarningActive || petWarning || showRejection);
     // This month's new shop item, once: a press opens the Shop
     if (shopAlertPending() && shopAlertAllowed()) {
       wakeForNotification();

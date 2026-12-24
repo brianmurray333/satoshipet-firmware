@@ -71,7 +71,7 @@ assert 'ambDrawCount(referrals' in block(shop, 'static void drawArt(')
 assert 'ambDrawCount(referrals' in block(shop, 'void shopCompositePetFrame(')
 assert 'ambDrawLabel(label' in block(shop, 'void drawShopItemPanel(')
 assert 'pl.referrals = p["referralCount"].is<int>()' in rooms
-assert 'roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames, ganamosConfig.referralCount);' in rooms
+assert 'roomPetBuild(p, petKindNow(), ganamosConfig.wearing.c_str(), k, state, frames, ganamosConfig.referralCount,' in rooms
 
 stub_arduino = r'''
 #pragma once

@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include "setup_logic.h"
 #include "net_worker.h"
+#include "feather_logic.h"
 
 // Forward declaration to avoid pulling HTTPClient into all includers
 class HTTPClient;
@@ -51,6 +52,7 @@ struct GanamosConfig {
   int openJobCount = -1;     // open jobs (the Jobs list); -1 not known yet
   String shopNew;            // this month's new shop item id ("" for none)
   int referralCount = 0;     // friends this kid brought in: the number on the Ambassador rosette (kept in NVS)
+  FeatherLook feather;       // "Feather in your cap": won, switched on (config "feather", kept in NVS)
 };
 
 extern GanamosConfig ganamosConfig;
@@ -62,6 +64,12 @@ extern GanamosConfig ganamosConfig;
 struct ReferralNotice;
 bool referralAlertWaiting(ReferralNotice &out);
 void referralAlertShown();
+// "Top earner!" (config "featherAward", feather_logic.h): the same, with
+// X-Feather-Seen: <week>
+bool featherAlertWaiting(FeatherNotice &out);
+void featherAlertShown();
+// Keep ganamosConfig.feather in flash (the Shop's Feather row changed it)
+void saveFeatherLook();
 bool fetchGanamosConfig(); // Returns false on 404 (device not found)
 
 // Background config sync (net_worker.h): add the config request to a batch

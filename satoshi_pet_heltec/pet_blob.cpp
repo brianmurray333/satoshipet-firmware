@@ -126,6 +126,7 @@ unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
 static bool newJobIsUpgrade = false;   // this "new job" slot is showing "New me!" instead
 static bool newJobIsReferral = false;  // ... or "Friend joined!"
+static bool newJobIsFeather = false;   // ... or "Top earner!" (the feather award)
 int newJobReward = 0;
 
 // Fix rejection notification state
@@ -576,6 +577,8 @@ bool shopAlertAllowed() {
   if (showCelebration || showNewJobNotification || showMorningSummary || creditQueueCount > 0) return false;
   ReferralNotice r;
   if (referralAlertWaiting(r)) return false;   // "Friend joined!" first
+  FeatherNotice fn;
+  if (featherAlertWaiting(fn)) return false;   // and "Top earner!"
   if (!isPaired || onboardingStep > 0 || inMenuMode) return false;
   return !isQuietHours();
 }
@@ -593,6 +596,7 @@ static void showNewJob(const String &title, int reward) {
   showNewJobNotification = true;
   newJobIsUpgrade = false;
   newJobIsReferral = false;
+  newJobIsFeather = false;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
@@ -759,7 +763,12 @@ static int wrapLines(SSD1306Wire &display, const String &text, int maxW, int max
 
 static void renderUpgradeNotice(SSD1306Wire &display);
 static void renderReferralNotice(SSD1306Wire &display);
+static void renderFeatherNotice(SSD1306Wire &display);
 void renderNewJobNotification(SSD1306Wire &display) {
+  if (newJobIsFeather) {
+    renderFeatherNotice(display);
+    return;
+  }
   if (newJobIsUpgrade) {
     renderUpgradeNotice(display);
     return;
@@ -1480,7 +1489,7 @@ static void renderUpgradeNotice(SSD1306Wire &display) {
 }
 
 bool upgradeNoticeOnScreen() {
-  return showNewJobNotification && (newJobIsUpgrade || newJobIsReferral);   // both animate at ~25 fps
+  return showNewJobNotification && (newJobIsUpgrade || newJobIsReferral || newJobIsFeather);   // all animate at ~25 fps
 }
 
 static bool upgradeWaiting = false;   // "New me!" still to show (the new-game alert waits for it)
@@ -1518,6 +1527,7 @@ void serviceUpgradeNotice(bool screenBusy) {
   showNewJobNotification = true;
   newJobIsUpgrade = true;
   newJobIsReferral = false;
+  newJobIsFeather = false;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = UPGRADE_NOTICE_MS;
@@ -1532,6 +1542,7 @@ void serviceUpgradeNotice(bool screenBusy) {
 // (it waits until someone wakes the pet), not in quiet hours, and one per wake.
 bool newGameAlertAllowed(bool screenBusy) {
   ReferralNotice waitingReferral;
+  FeatherNotice waitingFeather;
   extern bool isPaired;
   extern int onboardingStep;
   extern bool inMenuMode;
@@ -1544,7 +1555,7 @@ bool newGameAlertAllowed(bool screenBusy) {
   g.inMenu = inMenuMode;
   g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
                  jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting ||
-                 shopAlertPending() || referralAlertWaiting(waitingReferral);
+                 shopAlertPending() || referralAlertWaiting(waitingReferral) || featherAlertWaiting(waitingFeather);
   g.screenBusy = screenBusy;
   g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
   g.screenAsleep = isDisplayOff || isScreensaverActive;
@@ -1663,6 +1674,7 @@ void serviceReferralNotice(bool screenBusy) {
   showNewJobNotification = true;
   newJobIsUpgrade = false;
   newJobIsReferral = true;
+  newJobIsFeather = false;
   newJobNotificationStart = millis();
   lastNewJobStepDrawn = -1;
   newJobDuration = REFERRAL_NOTICE_MS;
@@ -1670,6 +1682,135 @@ void serviceReferralNotice(bool screenBusy) {
   Serial.printf("🎀 Friend joined! %d new, +%ld sats\n", n.fresh, n.amount);
   wakeForNotification();
   soundPlay(REFERRAL_TUNE, sizeof(REFERRAL_TUNE) / sizeof(REFERRAL_TUNE[0]));   // muted in quiet hours
+}
+
+// ---- "Top earner!": a feather in your cap (0.1.29, feather_logic.h) ----
+// The kid who earned the most sats in the family this week (config
+// "featherAward"). It plays in the new-job slot by the same rules as "New me!"
+// and "Friend joined!" (one alert at a time, never over a menu, a game or
+// setup, waking the screen only outside quiet hours; a press skips it), after
+// "Friend joined!" and before "New in the Shop!" and "New game!". About 8 s:
+//   0-0.4 s   the pet on the left, happy, in its hat
+//   0.4 s     "Top" / "earner!" pops in on the right
+//   1.0-3.6 s the feather floats down from the top, swaying less and less
+//   3.6 s     it lands in the cap: a burst of sparkles, the pet hops and runs
+//             its happy frames, the happy tune
+//   4.0-8 s   "Top earner!" / "A feather" / "in your cap!", twinkles
+// Once it starts it counts as seen: the next config requests send
+// X-Feather-Seen until the server stops sending the award.
+static bool featherLanded = false;
+
+static void renderFeatherNotice(SSD1306Wire &display) {
+  esp_task_wdt_reset();
+  unsigned long t = millis() - newJobNotificationStart;
+  digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
+  long step = (long)(t / 40);   // about 25 frames a second
+  if (step == lastNewJobStepDrawn) return;
+  lastNewJobStepDrawn = step;
+  display.clear();
+
+  bool landed = t >= FEATHER_LAND_AT;
+  if (landed && !featherLanded) {
+    featherLanded = true;
+    soundPlay(PET_CONNECTED_TUNE, (uint8_t)(sizeof(PET_CONNECTED_TUNE) / sizeof(PET_CONNECTED_TUNE[0])));  // muted in quiet hours
+  }
+  // The hop, then the happy frames once
+  int lift = 0, frame = 0;
+  int frames = petStateFrameCount(ANIM_DEFAULT);
+  if (landed) {
+    unsigned long g = t - FEATHER_LAND_AT;
+    if (g < 260) lift = (int)lroundf(4 * sinf(g / 260.0f * PI));
+    else if (frames > 1 && g < 260 + 220UL * frames) frame = (int)((g - 260) / 220) % frames;
+  }
+  int cx, cy;
+  // The pet and its hat, but not the feather: that's the one falling
+  drawPetInBox(display, -2, ANIM_DEFAULT, frame, ganamosConfig.wearing, lift, cx, cy, -1, 0);
+  // Where it lands: in the cap of the pet standing still (it hops with it)
+  int fx, fy;
+  {
+    int w, h;
+    petStateFrame(0, 0, w, h);
+    int petX = -2 + (64 - w) / 2;
+    int petY = 64 - h + shopWornDrop(ganamosConfig.wearing, petX, 64 - h);
+    shopFeatherSpot(ganamosConfig.wearing, petX, petY, fx, fy);
+  }
+  if (t >= FEATHER_FALL_AT) {
+    int x = fx, y = fy - lift;
+    if (!landed) {   // floating down, swaying side to side less and less
+      float u = (t - FEATHER_FALL_AT) / (float)(FEATHER_LAND_AT - FEATHER_FALL_AT);
+      float ease = 1 - (1 - u) * (1 - u);
+      y = (int)lroundf(-FEATHER_H + (fy + FEATHER_H) * ease);
+      x = (int)lroundf(fx + 7 * sinf((t - FEATHER_FALL_AT) / 420.0f) * (1 - u));
+    }
+    shopDrawFeather(display, x, y);
+  }
+  // A burst of sparkles where it lands
+  if (landed && t < FEATHER_LAND_AT + 700) {
+    float g = (t - FEATHER_LAND_AT) / 700.0f;
+    for (int k = 0; k < 8; k++) {
+      float ang = k * PI / 4, r = 3 + 14 * g;
+      drawTwinkle(display, (int)(fx + 4 + r * cosf(ang)), (int)(fy + 12 + r * sinf(ang) * 0.8f), g < 0.6f ? 3 : 2);
+    }
+  }
+  // Twinkles round the pet afterwards
+  if (t >= FEATHER_LAND_AT + 400) {
+    static const int8_t SPOTS[6][2] = {{5, 8}, {22, 4}, {50, 3}, {58, 14}, {3, 30}, {58, 34}};
+    for (int i = 0; i < 6; i++) {
+      int ph = (int)((t / 160 + i * 2) % 6);
+      if (ph < 4) drawTwinkle(display, SPOTS[i][0], SPOTS[i][1], (ph < 2 ? ph + 1 : 4 - ph) + 1);
+    }
+  }
+  // The words on the right, centred on x 94 (62 to 126, clear of the pet)
+  display.setTextAlignment(TEXT_ALIGN_CENTER);
+  if (t >= FEATHER_WORDS_AT && t < FEATHER_TEXT2_AT) {
+    int pop = t < FEATHER_WORDS_AT + 200 ? (int)(FEATHER_WORDS_AT + 200 - t) / 70 : 0;   // pops in a touch high
+    display.setFont(ArialMT_Plain_16);
+    display.drawString(94, 6 - pop, "Top");
+    display.drawString(94, 24 - pop, "earner!");
+  } else if (t >= FEATHER_TEXT2_AT) {
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(94, 6, "Top earner!");
+    display.drawString(94, 26, "A feather");
+    display.drawString(94, 38, "in your cap!");
+  }
+  display.display();
+}
+
+void serviceFeatherNotice(bool screenBusy) {
+  FeatherNotice n;
+  if (!featherAlertWaiting(n)) return;
+  ReferralNotice r;
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  UpgradeNoticeGate g;   // the same rules as "New me!" (ota_notice_logic.h)
+  g.paired = isPaired;
+  g.setupOrIntro = onboardingStep > 0;
+  g.inMenu = inMenuMode;
+  g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
+                 jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting ||
+                 referralAlertWaiting(r);
+  g.screenBusy = screenBusy;
+  g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
+  g.screenAsleep = isDisplayOff || isScreensaverActive;
+  g.quietHours = isQuietHours();
+  g.clockSet = time(nullptr) >= 1600000000;
+  if (!upgradeNoticeMayShow(g)) return;
+
+  featherAlertShown();   // seen, even if a press skips it
+  showNewJobNotification = true;
+  newJobIsUpgrade = false;
+  newJobIsReferral = false;
+  newJobIsFeather = true;
+  newJobNotificationStart = millis();
+  lastNewJobStepDrawn = -1;
+  newJobDuration = FEATHER_ALERT_MS;
+  featherLanded = false;
+  Serial.printf("🪶 Top earner! Week %s, %ld sats\n", n.week, n.sats);
+  wakeForNotification();
 }
 
 void initPet(String petType) {

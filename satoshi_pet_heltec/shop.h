@@ -15,7 +15,15 @@
 // default-frame box has its top-left corner at (petX, petY). The Ambassador
 // rosette shows a referral count: `referrals`, or the kid's own
 // (ganamosConfig.referralCount) when it's -1.
-void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int referrals = -1);
+// The feather (0.1.29) goes on top: feather -1 when the kid has it on
+// (shopFeatherOn), 0 never, 1 always.
+void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int referrals = -1, int feather = -1);
+// "Feather in your cap" (feather_logic.h): the kid has it and has it on
+bool shopFeatherOn();
+// Where it goes (top-left) on the pet wearing itemId with its box at
+// (petX, petY), and drawing it there (mask, then lit pixels)
+void shopFeatherSpot(const String &itemId, int petX, int petY, int &fx, int &fy);
+void shopDrawFeather(SSD1306Wire &d, int fx, int fy);
 // How many px lower the pet stands so a tall hat fits on the screen (the
 // pet's box at petX, petY; 0 for most items). Negative: how many px higher,
 // so a long neck item (the Ambassador rosette) ends on the bottom row.
@@ -23,20 +31,24 @@ int shopWornDrop(const String &itemId, int petX, int petY);
 // The pet in a 64x64 box at x0 on the bottom edge (state: a PetAnimationState;
 // what it wears shows on the idle one); lift raises it. cx, cy: its middle.
 // referrals: the rosette's number (-1: the kid's own)
+// feather: as drawWornItem
 void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy,
-                  int referrals = -1);
+                  int referrals = -1, int feather = -1);
 
 // A pet of any kind wearing a shop item (or none), drawn into buf (bw x bh
 // bytes, 1 = on): centred, standing on the bottom row (the versus screen;
 // a long neck item lifts it so the item ends on the bottom row instead).
 // referrals: the number on an Ambassador rosette (-1: not known, left blank)
-void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh, int referrals = -1);
+// feather: with the feather on top (only ever the kid's own pet)
+void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh, int referrals = -1,
+                      bool feather = false);
 // The same for frame `frame` of animation `state` (a PetAnimationState: 0 idle,
 // 2 sad); the item stays where it sits on the first idle frame
 void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh,
-                           int referrals = -1);
+                           int referrals = -1, bool feather = false);
 
-// The accessories in the Shop list (after the foods)
+// The accessories in the Shop list (after the foods); first the Feather row
+// once the kid has won it (a hold switches it on and off)
 int shopItemCount();
 const char *shopItemName(int i);
 // The accessory's row on the right of the Shop list: its 48x48 picture

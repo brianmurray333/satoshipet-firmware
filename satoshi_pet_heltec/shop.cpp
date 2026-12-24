@@ -15,6 +15,7 @@
 #include "shop_icons.h"
 #include "shop_monthly.h"
 #include "referral_logic.h"
+#include "feather_logic.h"
 #include <Preferences.h>
 #include <utility>
 
@@ -51,7 +52,8 @@ static const int MONTHLY_WINDOW = 6;
 
 // ---- where things go on the pet, measured from its first idle frame ----
 
-struct PetAnchors { int w, h, cx, top, eye, neck, bottom, first; };   // first: the pet's top drawn row
+// first: the pet's top drawn row; earX, earY: the tip of its right ear (WEAR_EAR)
+struct PetAnchors { int w, h, cx, top, eye, neck, bottom, first, earX, earY; };
 
 static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
   PetAnchors a;
@@ -68,7 +70,7 @@ static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
       if (x >= 0 && x < w && on(x, y)) { top = y; break; }
   float eyeAt = 0.40f;
   if (k == PET_OWL) eyeAt = 0.30f;
-  else if (k == PET_BUNNY) eyeAt = 0.55f;
+  else if (k == PET_BUNNY) eyeAt = 0.42f;   // 0.55 put glasses below its eyes (0.1.29)
   else if (k == PET_DOG) eyeAt = 0.36f;
   else if (k == PET_FOX || k == PET_BEAR || k == PET_SQUIRREL) eyeAt = 0.42f;
   a.w = w;
@@ -80,6 +82,21 @@ static PetAnchors measureAnchors(const uint8_t *f, int w, int h, PetKind k) {
   a.eye = top + (int)roundf((maxy - top) * eyeAt);
   // The owl has a body under its head: neck things go under the head
   a.neck = k == PET_OWL ? top + (int)roundf((maxy - top) * 0.55f) : maxy;
+  // The right ear (0.1.29, WEAR_EAR): the first row with anything from
+  // cx + 6 rightwards, and the middle of what's there. No ears (the turtle):
+  // the top right of the head.
+  a.earX = cx + 12;
+  a.earY = top;
+  for (int y = 0; y < h; y++) {
+    int l = w, r = -1;
+    for (int x = cx + 6; x < w; x++)
+      if (x >= 0 && on(x, y)) { l = min(l, x); r = max(r, x); }
+    if (r >= 0) {
+      a.earX = (l + r + 1) / 2;
+      a.earY = y;
+      break;
+    }
+  }
   return a;
 }
 
@@ -125,8 +142,13 @@ static void drawArt(SSD1306Wire &d, const ShopItemArt &art, int x, int y, int re
 }
 
 static void artPosition(const ShopItemArt &art, const PetAnchors &a, int petX, int petY, int &x, int &y) {
+  if (art.wear == WEAR_EAR) {   // at the base of the right ear, where it meets the head
+    x = petX + a.earX - 3 - art.w / 2 + art.dx;
+    y = petY + a.top + 1 - art.h / 2 + art.dy;
+    return;
+  }
   x = petX + a.cx - art.w / 2 + art.dx;
-  if (art.wear == WEAR_HEAD) y = petY + a.top - art.h + 4;
+  if (art.wear == WEAR_HEAD) y = petY + a.top - art.h + 4 + art.dy;   // dy: 0.1.29 (all older ones 0)
   else if (art.wear == WEAR_EYES) y = petY + a.eye - 5 + art.dy;
   else y = petY + a.neck + art.dy;
 }
@@ -175,12 +197,56 @@ int shopWornDrop(const String &itemId, int petX, int petY) {
   return art ? wornDrop(*art, anchorsNow(), petX, petY) : 0;
 }
 
-void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh, int referrals) {
-  shopCompositePetFrame(kind, itemId, 0, 0, buf, bw, bh, referrals);
+// ---- the feather (0.1.29, feather_logic.h): a layer after the worn item ----
+
+bool shopFeatherOn() { return featherShown(ganamosConfig.feather); }
+
+// Where the feather goes on the pet wearing `art` (or nothing) with its box
+// at (petX, petY), in a picture maxX wide. clampItem: the item was kept on
+// the screen (drawWornItem's rule), so the feather follows it there.
+static void featherSpot(const ShopItemArt *art, const PetAnchors &a, int petX, int petY, int maxX, bool clampItem,
+                        int &fx, int &fy) {
+  bool head = art && art->wear == WEAR_HEAD;
+  int x = 0, y = 0;
+  if (head) {
+    artPosition(*art, a, petX, petY, x, y);
+    if (clampItem) y = max(y, -artFirstRow(*art));
+  }
+  featherPlace(head, x, y, head ? art->w : 0, head ? art->h : 0, petX, petY, a.top, a.cx, maxX, fx, fy);
+}
+
+// Mask first, then the lit pixels, like every worn item: put(x, y, on)
+template <typename Put>
+static void featherPixels(int fx, int fy, Put put) {
+  const int rb = (FEATHER_W + 7) >> 3;
+  for (int pass = 0; pass < 2; pass++) {
+    const uint8_t *bits = pass == 0 ? FEATHER_MASK : FEATHER_ON;
+    for (int j = 0; j < FEATHER_H; j++)
+      for (int i = 0; i < FEATHER_W; i++)
+        if ((pgm_read_byte(bits + j * rb + (i >> 3)) >> (i & 7)) & 1) put(fx + i, fy + j, pass);
+  }
+}
+
+void shopDrawFeather(SSD1306Wire &d, int fx, int fy) {
+  featherPixels(fx, fy, [&](int x, int y, int on) {
+    if (x < 0 || x > 127 || y < 0 || y > 63) return;
+    d.setColor(on ? WHITE : BLACK);
+    d.setPixel(x, y);
+  });
+  d.setColor(WHITE);
+}
+
+void shopFeatherSpot(const String &itemId, int petX, int petY, int &fx, int &fy) {
+  const ShopItemArt *art = itemId.length() ? artFor(itemId.c_str()) : nullptr;
+  featherSpot(art, anchorsNow(), petX, petY, 127, true, fx, fy);
+}
+
+void shopCompositePet(PetKind kind, const char *itemId, uint8_t *buf, int bw, int bh, int referrals, bool feather) {
+  shopCompositePetFrame(kind, itemId, 0, 0, buf, bw, bh, referrals, feather);
 }
 
 void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int frame, uint8_t *buf, int bw, int bh,
-                           int referrals) {
+                           int referrals, bool feather) {
   extern const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h);
   extern const uint8_t *petKindStateFrame(PetKind kind, int state, int index, int &w, int &h);
   memset(buf, 0, bw * bh);
@@ -199,28 +265,41 @@ void shopCompositePetFrame(PetKind kind, const char *itemId, int state, int fram
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++)
       if ((pgm_read_byte(f + y * rb + (x >> 3)) >> (x & 7)) & 1) put(px + x, py + y, 1);
-  if (!art) return;   // none, or an item this firmware can't draw: nothing
-  int x, y;
-  artPosition(*art, a0, (bw - w0) / 2, bh - h0 - lift, x, y);
-  int irb = (art->w + 7) >> 3;
-  for (int pass = 0; pass < 2; pass++) {
-    const uint8_t *bits = pass == 0 ? art->mask : art->on;
-    for (int j = 0; j < art->h; j++)
-      for (int i = 0; i < art->w; i++)
-        if ((pgm_read_byte(bits + j * irb + (i >> 3)) >> (i & 7)) & 1) put(x + i, y + j, pass);
+  int boxX = (bw - w0) / 2, boxY = bh - h0 - lift;
+  if (art) {   // none, or an item this firmware can't draw: nothing
+    int x, y;
+    artPosition(*art, a0, boxX, boxY, x, y);
+    int irb = (art->w + 7) >> 3;
+    for (int pass = 0; pass < 2; pass++) {
+      const uint8_t *bits = pass == 0 ? art->mask : art->on;
+      for (int j = 0; j < art->h; j++)
+        for (int i = 0; i < art->w; i++)
+          if ((pgm_read_byte(bits + j * irb + (i >> 3)) >> (i & 7)) & 1) put(x + i, y + j, pass);
+    }
+    if (isAmbassador(art->id) && referrals >= 0)
+      ambDrawCount(referrals, x + AMB_WIN_X, y + AMB_WIN_Y, [&](int cx, int cy) { put(cx, cy, 1); });
   }
-  if (isAmbassador(art->id) && referrals >= 0)
-    ambDrawCount(referrals, x + AMB_WIN_X, y + AMB_WIN_Y, [&](int cx, int cy) { put(cx, cy, 1); });
+  if (feather) {
+    int fx, fy;
+    featherSpot(art, a0, boxX, boxY, bw - 1, false, fx, fy);
+    featherPixels(fx, fy, [&](int x, int y, int on) { put(x, y, on); });
+  }
 }
 
-void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int referrals) {
-  if (!itemId.length()) return;
-  const ShopItemArt *art = artFor(itemId.c_str());
-  if (!art) return;   // an item this firmware can't draw yet
-  int x, y;
-  artPosition(*art, anchorsNow(), petX, petY, x, y);
-  y = max(y, -artFirstRow(*art));   // never above the screen: lower on the head
-  drawArt(d, *art, x, y, referrals < 0 ? ownReferrals() : referrals);
+void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int referrals, int feather) {
+  const ShopItemArt *art = itemId.length() ? artFor(itemId.c_str()) : nullptr;   // null: none, or one this firmware can't draw
+  PetAnchors a = anchorsNow();
+  if (art) {
+    int x, y;
+    artPosition(*art, a, petX, petY, x, y);
+    y = max(y, -artFirstRow(*art));   // never above the screen: lower on the head
+    drawArt(d, *art, x, y, referrals < 0 ? ownReferrals() : referrals);
+  }
+  if (feather < 0 ? shopFeatherOn() : feather > 0) {
+    int fx, fy;
+    featherSpot(art, a, petX, petY, 127, true, fx, fy);
+    shopDrawFeather(d, fx, fy);
+  }
 }
 
 
@@ -229,24 +308,38 @@ void drawWornItem(SSD1306Wire &d, const String &itemId, int petX, int petY, int 
 // when it's the idle animation (home doesn't draw it on the sad face either).
 // lift raises it (a little hop). Gives back the pet's middle (cx, cy).
 void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy,
-                  int referrals) {
+                  int referrals, int feather) {
   PetAnchors a = anchorsNow();
   int petX = x0 + (64 - a.w) / 2;
   int petY = 64 - a.h + shopWornDrop(wearing, petX, 64 - a.h) - lift;
   int w, h;
   const uint8_t *f = petStateFrame(state, frame, w, h);
   d.drawXbm(petX + (a.w - w) / 2, petY + a.h - h, w, h, f);   // sad sprites can be a little bigger
-  if (state == 0) drawWornItem(d, wearing, petX, petY, referrals);
+  if (state == 0) drawWornItem(d, wearing, petX, petY, referrals, feather);
   cx = petX + a.cx;
   cy = petY + (a.top + a.h) / 2;
 }
 
+// How far down the pet must stand (in its box at petY 0) so the item's top
+// shows: a hat (with its dy) on the head, a bow on the ear
+static int roomAbove(const ShopItemArt *art, const PetAnchors &a) {
+  if (!art) return 0;
+  if (art->wear == WEAR_HEAD) return max(0, art->h - 4 - art->dy - a.top);
+  if (art->wear == WEAR_EAR) {
+    int x, y;
+    artPosition(*art, a, 0, 0, x, y);
+    return max(0, -(y + artFirstRow(*art)));
+  }
+  return 0;
+}
+
 // The pet wearing `id` in a 64x64 box at x0: as low as fits a hat on top (a
-// hat too tall even then: lower still, as on the home screen)
+// hat too tall even then: lower still, as on the home screen); the feather
+// too when it's on
 static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long t) {
   PetAnchors a = anchorsNow();
-  const ShopItemArt *art = id ? artFor(id) : nullptr;
-  int above = art && art->wear == WEAR_HEAD ? max(0, art->h - 4 - a.top) : 0;
+  const ShopItemArt *art = id && id[0] ? artFor(id) : nullptr;
+  int above = roomAbove(art, a);
   int petX = x0 + (64 - a.w) / 2;
   int petY = min(64 - a.h, above);
   if (art && above > 64 - a.h) petY = 64 - a.h + wornDrop(*art, a, petX, 64 - a.h);
@@ -260,46 +353,70 @@ static void drawPetWearing(SSD1306Wire &d, const char *id, int x0, unsigned long
     y = max(y, -artFirstRow(*art));
     drawArt(d, *art, x, y, ownReferrals());
   }
+  if (shopFeatherOn()) {
+    int fx, fy;
+    featherSpot(art, a, petX, petY, 127, true, fx, fy);
+    shopDrawFeather(d, fx, fy);
+  }
 }
 
 // ---- the list, from the server ----
 
-static const int SHOP_MAX_ITEMS = 16;
-struct ShopEntry { char id[16]; char name[20]; int price; bool owned; };
+// Room for everything a kid could own (every item this firmware draws) as
+// well as what's for sale (0.1.29: about 11 at once, weekly items and the
+// starters). If a server ever sends more than fits, owned items come first:
+// a kid never loses one from the list. 24 bytes each.
+static const int SHOP_MAX_ITEMS = 80;
+static const int SHOP_RESPONSE_MAX = 8192;   // the shop's answer with all of them
+struct ShopEntry { char id[16]; int price; bool owned; };
 static ShopEntry shopItems[SHOP_MAX_ITEMS];
 static int shopCount = 0;
 static String shopWearing;
 static long shopBalance = 0;
+static String saleIds;   // what the server sells now, ",id:price,", for the list (kept in NVS)
+static void saveSale();
 
-// Fills the list from a shop response ({items, owned, wearing, balance})
+// Fills the list from a shop response ({items, owned, wearing, balance}):
+// first every owned item this firmware can draw (with its price when it's
+// for sale), then the rest of what's for sale while there's room
 static bool parseShopState(const String &body) {
   JsonDocument doc;
   if (deserializeJson(doc, body) || !(doc["success"] | false)) return false;
   shopCount = 0;
-  for (JsonObject it : doc["items"].as<JsonArray>()) {
-    const char *id = it["id"] | "";
-    if (!artFor(id) || shopCount >= SHOP_MAX_ITEMS) continue;   // only what this firmware can draw
-    if (isAmbassador(id)) continue;   // never sold: only ever in "owned" (a referral earns it)
+  auto find = [](const char *id) {
+    for (int i = 0; i < shopCount; i++)
+      if (strcmp(shopItems[i].id, id) == 0) return i;
+    return -1;
+  };
+  auto add = [&](const char *id, int price, bool owned) {
+    if (shopCount >= SHOP_MAX_ITEMS || strlen(id) >= sizeof(shopItems[0].id)) return;
     ShopEntry &e = shopItems[shopCount++];
     strlcpy(e.id, id, sizeof(e.id));
-    strlcpy(e.name, it["name"] | artFor(id)->name, sizeof(e.name));
-    e.price = it["price"] | 0;
-    e.owned = false;
-  }
-  for (JsonVariant o : doc["owned"].as<JsonArray>()) {
+    e.price = price;
+    e.owned = owned;
+  };
+  JsonArrayConst items = doc["items"].as<JsonArrayConst>();
+  auto saleprice = [&](const char *id) {
+    for (JsonObjectConst it : items)
+      if (strcmp(it["id"] | "", id) == 0) return (int)(it["price"] | 0);
+    return 0;   // owned but no longer sold (retired, or past its window): still the kid's, to wear
+  };
+  for (JsonVariantConst o : doc["owned"].as<JsonArrayConst>()) {
     const char *id = o | "";
-    bool listed = false;
-    for (int i = 0; i < shopCount; i++)
-      if (strcmp(shopItems[i].id, id) == 0) shopItems[i].owned = listed = true;
-    // Owned but no longer sold (retired, or a monthly item past its window):
-    // still the kid's, to wear
-    if (!listed && artFor(id) && shopCount < SHOP_MAX_ITEMS) {
-      ShopEntry &e = shopItems[shopCount++];
-      strlcpy(e.id, id, sizeof(e.id));
-      strlcpy(e.name, artFor(id)->name, sizeof(e.name));
-      e.price = 0;
-      e.owned = true;
-    }
+    if (artFor(id) && find(id) < 0) add(id, saleprice(id), true);
+  }
+  String sale = ",";
+  for (JsonObjectConst it : items) {
+    const char *id = it["id"] | "";
+    if (!artFor(id)) continue;           // only what this firmware can draw
+    if (isAmbassador(id)) continue;      // never sold: only ever in "owned" (a referral earns it)
+    int price = it["price"] | 0;
+    sale += String(id) + ":" + String(price) + ",";
+    if (find(id) < 0) add(id, price, false);
+  }
+  if (sale != saleIds) {
+    saleIds = sale;
+    saveSale();
   }
   shopWearing = doc["wearing"].is<const char *>() ? String(doc["wearing"].as<const char *>()) : String("");
   shopBalance = doc["coins"] | 0L;
@@ -313,7 +430,7 @@ static void shopRequest(NetRequest &req, const char *path, const String *body) {
   if (body) req.body = *body;
   req.tag = NET_TAG_OTHER;
   req.timeoutMs = 10000;
-  req.maxResponse = 4096;
+  req.maxResponse = SHOP_RESPONSE_MAX;
   req.freshConnection = true;   // never retried: a buy must not go twice
   netAddIdentity(req);
   req.header("X-Device-Secret", gameSecret());
@@ -543,7 +660,8 @@ static int defaultPrice(const char *id) {
     {"wizard", 800}, {"shades", 600}, {"heartglasses", 600}, {"bowtie", 350}, {"scarf", 450},
   };
   for (auto &p : P) if (strcmp(p.id, id) == 0) return p.price;
-  for (int i = 0; i < MONTHLY_COUNT; i++) if (strcmp(MONTHLY_ART[i].id, id) == 0) return 800;
+  // Monthly items, and the weekly ones (0.1.29) until the server says
+  if (artFor(id)) return 800;
   return 0;
 }
 
@@ -575,14 +693,43 @@ static bool isOwned(const char *id) {
   // the check-in counts one, before the Shop has been asked
   return isAmbassador(id) && ganamosConfig.referralCount > 0;
 }
+// What the server sold last time it was asked (",id:price,", kept in NVS):
+// the weekly items are listed from it before the Shop is asked again
+static bool saleLoaded = false;
+static void loadSale() {
+  if (saleLoaded) return;
+  saleLoaded = true;
+  Preferences p;
+  p.begin("sp-shop", true);
+  saleIds = p.getString("sale", "");
+  p.end();
+}
+static void saveSale() {
+  saleLoaded = true;
+  Preferences p;
+  p.begin("sp-shop", false);
+  p.putString("sale", saleIds);
+  p.end();
+}
+// Its price there, or -1 when it isn't for sale
+static int salePrice(const char *id) {
+  loadSale();
+  int at = saleIds.indexOf(String(",") + id + ":");
+  if (at < 0) return -1;
+  return saleIds.substring(at + strlen(id) + 2).toInt();
+}
+
 static int serverPrice(const char *id) {
   for (int i = 0; i < shopCount; i++) if (strcmp(shopItems[i].id, id) == 0) return shopItems[i].price;
-  return defaultPrice(id);
+  int p = salePrice(id);
+  return p > 0 ? p : defaultPrice(id);
 }
 
 // What an item costs, for putting the list in order: the server's price, or
-// the built-in one (an owned item no longer sold comes back without a price)
+// the built-in one (an owned item no longer sold comes back without a price).
+// The Feather row (not sold) comes first.
 static int listPrice(const char *id) {
+  if (strcmp(id, FEATHER_ROW_ID) == 0) return 0;
   int p = serverPrice(id);
   return p > 0 ? p : defaultPrice(id);
 }
@@ -597,7 +744,7 @@ static void sortByPrice(const char **ids, int n, int (*price)(const char *)) {
 // This window's monthly items, newest first (this month's, from the check-in,
 // and the five before it), then the starters, then other items the kid owns;
 // then put cheapest first (after the foods, which are cheapest first too).
-static const char *listIds[SHOP_ICON_COUNT + MONTHLY_COUNT];
+static const char *listIds[SHOP_ICON_COUNT + MONTHLY_COUNT + 1];   // + the Feather row
 static int listCount = 0;
 
 static void buildList() {
@@ -611,6 +758,15 @@ static void buildList() {
     if (ganamosConfig.shopNew == MONTHLY_ART[i].id) now = i;
   for (int i = now; i >= 0 && i > now - MONTHLY_WINDOW; i--) listIds[listCount++] = MONTHLY_ART[i].id;
   for (const char *id : STARTERS) if (iconFor(id) && !has(id)) listIds[listCount++] = id;
+  // The weekly items (0.1.29): the new one from the check-in, and what the
+  // server sold last time it was asked
+  for (int i = 0; i < SHOP_ICON_COUNT; i++) {
+    const char *id = SHOP_ICONS[i].id;
+    if (has(id) || isAmbassador(id)) continue;
+    if (ganamosConfig.shopNew == id || salePrice(id) >= 0) listIds[listCount++] = id;
+  }
+  // The feather, once won: a row to switch it on and off
+  if (ganamosConfig.feather.owned) listIds[listCount++] = FEATHER_ROW_ID;
   loadOwned();
   for (int i = 0; i < SHOP_ICON_COUNT; i++)
     if (!has(SHOP_ICONS[i].id) && isOwned(SHOP_ICONS[i].id)) listIds[listCount++] = SHOP_ICONS[i].id;
@@ -626,6 +782,7 @@ int shopItemCount() {
 
 const char *shopItemName(int i) {
   if (i < 0 || i >= listCount) return "";
+  if (strcmp(listIds[i], FEATHER_ROW_ID) == 0) return "Feather";
   if (isAmbassador(listIds[i])) return "Ambassador";   // the full name is too wide for the list
   const ShopItemArt *art = artFor(listIds[i]);
   return art ? art->name : listIds[i];
@@ -640,9 +797,28 @@ static void twinkles(SSD1306Wire &d, int x0, int y0, unsigned long t) {
   }
 }
 
+// The Feather row: the feather three times its size, and whether it's on;
+// a hold switches it (runShopItem)
+static void drawFeatherPanel(SSD1306Wire &d, int hop) {
+  const int rb = (FEATHER_W + 7) >> 3;
+  for (int j = 0; j < FEATHER_H; j++)
+    for (int k = 0; k < FEATHER_W; k++)
+      if ((pgm_read_byte(FEATHER_ON + j * rb + (k >> 3)) >> (k & 7)) & 1) d.fillRect(82 + k * 3, hop + j * 3, 3, 3);
+  bool on = ganamosConfig.feather.on;
+  if (on) twinkles(d, 72, 0, millis());
+  d.setFont(ArialMT_Plain_10);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  if ((millis() / 1500) % 2) d.drawString(66, 51, on ? "Hold: take off" : "Hold: put on");
+  else d.drawString(74, 51, on ? "Wearing" : "Off");
+}
+
 void drawShopItemPanel(SSD1306Wire &d, int i, int hop) {
   if (i < 0 || i >= listCount) return;
   const char *id = listIds[i];
+  if (strcmp(id, FEATHER_ROW_ID) == 0) {
+    drawFeatherPanel(d, hop);
+    return;
+  }
   const unsigned char *icon = iconFor(id);
   if (icon) d.drawXbm(72, hop, 48, 48, icon);
   // The rosette's picture: the kid's count in the middle, doubled
@@ -721,6 +897,8 @@ void shopClearLocal() {
   shopBalance = 0;
   ownedIds = "";
   ownedLoaded = true;   // nothing owned, nothing to load
+  saleIds = "";
+  saleLoaded = false;
   seenNew = "";
   seenLoaded = false;
   alertPending = false;
@@ -781,6 +959,32 @@ bool runShopNewAlert(SSD1306Wire &d) {
   return pressed;
 }
 
+// The feather on or off (POST /api/device/shop/feather {"on"}): it changes
+// on the pet right away and goes back if the server says no
+static void toggleFeather(SSD1306Wire &d) {
+  bool before, want;
+  if (!featherToggleStart(ganamosConfig.feather, before, want)) return;
+  JsonDocument doc;
+  doc["on"] = want;
+  String body;
+  serializeJson(doc, body);
+  NetRequest req;
+  shopRequest(req, "/api/device/shop/feather", &body);
+  netRunAndWait(req, 15000, waitIdle, &d);
+  bool ok = req.code == 200;
+  if (ok) {   // the server's word, when it gives one
+    JsonDocument res;
+    if (!deserializeJson(res, req.response) && res["feather"].is<JsonObjectConst>()) {
+      JsonObjectConst f = res["feather"].as<JsonObjectConst>();
+      featherLookOnConfig(ganamosConfig.feather, true, f["owned"] | true, f["on"] | want);
+    }
+  }
+  featherToggleDone(ganamosConfig.feather, ok, before);
+  saveFeatherLook();
+  if (!ok) showFor(d, 2500, "Oops!", "Couldn't change", "Try again soon");
+  else playMenuSelectTone();
+}
+
 void runShopItem(SSD1306Wire &d, int i) {
   if (i < 0 || i >= listCount) return;
   const char *id = listIds[i];
@@ -791,6 +995,11 @@ void runShopItem(SSD1306Wire &d, int i) {
   if (!wifiReady()) wifiEnsureConnected(20000);   // user-initiated: wait for the radio
   if (WiFi.status() != WL_CONNECTED) {
     showFor(d, 3000, "No Wi-Fi", "Hats need", "the internet");
+    return;
+  }
+  if (strcmp(id, FEATHER_ROW_ID) == 0) {
+    toggleFeather(d);
+    holdPressSwallow();
     return;
   }
   // Ask the server first: what's owned and the real price
