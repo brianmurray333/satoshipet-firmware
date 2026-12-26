@@ -3,9 +3,10 @@
 //
 // Your pet (wearing its shop item) stands on the left, the computer's pet on
 // the right, facing each other. Tap: shoot a sat. Hold: jump. Best of 3
-// rounds, 3 hearts each. A run is matches one after another: the score is
-// the win streak (matches won in a row); the first match lost ends the run.
-// One game coin a run. The computer gets a little sharper with each match won.
+// rounds, 3 hearts each. One game coin a match; the score is the match's
+// points (sat_fighter_logic.h: hits, jump sats and switching moves score
+// more, bonuses for rounds won and for the match), shown big at the top.
+// After two standing hits in a row the computer guards: jump and shoot.
 //
 // The pets are drawn at full size with what they wear (shop.cpp), then
 // shrunk 2.5x by OR-ing blocks of pixels so thin lines survive (as on the
@@ -37,6 +38,7 @@ static const ToneNote SF_SHOOT[] = {{1760, 25}, {2349, 30}};
 static const ToneNote SF_OUCH[] = {{196, 90}, {147, 140}};
 static const ToneNote SF_BONK[] = {{1319, 40}, {1047, 50}};       // you hit the computer
 static const ToneNote SF_BLOCK[] = {{880, 40}, {660, 60}};
+static const ToneNote SF_GUARD[] = {{523, 30}, {392, 50}};       // its guard stopped your sat
 static const ToneNote SF_CANCEL[] = {{1200, 20}, {600, 30}};
 static const ToneNote SF_POWER_UP[] = {{1047, 60}, {1319, 60}, {1568, 90}};
 static const ToneNote SF_TICK[] = {{880, 60}};
@@ -94,27 +96,65 @@ static void hearts(SSD1306Wire &d, int n, bool left) {
   for (int k = 0; k < n; k++) uiHeart(d, left ? 1 + k * 9 : 120 - k * 9, 1);
 }
 
-// A banner across the middle on a dark box (round starts and ends)
+// Rounds won: a dot per round to win, filled once won, beside the hearts
+static void roundDots(SSD1306Wire &d, int won, bool left) {
+  for (int k = 0; k < SF_ROUNDS_TO_WIN; k++) {
+    int x = left ? 30 + k * 6 : 94 - k * 6;
+    if (k < won) d.fillRect(x, 2, 4, 4);
+    else d.drawRect(x, 2, 4, 4);
+  }
+}
+
+// The score: big digits on a black box at the top middle, drawn over
+// anything passing behind it; it hops up a pixel when points come in.
+// Never drawn above y = 0: the display library drops the top 8 rows of a
+// glyph drawn at a negative y (why the old "0 - 0" at y = -1 showed only the
+// bottoms of its digits).
+static void scoreHud(SSD1306Wire &d, uint32_t points, bool justScored) {
+  String num = String((unsigned long)points);
+  d.setFont(ArialMT_Plain_16);
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  int w = d.getStringWidth(num);
+  d.setColor(BLACK);
+  d.fillRect(64 - w / 2 - 2, 0, w + 4, 17);
+  d.setColor(WHITE);
+  d.drawString(64, justScored ? 0 : 1, num);
+}
+
+// The computer's guard: a bracket in front of it
+static void drawGuard(SSD1306Wire &d, int petX, int top) {
+  int x = petX - 4;
+  d.fillRect(x, top + 10, 2, 16);
+  d.drawHorizontalLine(x, top + 10, 4);
+  d.drawHorizontalLine(x, top + 25, 4);
+}
+
+// "Jump!": a blinking arrow over your pet while the guard is up
+static void jumpHint(SSD1306Wire &d, int top) {
+  int cx = (int)sfPetX(0) + SF_PET_W / 2, y = max(top - 9, 16);
+  for (int k = 0; k < 4; k++) d.drawHorizontalLine(cx - k, y + k, 2 * k + 1);
+  d.fillRect(cx - 1, y + 4, 3, 3);
+}
+
+// A banner across the middle on a dark box (round starts and ends), below
+// the score
 static void banner(SSD1306Wire &d, const String &text) {
   d.setFont(ArialMT_Plain_16);
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   int w = d.getStringWidth(text);
   d.setColor(BLACK);
-  d.fillRect(64 - w / 2 - 4, 12, w + 8, 20);
+  d.fillRect(64 - w / 2 - 4, 19, w + 8, 20);
   d.setColor(WHITE);
-  d.drawRect(64 - w / 2 - 4, 12, w + 8, 20);
-  d.drawString(64, 13, text);
+  d.drawRect(64 - w / 2 - 4, 19, w + 8, 20);
+  d.drawString(64, 20, text);
 }
 
-static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], unsigned long now) {
+// A "+200" rising from the computer's pet after points come in
+struct SfPop { bool on = false; unsigned long at = 0; uint16_t pts = 0; };
+
+static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], unsigned long now, const SfPop &pop) {
   d.clear();
   d.drawHorizontalLine(0, SF_GROUND, 128);
-  // Hearts in the top corners, the rounds won in the middle
-  hearts(d, s.pet[0].hearts, true);
-  hearts(d, s.pet[1].hearts, false);
-  d.setFont(ArialMT_Plain_10);
-  d.setTextAlignment(TEXT_ALIGN_CENTER);
-  d.drawString(64, -1, String(s.pet[0].rounds) + " - " + String(s.pet[1].rounds));
 
   // The power-up (blinks in its last second)
   if (s.power.on) {
@@ -132,6 +172,7 @@ static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], uns
     bool visible = p.hurt == 0 || (now / 80) % 2;
     if (visible) blitPic(d, pics[i], x, top, i == 1);
     if (p.shield) drawShield(d, x, top, i == 0, now);
+    if (p.guard) drawGuard(d, x, top);
     // The bolt: a small one over its head, flickering in its last 1.5 s
     if (p.bolt && !(p.bolt < 60 && (now / 100) % 2)) d.drawXbm(x + SF_PET_W / 2 - 5, max(top - 11, 10), SF_POWER_ICON, SF_POWER_ICON, SF_BOLT_ICON);
   }
@@ -151,25 +192,43 @@ static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], uns
     d.drawHorizontalLine(tx, y + (sh.big ? 6 : 4), 2);
   }
 
-  // Round banners
+  if (s.phase == SF_FIGHT && s.pet[1].guard && !s.pet[0].inAir && (now / 250) % 2) jumpHint(d, (int)lroundf(sfPetTop(s, 0)));
+
+  // Points just won, rising
+  if (pop.on && now - pop.at < 700) {
+    d.setFont(ArialMT_Plain_10);
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+    d.drawString(64, 30 - (int)((now - pop.at) * 10 / 700), "+" + String(pop.pts));
+  }
+
+  // On top: hearts in the corners, rounds won beside them, the score between
+  hearts(d, s.pet[0].hearts, true);
+  hearts(d, s.pet[1].hearts, false);
+  roundDots(d, s.pet[0].rounds, true);
+  roundDots(d, s.pet[1].rounds, false);
+  scoreHud(d, s.points[0], pop.on && now - pop.at < 250);
+
+  // Round banners (a round you won shows its bonus in its second half)
   if (s.phase == SF_ROUND_START) {
     if (s.phaseLeft > 14) banner(d, "Round " + String(s.round));
     else banner(d, "Fight!");
   } else if (s.phase == SF_ROUND_OVER) {
-    banner(d, s.roundWinner == 0 ? String("Round won!") : s.roundWinner == 1 ? String("Round lost") : String("Draw"));
+    if (s.roundWinner == 0 && s.phaseLeft < SF_ROUND_END / 2) banner(d, "Bonus +" + String(s.bonus.total()));
+    else banner(d, s.roundWinner == 0 ? String("Round won!") : s.roundWinner == 1 ? String("Round lost") : String("Draw"));
   }
   d.display();
 }
 
-// A short card between matches ("Streak: 2") and after the last one; a
-// press after half a second skips it
-static void streakCard(SSD1306Wire &d, int streak, const char *top, unsigned long ms) {
+// The match's points after it; a press after half a second skips it
+static void scoreCard(SSD1306Wire &d, uint32_t points, const String &top, unsigned long ms) {
   d.clear();
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   d.setFont(ArialMT_Plain_10);
-  d.drawString(64, 6, top);
+  d.drawString(64, 4, top);
   d.setFont(ArialMT_Plain_24);
-  d.drawString(64, 22, "Streak: " + String(streak));
+  d.drawString(64, 18, String((unsigned long)points));
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(64, 48, "points");
   d.display();
   bool armed = !anyButtonDown();
   for (unsigned long st = millis(); millis() - st < ms;) {
@@ -183,10 +242,10 @@ static void streakCard(SSD1306Wire &d, int streak, const char *top, unsigned lon
   while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
 }
 
-// Plays one match; true if you won it
-static bool satFighterMatch(SSD1306Wire &d, const SfPic pics[2], uint16_t streak) {
+// Plays one match; returns your points
+static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2]) {
   SfState s;
-  sfSetupSkill(s, sfSkillForRun(gameDifficulty(), streak), esp_random());   // sharper with each win
+  sfSetup(s, gameDifficulty(), esp_random());
   DebouncedButton bExt, bPrg;
   debounceInit(bExt, BUTTON_PIN_EXTERNAL);
   debounceInit(bPrg, BUTTON_PIN_PRG);
@@ -195,6 +254,7 @@ static bool satFighterMatch(SSD1306Wire &d, const SfPic pics[2], uint16_t streak
   bool pendingShot = false, pendingJump = false;
   unsigned long lastFrame = millis();
   unsigned long overAt = 0;
+  SfPop pop;
 
   while (true) {
     unsigned long now = millis();
@@ -230,24 +290,30 @@ static bool satFighterMatch(SSD1306Wire &d, const SfPic pics[2], uint16_t streak
       else if (ev.hit[0]) soundPlay(SF_OUCH, 2, false);
       else if (ev.hit[1]) soundPlay(SF_BONK, 2, false);
       else if (ev.blocked[0] || ev.blocked[1]) soundPlay(SF_BLOCK, 2, false);
+      else if (ev.guarded[1]) soundPlay(SF_GUARD, 2, false);
       else if (ev.caught >= 0) soundPlay(SF_POWER_UP, 3, false);
       else if (ev.cancel) soundPlay(SF_CANCEL, 2, false);
       else if (ev.fight) soundPlay(SF_GO, 3, false);
       else if (ev.shot[0]) soundPlay(SF_SHOOT, 2, false);
       if (s.phase == SF_ROUND_START && s.phaseLeft == SF_ROUND_INTRO - 1) soundPlay(SF_TICK, 1, false);   // "Round n"
+      if (ev.points[0]) {
+        pop.pts = (pop.on && now - pop.at < 700) ? pop.pts + ev.points[0] : ev.points[0];
+        pop.on = true;
+        pop.at = now;
+      }
     }
-    drawFrame(d, s, pics, now);
+    drawFrame(d, s, pics, now, pop);
 
     if (s.phase == SF_MATCH_OVER) {
       if (!overAt) overAt = now;
       // "You win!" / "You lose" over the last frame for a moment
       d.setColor(BLACK);
-      d.fillRect(24, 14, 80, 24);
+      d.fillRect(24, 19, 80, 24);
       d.setColor(WHITE);
-      d.drawRect(24, 14, 80, 24);
+      d.drawRect(24, 19, 80, 24);
       d.setFont(ArialMT_Plain_16);
       d.setTextAlignment(TEXT_ALIGN_CENTER);
-      d.drawString(64, 17, s.matchWinner == 0 ? "You win!" : "You lose");
+      d.drawString(64, 22, s.matchWinner == 0 ? "You win!" : "You lose");
       d.display();
       if (now - overAt > 1800) break;
     }
@@ -258,11 +324,12 @@ static bool satFighterMatch(SSD1306Wire &d, const SfPic pics[2], uint16_t streak
     soundUpdate();
     delay(10);
   }
-  Serial.printf("Sat Fighter match: rounds %d-%d\n", s.pet[0].rounds, s.pet[1].rounds);
-  return s.matchWinner == 0;
+  Serial.printf("Sat Fighter match: rounds %d-%d, %lu points\n", s.pet[0].rounds, s.pet[1].rounds, (unsigned long)s.points[0]);
+  scoreCard(d, s.points[0], s.matchWinner == 0 ? "You won! +" + String(SF_PTS_WIN) : String("Good try!"), 2200);
+  return s.points[0];
 }
 
-// One run: matches until one is lost; returns the streak
+// One match; returns its points
 static int satFighterRun(SSD1306Wire &d) {
   Serial.println(F("Starting Sat Fighter"));
   d.clear();
@@ -271,7 +338,7 @@ static int satFighterRun(SSD1306Wire &d) {
   d.drawString(64, 4, "Sat Fighter");
   d.setFont(ArialMT_Plain_10);
   d.drawString(64, 26, "Tap: shoot   Hold: jump");
-  d.drawString(64, 39, "Win in a row!");
+  d.drawString(64, 39, "Jump sats score more!");
   d.display();
 
   // Your pet with what it wears; the computer's is another kind, plain
@@ -288,14 +355,7 @@ static int satFighterRun(SSD1306Wire &d) {
     Serial.println(F("Sat Fighter: no memory for the pets"));
     return 0;
   }
-  SfRun run;
-  while (!run.over) {
-    sfRunNoteMatch(run, satFighterMatch(d, pics, run.streak));
-    if (!run.over) streakCard(d, run.streak, "Next match!", 2200);
-  }
-  streakCard(d, run.streak, "Run over", 1800);
-  Serial.printf("Sat Fighter run over: streak %d\n", run.streak);
-  return run.streak;
+  return (int)satFighterMatch(d, pics);
 }
 
 int handleSatFighterGame(SSD1306Wire &display) {
