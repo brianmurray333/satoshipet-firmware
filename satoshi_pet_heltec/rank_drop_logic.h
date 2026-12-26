@@ -139,6 +139,16 @@ inline void rankDropTitle(const char *name, WidthOf widthOf, char *out, size_t c
   snprintf(out, cap, "%s%s", who, RD_TITLE_TAIL);
 }
 
+// ---- the rival's score ----
+// The word under the rival's new best: the one the pet already uses for that
+// game's score, else none (the bare number). Only Sat Fighter names its unit
+// on screen (its match card: "points"). Pickleball's card says "Rally over:
+// 12", Flappy and Sat Catcher say "Score: 12", Pong and every leaderboard
+// show the bare number.
+inline const char *rankDropScoreUnit(int game) {
+  return game == PB_SATFIGHTER ? "points" : "";
+}
+
 // ---- when it may play ----
 // The same gate as "New me!", "Friend joined!" and "Top earner!"
 // (ota_notice_logic.h: paired, not in setup or a menu, nothing else showing

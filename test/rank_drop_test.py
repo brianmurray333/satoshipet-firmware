@@ -103,9 +103,17 @@ assert 'soundPlay(RD_TICK' in run and 'delete v;' in run
 # Every sound keeps soundPlay's quiet-hours rule (no third argument): silent at night
 plays = re.findall(r'soundPlay\(([^;]*)\);', rd)
 assert len(plays) == 2 and all(p.count(',') == 1 for p in plays), plays
-for words in ['"Game"', '"on!"', '"You\'re #"', '" pets passed you!"', '"Hold: play"', '"Tap: ok"', '"now"', '"in "',
-              '"points"']:
+for words in ['"Game"', '"on!"', '"You\'re #"', '" pets passed you!"', '"Hold: play"', '"Tap: ok"', '"now"', '"in "']:
     assert words in rd, words
+# The score's unit word comes from rankDropScoreUnit only, never a fixed "points"
+assert '"points"' not in rd and 'rankDropScoreUnit(v.n.game)' in block(rd, 'static void sceneRival(')
+# ... and it is the word each game already shows with its score: Sat Fighter's
+# match card says "points"; Pickleball "Rally over: N", Flappy and Sat Catcher
+# "Score: N", Pong and the leaderboard the bare number
+assert 'd.drawString(64, 48, "points");' in block(read('sat_fighter.cpp'), 'static void scoreCard(')
+assert 'snprintf(title, sizeof(title), "Rally over: %d", streak);' in ino
+assert '"Score: " + String(score)' in pet
+assert '"points"' not in read('pong.cpp') and '"points"' not in pet and '"points"' not in read('pickleball.cpp')
 assert 'rankDropTitle(name,' in block(rd, 'static void titleBar(')
 assert 'uiFitWithDots(d, line, room)' in block(rd, 'static void boardRow(')
 hints = block(rd, 'static void hints(')
@@ -365,7 +373,17 @@ static void board() {
   for (int i = 0; i < b.n; i++) assert(b.row[i].you || b.row[i].name != nullptr);
 }
 
+static void units() {
+  assert(!strcmp(rankDropScoreUnit(4), "points"));   // Sat Fighter
+  for (int g : {0, 1, 2, 3, -1, 5, 99}) assert(!strcmp(rankDropScoreUnit(g), ""));   // the bare number
+  assert(PB_SATFIGHTER == 4 && !strcmp(PB_GAME_IDS[4], "satfighter"));
+  assert(!strcmp(rankDropScoreUnit(note("satfighter", "x", 1, 2, 1).game), "points"));
+  for (const char *id : {"flappy", "pickleball", "satcatcher", "pong", "chess"})
+    assert(!strcmp(rankDropScoreUnit(note(id, "x", 1, 2, 1).game), ""));
+}
+
 int main() {
+  units();
   parsing();
   seenAndAck();
   variants();

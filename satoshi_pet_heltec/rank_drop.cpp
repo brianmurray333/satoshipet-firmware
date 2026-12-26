@@ -93,7 +93,11 @@ static void sceneRival(SSD1306Wire &d, const RankDropView &v, unsigned long t) {
     int p = popUp(t, 750);
     String num = uiCommas(v.n.score);
     d.setTextAlignment(TEXT_ALIGN_CENTER);
-    // As big as fits right of the rival (86 to 127): 24 px, else 16, else 10
+    // As big as fits right of the rival (86 to 127): 24 px, else 16, else 10;
+    // the game's unit word under it (none: the number a little lower, in
+    // the middle of the space)
+    const char *unit = rankDropScoreUnit(v.n.game);
+    int low = unit[0] ? 0 : 6;
     d.setFont(FONT_24);
     int y = 15, x = 110;
     if (d.getStringWidth(num) > 34) {
@@ -105,9 +109,11 @@ static void sceneRival(SSD1306Wire &d, const RankDropView &v, unsigned long t) {
         y = 24;
       }
     }
-    d.drawString(x, y - p, num);
-    d.setFont(FONT_10);
-    d.drawString(x, 38 - p, "points");
+    d.drawString(x, y + low - p, num);
+    if (unit[0]) {
+      d.setFont(FONT_10);
+      d.drawString(x, 38 - p, unit);
+    }
   }
   titleBar(d, v.n.name, t, 250);
   blackBand(d, 52, 12);
