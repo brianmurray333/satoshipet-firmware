@@ -114,6 +114,17 @@ bool upgradeNoticeOnScreen();   // "New me!", "Friend joined!" or "Top earner!" 
 void serviceReferralNotice(bool screenBusy);
 // "Top earner!" (config "featherAward"): the same, after "Friend joined!"
 void serviceFeatherNotice(bool screenBusy);
+// ArialMT_Plain_10 / 16 / 24 (size 10, 16, 24) without a copy of its own
+const uint8_t *petFont(int size);
+// "<Rival> beat your score!" (config "rankDrop", rank_drop.h): waiting and
+// allowed this wake (the alerts after it wait for it)
+bool rankDropAlertDue();
+// It may play now: the same rules, after "Top earner!", never while the games
+// are open, one per wake (call every loop; screenBusy as above)
+bool rankDropAlertAllowed(bool screenBusy);
+// Plays it (blocks about 8 s; counts as seen as it starts). Returns the game
+// (PetGame) to open for "Hold: play", or -1; pressed: a press ended it
+int playRankDropAlert(SSD1306Wire &display, bool &pressed);
 bool shopAlertAllowed();   // "New in the Shop!" may play now (shop.h)
 bool newGameAlertAllowed(bool screenBusy);   // "New game!" may play now (released_games.h)
 // "Good morning": jobs posted overnight that are still open (count, sats)

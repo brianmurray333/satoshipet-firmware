@@ -320,6 +320,56 @@ void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &we
   cy = petY + (a.top + a.h) / 2;
 }
 
+// Where the pet's face is (0.1.32, the "game on" brows of rank_drop.cpp), as
+// drawPetInBox places it
+PetFace shopFaceInBox(int x0, const String &wearing, int lift) {
+  PetAnchors a = anchorsNow();
+  int petX = x0 + (64 - a.w) / 2;
+  int petY = 64 - a.h + shopWornDrop(wearing, petX, 64 - a.h) - lift;
+  const ShopItemArt *art = wearing.length() ? artFor(wearing.c_str()) : nullptr;
+  PetFace f;
+  f.cx = petX + a.cx;
+  f.eye = petY + a.eye;
+  f.top = petY + a.top;
+  f.hat = art && art->wear == WEAR_HEAD;
+  f.glasses = art && art->wear == WEAR_EYES;
+  return f;
+}
+
+// How far drawPetInBox's pet (lift 0) can be raised with all of it and its
+// item still on the screen (a "lift" that puts its top on row 0)
+int shopHeadroom(const String &wearing) {
+  PetAnchors a = anchorsNow();
+  int petX = (64 - a.w) / 2;
+  int petY = 64 - a.h + shopWornDrop(wearing, petX, 64 - a.h);
+  int top = petY + a.first;
+  const ShopItemArt *art = wearing.length() ? artFor(wearing.c_str()) : nullptr;
+  if (art) {
+    int x, y;
+    artPosition(*art, a, petX, petY, x, y);
+    top = min(top, y + artFirstRow(*art));
+  }
+  return max(0, top);
+}
+
+// The same in shopCompositePetFrame's picture (bw x bh)
+PetFace shopFaceInComposite(PetKind kind, const char *itemId, int bw, int bh) {
+  extern const uint8_t *petKindFrame(PetKind kind, int index, int &w, int &h);
+  int w0, h0;
+  const uint8_t *f0 = petKindFrame(kind, 0, w0, h0);
+  PetAnchors a0 = measureAnchors(f0, w0, h0, kind);
+  const ShopItemArt *art = itemId && itemId[0] ? artFor(itemId) : nullptr;
+  int lift = art ? -min(0, wornDrop(*art, a0, (bw - w0) / 2, bh - h0, bh - 1)) : 0;
+  int boxY = bh - h0 - lift;
+  PetFace f;
+  f.cx = (bw - w0) / 2 + a0.cx;
+  f.eye = boxY + a0.eye;
+  f.top = boxY + a0.top;
+  f.hat = art && art->wear == WEAR_HEAD;
+  f.glasses = art && art->wear == WEAR_EYES;
+  return f;
+}
+
 // How far down the pet must stand (in its box at petY 0) so the item's top
 // shows: a hat (with its dy) on the head, a bow on the ear
 static int roomAbove(const ShopItemArt *art, const PetAnchors &a) {

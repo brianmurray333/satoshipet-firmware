@@ -77,6 +77,13 @@ int32_t pbBestFor(uint8_t game) {
   return game < PB_GAME_COUNT ? s_b.g[game].pb : 0;
 }
 
+bool pbBestsGame(uint8_t game, PbGameBest &out) {
+  load();
+  if (game >= PB_GAME_COUNT) return false;
+  out = s_b.g[game];
+  return true;
+}
+
 void pbBestsClearLocal() {
   pbClear(s_b);
   s_loaded = true;

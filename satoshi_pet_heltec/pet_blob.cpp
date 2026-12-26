@@ -38,6 +38,7 @@ extern bool lastSyncSucceeded;
 #include "text_scroll.h"
 #include "referral_logic.h"
 #include "pb_cues.h"
+#include "rank_drop.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -580,6 +581,7 @@ bool shopAlertAllowed() {
   if (referralAlertWaiting(r)) return false;   // "Friend joined!" first
   FeatherNotice fn;
   if (featherAlertWaiting(fn)) return false;   // and "Top earner!"
+  if (rankDropAlertDue()) return false;         // and "<Rival> beat your score!"
   if (!isPaired || onboardingStep > 0 || inMenuMode) return false;
   return !isQuietHours();
 }
@@ -1556,7 +1558,8 @@ bool newGameAlertAllowed(bool screenBusy) {
   g.inMenu = inMenuMode;
   g.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
                  jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting ||
-                 shopAlertPending() || referralAlertWaiting(waitingReferral) || featherAlertWaiting(waitingFeather);
+                 shopAlertPending() || referralAlertWaiting(waitingReferral) || featherAlertWaiting(waitingFeather) ||
+                 rankDropAlertDue();
   g.screenBusy = screenBusy;
   g.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
   g.screenAsleep = isDisplayOff || isScreensaverActive;
@@ -1812,6 +1815,71 @@ void serviceFeatherNotice(bool screenBusy) {
   featherLanded = false;
   Serial.printf("🪶 Top earner! Week %s, %ld sats\n", n.week, n.sats);
   wakeForNotification();
+}
+
+// The display's fonts by size, for files that would otherwise copy them
+// (the library defines each font in its header: every file that names one
+// gets its own copy, up to 9.6 KB). This file has all three already.
+const uint8_t *petFont(int size) {
+  return size >= 24 ? ArialMT_Plain_24 : size >= 16 ? ArialMT_Plain_16 : ArialMT_Plain_10;
+}
+
+// ---- "<Rival> beat your score!" (0.1.32, rank_drop.h) ----
+// Another pet's new best pushed this one down a game's board (config
+// "rankDrop"). It plays by the same rules as "New me!", "Friend joined!" and
+// "Top earner!" (one at a time, never over a menu, a game or setup, waking
+// the screen only outside quiet hours; a press skips it), after "Top
+// earner!" and before "New in the Shop!" and "New game!", and one per wake.
+// It runs its own loop (rank_drop.cpp: "Hold: play" opens the game), so the
+// .ino calls it like the shop's alert. Once it starts it counts as seen: the
+// next config requests send X-RankDrop-Seen until the server stops sending it.
+static RankDropWake rankDropWake;
+
+bool rankDropAlertDue() {
+  RankDropNotice n;
+  return rankDropAlertWaiting(n) && rankDropWake.sleptSinceLast;
+}
+
+bool rankDropAlertAllowed(bool screenBusy) {
+  extern bool isPaired;
+  extern int onboardingStep;
+  extern bool inMenuMode;
+  extern bool isQuietHours();
+  extern bool isDisplayOff;
+  extern bool isScreensaverActive;
+  extern bool gamesMenuOpen;   // satoshi_pet_heltec.ino: the games, their menus or a room
+  bool asleep = isDisplayOff || isScreensaverActive;
+  RankDropGate g;
+  g.sleptSinceLast = rankDropWake.noteScreen(asleep);
+  RankDropNotice n;
+  if (!rankDropAlertWaiting(n)) return false;
+  ReferralNotice r;
+  FeatherNotice f;
+  g.base.paired = isPaired;
+  g.base.setupOrIntro = onboardingStep > 0;
+  g.base.inMenu = inMenuMode;
+  g.base.otherAlert = showCelebration || showNewJobNotification || showMorningSummary || showRejection ||
+                      jobQueueCount > 0 || morningPending || creditQueueCount > 0 || upgradeWaiting ||
+                      referralAlertWaiting(r) || featherAlertWaiting(f);
+  g.base.screenBusy = screenBusy;
+  g.base.gapOver = (long)(millis() - jobQueueNextAt) >= 0;
+  g.base.screenAsleep = asleep;
+  g.base.quietHours = isQuietHours();
+  g.base.clockSet = time(nullptr) >= 1600000000;
+  g.gamesOpen = gamesMenuOpen;
+  return rankDropMayShow(g);
+}
+
+int playRankDropAlert(SSD1306Wire &display, bool &pressed) {
+  pressed = false;
+  RankDropNotice n;
+  if (!rankDropAlertWaiting(n)) return -1;
+  rankDropAlertShown();   // seen, even if a press skips it
+  rankDropWake.shown();
+  wakeForNotification();
+  int open = runRankDropNotice(display, n, pressed);
+  jobQueueNextAt = millis() + JOB_GAP_MS;   // the gap before the next announcement
+  return open;
 }
 
 void initPet(String petType) {
