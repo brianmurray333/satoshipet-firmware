@@ -1,5 +1,6 @@
 #include "ui_bits.h"
 #include "sound.h"
+#include "pb_cues_logic.h"
 #include <esp_task_wdt.h>
 
 extern bool anyButtonDown();
@@ -38,6 +39,18 @@ void uiHeart(SSD1306Wire &d, int x, int y) {
 void uiSpark(SSD1306Wire &d, int x, int y, int r) {
   d.drawHorizontalLine(x - r, y, 2 * r + 1);
   d.drawVerticalLine(x, y - r, 2 * r + 1);
+}
+
+String uiFitWithDots(SSD1306Wire &d, const String &line, int maxW) {
+  if (d.getStringWidth(line) <= maxW) return line;
+  size_t n = line.length();
+  char *buf = (char *)malloc(n + 4);
+  if (!buf) return line;
+  memcpy(buf, line.c_str(), n + 1);
+  pbFitWithDots(buf, maxW, [&](const char *s) { return (int)d.getStringWidth(String(s)); });
+  String out(buf);
+  free(buf);
+  return out;
 }
 
 void uiBar(SSD1306Wire &d, int x, int y, int w, int h, float frac) {

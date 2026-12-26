@@ -37,6 +37,7 @@ extern bool lastSyncSucceeded;
 #include "released_games.h"
 #include "text_scroll.h"
 #include "referral_logic.h"
+#include "pb_cues.h"
 
 // Forward declarations
 void handleJobsMenu(SSD1306Wire &display);
@@ -3176,21 +3177,6 @@ static const ToneNote GAME_OVER_WOMP[] = {
 // unprompted alert.
 
 
-// `line` cut to fit in maxW px with "..." on the end (whole UTF-8 characters
-// only), or as it is if it fits
-static String fitWithDots(SSD1306Wire &d, String line, int maxW) {
-  if (d.getStringWidth(line) <= maxW) return line;
-  while (line.length() > 0) {
-    int i = (int)line.length() - 1;
-    while (i > 0 && ((uint8_t)line[i] & 0xC0) == 0x80) i--;   // back to the character's first byte
-    line.remove(i);
-    String trimmed = line;
-    trimmed.trim();
-    if (d.getStringWidth(trimmed + "...") <= maxW) return trimmed + "...";
-  }
-  return line;
-}
-
 // A leaderboard row: the rank and name on the left, cut with "..." to leave
 // room for the score on the right (a long name used to run into a 4-digit
 // score)
@@ -3198,7 +3184,7 @@ static void leaderboardRow(SSD1306Wire &display, int y, const String &line, int 
   String num = String(score);
   int room = 124 - display.getStringWidth(num) - 5 - 4;
   display.setTextAlignment(TEXT_ALIGN_LEFT);
-  display.drawString(4, y, fitWithDots(display, line, room));
+  display.drawString(4, y, uiFitWithDots(display, line, room));
   display.setTextAlignment(TEXT_ALIGN_RIGHT);
   display.drawString(124, y, num);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
@@ -3448,12 +3434,13 @@ static uint32_t s_scoreToken = 0;          // the answer the screen is waiting f
 static bool s_scoreAnswered = false;
 static bool s_scoreSaved = false;
 static int s_scoreValue = 0;
+static uint8_t s_scoreGame = 0;
 static GameScoreResponse *s_scoreOut = nullptr;
 
 static void scoreAnswer(NetBatch *b) {
   // An answer that came after the screen stopped waiting changes nothing
   if (b->token != s_scoreToken || !s_scoreOut || b->count == 0) return;
-  s_scoreSaved = gameScoreParseResponse(b->req[0], s_scoreValue, *s_scoreOut);
+  s_scoreSaved = gameScoreParseResponse(b->req[0], s_scoreValue, s_scoreGame, *s_scoreOut);
   if (!s_scoreSaved) Serial.printf("Score not saved (HTTP %d)\n", b->req[0].code);
   s_scoreAnswered = true;
 }
@@ -3473,6 +3460,7 @@ static bool playGameOver(SSD1306Wire &display, int score, uint8_t game, const St
     batch->onDone = scoreAnswer;
     s_scoreAnswered = s_scoreSaved = false;
     s_scoreValue = score;
+    s_scoreGame = game;
     s_scoreOut = &response;
     netWorkerCancel();  // a background sync in progress stops after its current request
   }
@@ -3665,8 +3653,20 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
   }
   if (!canSend) Serial.println(practice ? "Easy: not sent to the leaderboard" : "Skipping leaderboard submission - missing deviceId (or simulator)");
 
+  // The announcer's line for this game (pb_cues.h; "" without cues), worked
+  // out against the best from before the game; then a higher score is the
+  // new best at once, before the server answers (or offline)
+  String cueLine = pbCueLine(score, PB_PAUSE_GAME_OVER, display, 94);
+  if (!practice) pbBestsNoteScore(game, score);
+
   GameScoreResponse leaderboardResponse;
   bool leaderboardSuccess = playGameOver(display, score, game, happyLine, scoreBatch, leaderboardResponse);
+  // Then the card's bottom line turns to it ("3 to your best!", "NEW BEST!",
+  // "120 to pass Player A") for the rest of its time on the screen
+  if (cueLine.length()) {
+    waitOrPress(900, 200);
+    drawGameOverFrame(display, 99999, score, cueLine);
+  }
 
   // What the server's flags mean: isNewHighScore = this score entered the
   // game's top 5 (not necessarily #1); isPersonalBest = beat this pet's best.
@@ -3702,6 +3702,7 @@ int finishGameWithScore(SSD1306Wire &display, uint8_t game, int score) {
     waitOrPress(2000);
   }
 
+  pbCueEnd();
   savePetStats();
   int batteryPct = getBatteryPercentage();
   renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
@@ -3760,8 +3761,10 @@ static int flappyRun(SSD1306Wire &display) {
   display.drawString(64, 20, "Ready?");
   display.setFont(ArialMT_Plain_10);
   display.drawString(64, 40, "Press to flap!");
+  // "Your best: 24" above it on a run with cues (a little longer to read it)
+  bool cueShown = pbCueDrawLine(display, 0, PB_PAUSE_READY, 4);
   display.display();
-  delay(800);
+  delay(cueShown ? 1400 : 800);
 
   // Ensure the first press after ready is counted once
   // (call once here to clear any residual edge)
@@ -3936,9 +3939,17 @@ static int flappyRun(SSD1306Wire &display) {
     if (drawY + PET_SPRITE_HEIGHT > 64) drawY = 64 - PET_SPRITE_HEIGHT;
     display.drawXbm(PET_X, drawY, PET_SPRITE_WIDTH, PET_SPRITE_HEIGHT, petSprite);
 
+    // Close to the best: twinkles round the pet; past it: the crown on its
+    // head (its head is rows 3-14, centred 12 px in). Under the score, which
+    // is drawn after them.
+    pbCueScore(score);
+    pbCueSparkles(display, PET_X, drawY + 3, PET_SPRITE_WIDTH, 12, PB_AROUND, 12);
+    pbCueCrown(display, PET_X + 12, drawY + 2, false);
+
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
     display.drawString(0, 0, "Score: " + String(score));
+    pbCueFlash(display);
     display.display();
 
     soundUpdate();        // a note left playing must still end
@@ -3975,6 +3986,7 @@ int handleLightningGame(SSD1306Wire &display) {
   }
   
   courseRngSeed(0);  // solo: a fresh course
+  pbCueBegin(GAME_FLAPPY);
   int score = flappyRun(display);
   return finishGameWithScore(display, GAME_FLAPPY, score);
 }
@@ -4043,6 +4055,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   display.setFont(ArialMT_Plain_10);
   display.drawString(64, 26, "Tap to turn around");
   display.drawString(64, 39, "Catch sats, dodge skulls");
+  pbCueDrawLine(display, 0, PB_PAUSE_READY, 52);
   display.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
     esp_task_wdt_reset();
@@ -4198,6 +4211,13 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
         }
       }
     }
+    // Close to the best: twinkles beside the pet (low, off the path of what
+    // falls onto it); past it: the crown on its head (head centred 12 px in,
+    // 4 px when it faces left)
+    pbCueScore(score);
+    pbCueSparkles(display, (int)petX, PET_Y + 6, PET_W, 9, PB_AROUND, PET_Y);
+    pbCueCrown(display, (int)petX + (dir > 0 ? 12 : 4), PET_Y + 2, false);
+    pbCueFlash(display);
     display.display();
   }
 
@@ -4222,6 +4242,7 @@ int handleSatCatcherGame(SSD1306Wire &display) {
   extern bool spendCoinsLocal(int amount, const char* action);
   if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) return 0;
   courseRngSeed(0);  // solo: a fresh course
+  pbCueBegin(GAME_SATCATCHER);
   int score = satCatcherRun(display, false);
   return finishGameWithScore(display, GAME_SATCATCHER, score);
 }

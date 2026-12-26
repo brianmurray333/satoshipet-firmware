@@ -108,7 +108,9 @@ struct GameScoreResponse {
 // game-over screen keeps animating: the request (nullptr without a device id)
 // and the server's answer read into `response`
 NetRequest *gameScoreAddRequest(NetBatch &batch, int score, uint8_t game);  // game: PetGame
-bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &response);
+bool gameScoreParseResponse(const NetRequest &r, int score, uint8_t game, GameScoreResponse &response);
+// The `bests` in the answer to a score sent from the offline queue
+void gameScoreReadBests(const String &body, uint8_t game);
 
 // Balance and coins persistence to prevent false celebrations on restart
 int loadLastKnownBalance();

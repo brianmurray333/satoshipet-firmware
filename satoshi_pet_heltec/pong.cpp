@@ -9,6 +9,7 @@
 #include <esp_task_wdt.h>
 #include <esp_random.h>
 #include "pong_logic.h"
+#include "pb_cues.h"
 #include "button_handler.h"
 #include "config.h"
 #include "economy.h"
@@ -61,6 +62,7 @@ static int pongRun(SSD1306Wire &d) {
   d.setFont(ArialMT_Plain_10);
   d.drawString(64, 26, "Tap to turn around");
   d.drawString(64, 39, "Get it past the CPU");
+  pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
   d.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
     esp_task_wdt_reset();
@@ -145,6 +147,11 @@ static int pongRun(SSD1306Wire &d) {
     bool justScored = scoredAt && now - scoredAt < 250;
     d.drawString(64, justScored ? 1 : 2, num);
     for (int b = 0; b < balls; b++) uiDot(d, 10 + b * 7, 7);
+    // No pet here: twinkles right of the score when close to the best, a
+    // small crown left of it once past it
+    pbCueScore(score);
+    pbCueSparkles(d, 64 - w / 2 - 2, 2, w + 4, 12, PB_RIGHT);
+    pbCueCrown(d, 64 - w / 2 - 8, 10, true);
     if (pop.on) {
       unsigned long age = now - pop.at;
       if (age >= 650) pop.on = false;
@@ -155,6 +162,7 @@ static int pongRun(SSD1306Wire &d) {
     if (s.phase != PONG_SERVE || (s.serveLeft / 4) % 2 == 0) {
       d.fillRect((int)lroundf(s.bx - 1.5f), (int)lroundf(s.by - 1.5f), PONG_BALL, PONG_BALL);
     }
+    pbCueFlash(d);
     d.display();
   }
 
@@ -176,6 +184,7 @@ int handlePongGame(SSD1306Wire &display) {
     return 0;
   }
   if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) return 0;
+  pbCueBegin(GAME_PONG);
   int score = pongRun(display);
   return finishGameWithScore(display, GAME_PONG, score);
 }

@@ -112,6 +112,7 @@ void clearDeviceConfig() { calls.insert("device"); }
 void clearEconomyData() { calls.insert("economy"); }
 void shopClearLocal() { calls.insert("shop"); }
 void releasedGamesClearLocal() { calls.insert("games"); }
+void pbBestsClearLocal() { calls.insert("bests"); }
 void resetBalanceBaseline() { calls.insert("baseline"); }
 void knownNetsClear() { assert(!"Wi-Fi must be kept"); }
 void clearWifiFastConnect() { assert(!"Wi-Fi must be kept"); }
@@ -256,6 +257,7 @@ int main() {
   forgetPreviousOwner();
   assert(calls.count("device") && calls.count("economy") && calls.count("shop") && calls.count("baseline"));
   assert(calls.count("games"));   // released games and "New game!" alerts seen (0.1.23)
+  assert(calls.count("bests"));   // the last owner's leaderboard standing (0.1.31)
 
   // clearEconomyData wipes coins, spends and the queued scores
   nvs["economy"]["localCoins"] = "50";

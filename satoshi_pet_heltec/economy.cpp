@@ -743,6 +743,8 @@ int economyApplyScoreResults(const NetBatch &batch) {
         if (!scoreState.entries[i].synced) {
           scoreState.entries[i].synced = 1;
           syncedCount++;
+          extern void gameScoreReadBests(const String &body, uint8_t game);
+          gameScoreReadBests(r.response, scoreState.entries[i].game);
           Serial.printf("Scores: synced score %ld\n", (long)scoreState.entries[i].score);
         }
         break;

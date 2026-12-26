@@ -8,6 +8,7 @@
 #include "setup_logic.h"
 #include "released_games.h"
 #include "referral_logic.h"
+#include "pb_cues.h"
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -763,6 +764,10 @@ static bool requestConfig(HTTPClient& http, const String& path) {
   return requestConfigOnce(http, path);
 }
 
+// The largest check-in read: 8 KB until 0.1.31, which added `bests` (up to
+// about 2 KB with five games of long names)
+static const int CONFIG_MAX_BYTES = 12288;
+
 static void configFilter(JsonDocument &filter) {
   filter["success"] = true;
   JsonObject f = filter["config"].to<JsonObject>();
@@ -775,7 +780,7 @@ static void configFilter(JsonDocument &filter) {
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
     "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness",
-    "releasedGames", "referralCount", "referral", "feather", "featherAward"
+    "releasedGames", "referralCount", "referral", "feather", "featherAward", "bests"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -794,7 +799,7 @@ static bool parseConfigResponse(HTTPClient& http) {
   JsonDocument filter;
   configFilter(filter);
   JsonDocument doc;
-  DeserializationError error = parseJsonResponse(http, doc, filter, 8192);
+  DeserializationError error = parseJsonResponse(http, doc, filter, CONFIG_MAX_BYTES);
   if (error) {
     Serial.println("fetchGanamosConfig: JSON parse error: " + String(error.c_str()));
     return false;
@@ -918,6 +923,13 @@ static bool applyConfigDoc(JsonDocument &doc) {
     }
     releasedGamesApply(released);
   }
+  // How the pet stands on each game's leaderboard, for the "close to your
+  // best" cues (pb_cues.h). Absent when the server couldn't read it: keep ours.
+  if (config["bests"].is<JsonObjectConst>()) {
+    String bests;
+    serializeJson(config["bests"], bests);
+    pbBestsFromConfig(bests.c_str(), bests.length());
+  }
   // Game time (sent with 0 when the family has no limit; absent on old servers)
   if (config["gameLimitMin"].is<int>()) {
     gameTimeApplyServer(config["gameLimitMin"].as<int>(), config["gameBonusMin"] | 0,
@@ -993,7 +1005,6 @@ static bool applyConfigDoc(JsonDocument &doc) {
 }
 
 // ===== Background config sync (net_worker.h) =====
-static const int CONFIG_MAX_BYTES = 8192;
 
 NetRequest *configAddRequest(NetBatch &batch) {
   String path;
@@ -1294,19 +1305,19 @@ NetRequest *gameScoreAddRequest(NetBatch &batch, int score, uint8_t game) {
   NetRequest *r = batch.add("/api/device/game-score?deviceId=" + ganamosConfig.deviceId, true, payload);
   if (!r) return nullptr;
   r->tag = NET_TAG_SCORE_SUBMIT;
-  r->maxResponse = 3000;
+  r->maxResponse = 4096;   // the top 5 and, since 0.1.31, this game's `bests`
   netAddIdentity(*r);
   return r;
 }
 
 // Reads the server's answer to that POST: leaderboard, ranks, personal best
-bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &response) {
+bool gameScoreParseResponse(const NetRequest &r, int score, uint8_t game, GameScoreResponse &response) {
   resetScoreResponse(response);
   if (r.code != 200) return false;
   const String &body = r.response;
 
   // Safety checks
-  if (body.length() > 3000 || !body.startsWith("{")) {
+  if (body.length() > 4096 || !body.startsWith("{")) {
     return false;
   }
 
@@ -1322,6 +1333,12 @@ bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &r
   response.personalBest = doc["personalBest"] | score;
   response.yourRank = doc["yourRank"] | 0;
   response.currentScoreRank = doc["currentScoreRank"] | 0;
+  // This game's standing after the score (pb_cues.h); absent on older servers
+  if (response.success && doc["bests"].is<JsonObjectConst>()) {
+    String bests;
+    serializeJson(doc["bests"], bests);
+    pbBestsFromScore(game, bests.c_str(), bests.length());
+  }
 
   JsonArrayConst leaderboard = doc["leaderboard"].as<JsonArrayConst>();
   if (!leaderboard.isNull()) {
@@ -1362,6 +1379,19 @@ bool gameScoreParseResponse(const NetRequest &r, int score, GameScoreResponse &r
   }
 
   return response.success;
+}
+
+// A queued score's answer (economy.cpp): only its `bests`, for that game
+void gameScoreReadBests(const String &body, uint8_t game) {
+  if (body.indexOf("\"bests\"") < 0) return;
+  JsonDocument filter;
+  filter["bests"] = true;
+  JsonDocument doc;
+  if (deserializeJson(doc, body, DeserializationOption::Filter(filter))) return;
+  if (!doc["bests"].is<JsonObjectConst>()) return;
+  String bests;
+  serializeJson(doc["bests"], bests);
+  pbBestsFromScore(game, bests.c_str(), bests.length());
 }
 
 int getLastHttpCode() {
