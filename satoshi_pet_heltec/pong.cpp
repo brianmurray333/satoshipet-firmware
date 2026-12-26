@@ -104,7 +104,7 @@ static int pongRun(SSD1306Wire &d) {
       if (ev.paddle == PONG_LEFT) {
         score++;
         scoredAt = now;
-        pop = {12, (int)s.by, now, 1, true};
+        pop = {12, constrain((int)s.by, 26, 56), now, 1, true};   // its "+1" rises 26 px: never above y 0
         soundPlay(PONG_HIT, 1, false);
       } else if (ev.paddle >= 0) {
         soundPlay(PONG_CPU_HIT, 1, false);
@@ -119,7 +119,7 @@ static int pongRun(SSD1306Wire &d) {
         score += PONG_CPU_MISS_POINTS;
         scoredAt = now;
         missed = ev.missed;
-        pop = {104, constrain((int)s.by, 14, 50), now, PONG_CPU_MISS_POINTS, true};
+        pop = {104, constrain((int)s.by, 26, 56), now, PONG_CPU_MISS_POINTS, true};
         soundPlay(PONG_POINT, 2, false);
       }
     }
