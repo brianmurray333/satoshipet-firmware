@@ -81,3 +81,5 @@ jobs:
         run: python3 test/new_games_logic_test.py
       - name: Feather in your cap checks
         run: python3 test/feather_test.py
+      - name: Close-to-your-best cues
+        run: python3 test/pb_cues_test.py

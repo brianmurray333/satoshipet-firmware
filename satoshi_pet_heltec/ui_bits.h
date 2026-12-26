@@ -17,6 +17,10 @@ void uiCoinJar(SSD1306Wire &d, int x, int y, int coins);     // 28x36 jar, top l
 void uiFace(SSD1306Wire &d, int cx, int cy, int r, bool smile);
 // The food's 48x48 bitmap scaled down (0..1), top left
 void uiXbmScaled(SSD1306Wire &d, int x, int y, const unsigned char *bmp, int w, int h, float scale);
+// `line` cut to fit in maxW px (the current font) with "..." on the end, whole
+// UTF-8 characters only; as it is if it fits (the leaderboard's names, 0.1.30,
+// and the announcer line's, 0.1.31: pbFitWithDots in pb_cues_logic.h)
+String uiFitWithDots(SSD1306Wire &d, const String &line, int maxW);
 // 1234567 -> "1,234,567"
 String uiCommas(long v);
 // Waits up to ms (sound and watchdog serviced) calling frame(t) about every

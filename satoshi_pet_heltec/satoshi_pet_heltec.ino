@@ -26,6 +26,7 @@
 #include "known_networks.h"
 #include "setup_logic.h"
 #include "released_games.h"
+#include "pb_cues.h"
 #include "new_games.h"
   #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
@@ -3482,6 +3483,7 @@ void runShopMenu() {
     clearEconomyData();
     shopClearLocal();
     releasedGamesClearLocal();
+    pbBestsClearLocal();   // the last owner's bests (pb_cues.h)
     resetBalanceBaseline();
   }
 
@@ -3498,6 +3500,7 @@ void runShopMenu() {
     clearEconomyData(); // Also clear economy/pending spends
     shopClearLocal();
     releasedGamesClearLocal();
+    pbBestsClearLocal();   // the last owner's bests (pb_cues.h)
     // And every Wi-Fi network and password it knows: a reset pet may be
     // given away, and it starts setup from the egg again
     knownNetsClear();

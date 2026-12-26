@@ -6,6 +6,7 @@
 #include "hold_press.h"
 #include "ui_bits.h"
 #include "economy.h"
+#include "pb_cues.h"
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
@@ -528,6 +529,8 @@ static void pbReadyFrame(SSD1306Wire &display, unsigned long t) {
   uiDot(display, 72, 38 - bob);
   display.setFont(ArialMT_Plain_10);
   if ((t / 500) % 2 == 0) display.drawString(64, 51, "Press to start");
+  // "Your best: 24" under the title on a run with cues (pb_cues.h)
+  pbCueDrawLine(display, 0, PB_PAUSE_READY, 20);
   display.display();
 }
 
@@ -678,7 +681,14 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
     snprintf(buf, sizeof(buf), "%d", streak);
-    display.drawString(0, 0, buf);
+    // No pet here: twinkles right of the score when close to the best; past
+    // it, a small crown in the corner with the score moved over for it
+    pbCueScore(streak);
+    int scoreX = pbCueCrownOn() ? 10 : 0;
+    display.drawString(scoreX, 0, buf);
+    int scoreW = display.getStringWidth(buf);
+    pbCueCrown(display, 4, 7, true);
+    pbCueSparkles(display, scoreX, 0, scoreW, 11, PB_RIGHT);
     display.drawRect(PB_COURT_X, PB_COURT_Y, PB_COURT_W, PB_COURT_H);
     display.drawLine(PB_NET_X, PB_COURT_Y, PB_NET_X, PB_COURT_Y + PB_COURT_H);
     display.drawLine(PB_COURT_X, PB_COURT_MID_Y,
@@ -696,11 +706,15 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
       display.setTextAlignment(TEXT_ALIGN_CENTER);
       display.drawString(64, 52, status);
     }
+    pbCueFlash(display);
     display.display();
   };
 
+  // Cues on a scored rally only (not the practice before setup)
+  if (finish) pbCueBegin(GAME_PICKLEBALL);
   started = pbPracticeIntro(display, showDemo);
   if (!started) {
+    pbCueEnd();
     streakOut = 0;
     return 0;
   }
@@ -808,7 +822,10 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
     delay(10);
   }
   streakOut = streak;
-  if (!finish) return 0;
+  if (!finish) {
+    pbCueEnd();
+    return 0;
+  }
   return finishGameWithScore(display, GAME_PICKLEBALL, streak);
 }
 

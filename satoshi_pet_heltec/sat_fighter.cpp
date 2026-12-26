@@ -15,12 +15,14 @@
 #include "new_games.h"
 #include <esp_task_wdt.h>
 #include <esp_random.h>
+#include <new>
 #include "sat_fighter_logic.h"
 #include "button_handler.h"
 #include "config.h"
 #include "display_assets.h"
 #include "economy.h"
 #include "game_icons.h"
+#include "pb_cues.h"
 #include "pet_blob.h"
 #include "shop.h"
 #include "sound.h"
@@ -68,6 +70,26 @@ static bool makePic(PetKind kind, const char *item, SfPic &out, bool feather) {
   free(full);
   return true;
 }
+
+// Where the picture's lit pixels are: top row, left and right columns
+struct SfBounds { int top = SF_PET_H, l = SF_PET_W, r = -1; };
+static SfBounds picBounds(const SfPic &m) {
+  SfBounds b;
+  for (int j = 0; j < SF_PET_H; j++)
+    for (int i = 0; i < SF_PET_W; i++)
+      if (m.px[j * SF_PET_W + i]) {
+        if (j < b.top) b.top = j;
+        if (i < b.l) b.l = i;
+        if (i > b.r) b.r = i;
+      }
+  if (b.r < 0) b = SfBounds{0, 0, SF_PET_W - 1};
+  return b;
+}
+
+// "Close to your best" (pb_cues.h) on your pet: its picture's bounds, and
+// whether it wears something on its head (its picture reaches higher than
+// the plain pet's), so the crown goes under the score instead
+struct SfCue { SfBounds b; bool hatOn = false; };
 
 static void blitPic(SSD1306Wire &d, const SfPic &m, int x, int y, bool flip) {
   for (int j = 0; j < SF_PET_H; j++) {
@@ -137,24 +159,41 @@ static void jumpHint(SSD1306Wire &d, int top) {
 }
 
 // A banner across the middle on a dark box (round starts and ends), below
-// the score
-static void banner(SSD1306Wire &d, const String &text) {
+// the score. With `cue` (the announcer's line, at the end of a round) the box
+// grows a second line in the small font under it.
+static void banner(SSD1306Wire &d, const String &text, const String &cue = String()) {
   d.setFont(ArialMT_Plain_16);
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   int w = d.getStringWidth(text);
+  int h = 20;
+  if (cue.length()) {
+    d.setFont(ArialMT_Plain_10);
+    w = max(w, (int)d.getStringWidth(cue));
+    h = 33;
+  }
+  w = min(w, 120);
   d.setColor(BLACK);
-  d.fillRect(64 - w / 2 - 4, 19, w + 8, 20);
+  d.fillRect(64 - w / 2 - 4, 19, w + 8, h);
   d.setColor(WHITE);
-  d.drawRect(64 - w / 2 - 4, 19, w + 8, 20);
+  d.drawRect(64 - w / 2 - 4, 19, w + 8, h);
+  d.setFont(ArialMT_Plain_16);
   d.drawString(64, 20, text);
+  if (cue.length()) {
+    d.setFont(ArialMT_Plain_10);
+    d.drawString(64, 38, cue);
+  }
 }
 
 // A "+200" rising from the computer's pet after points come in
 struct SfPop { bool on = false; unsigned long at = 0; uint16_t pts = 0; };
 
-static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], unsigned long now, const SfPop &pop) {
+static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], unsigned long now, const SfPop &pop,
+                      const SfCue &cue, bool show = true) {
   d.clear();
   d.drawHorizontalLine(0, SF_GROUND, 128);
+  // Your best beaten while your pet wears a hat: a small crown just under the
+  // score (drawn first: anything flying past shows over it)
+  if (cue.hatOn) pbCueCrown(d, 64, 21, true);
 
   // The power-up (blinks in its last second)
   if (s.power.on) {
@@ -175,6 +214,16 @@ static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], uns
     if (p.guard) drawGuard(d, x, top);
     // The bolt: a small one over its head, flickering in its last 1.5 s
     if (p.bolt && !(p.bolt < 60 && (now / 100) % 2)) d.drawXbm(x + SF_PET_W / 2 - 5, max(top - 11, 10), SF_POWER_ICON, SF_POWER_ICON, SF_BOLT_ICON);
+  }
+
+  // Your pet feels it: twinkles round it when close to your best, and the
+  // crown on its head once past it (below the hearts when it jumps high).
+  // Twinkles stay above the row sats fly in.
+  {
+    int x = (int)sfPetX(0), top = (int)lroundf(sfPetTop(s, 0));
+    int bx = x + cue.b.l, by = top + cue.b.top, bw = cue.b.r - cue.b.l + 1;
+    pbCueSparkles(d, bx, by, bw, max(4, SF_SHOT_Y - 4 - cue.b.top), PB_AROUND, 8);
+    if (!cue.hatOn) pbCueCrown(d, bx + bw / 2, max(by - 1, 12), false);
   }
 
   // Sats in flight: a spinning coin, a big ₿ coin with the bolt
@@ -209,17 +258,24 @@ static void drawFrame(SSD1306Wire &d, const SfState &s, const SfPic pics[2], uns
   scoreHud(d, s.points[0], pop.on && now - pop.at < 250);
 
   // Round banners (a round you won shows its bonus in its second half)
+  // The announcer's line under them at the end of a round ("300 to your
+  // best!", "NEW BEST!"): a pause, so it can sit over the pets
   if (s.phase == SF_ROUND_START) {
     if (s.phaseLeft > 14) banner(d, "Round " + String(s.round));
     else banner(d, "Fight!");
   } else if (s.phase == SF_ROUND_OVER) {
-    if (s.roundWinner == 0 && s.phaseLeft < SF_ROUND_END / 2) banner(d, "Bonus +" + String(s.bonus.total()));
-    else banner(d, s.roundWinner == 0 ? String("Round won!") : s.roundWinner == 1 ? String("Round lost") : String("Draw"));
+    String line = pbCueLine((int)s.points[0], PB_PAUSE_ROUND + s.round, d, 116);
+    if (s.roundWinner == 0 && s.phaseLeft < SF_ROUND_END / 2) banner(d, "Bonus +" + String(s.bonus.total()), line);
+    else banner(d, s.roundWinner == 0 ? String("Round won!") : s.roundWinner == 1 ? String("Round lost") : String("Draw"), line);
   }
+  if (!show) return;   // the match is over: its result goes on top first
+  pbCueFlash(d);
   d.display();
 }
 
-// The match's points after it; a press after half a second skips it
+// The match's points after it; a press after half a second skips it. The
+// announcer's line ("NEW BEST!", "120 to pass Player A") takes the place of
+// "points" under the number when there's one.
 static void scoreCard(SSD1306Wire &d, uint32_t points, const String &top, unsigned long ms) {
   d.clear();
   d.setTextAlignment(TEXT_ALIGN_CENTER);
@@ -227,8 +283,11 @@ static void scoreCard(SSD1306Wire &d, uint32_t points, const String &top, unsign
   d.drawString(64, 4, top);
   d.setFont(ArialMT_Plain_24);
   d.drawString(64, 18, String((unsigned long)points));
-  d.setFont(ArialMT_Plain_10);
-  d.drawString(64, 48, "points");
+  if (!pbCueDrawLine(d, (int)points, PB_PAUSE_MATCH_CARD, 48)) {
+    d.setFont(ArialMT_Plain_10);
+    d.setTextAlignment(TEXT_ALIGN_CENTER);
+    d.drawString(64, 48, "points");
+  }
   d.display();
   bool armed = !anyButtonDown();
   for (unsigned long st = millis(); millis() - st < ms;) {
@@ -243,7 +302,7 @@ static void scoreCard(SSD1306Wire &d, uint32_t points, const String &top, unsign
 }
 
 // Plays one match; returns your points
-static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2]) {
+static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2], const SfCue &cue) {
   SfState s;
   sfSetup(s, gameDifficulty(), esp_random());
   DebouncedButton bExt, bPrg;
@@ -302,7 +361,8 @@ static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2]) {
         pop.at = now;
       }
     }
-    drawFrame(d, s, pics, now, pop);
+    pbCueScore((int)s.points[0]);
+    drawFrame(d, s, pics, now, pop, cue, s.phase != SF_MATCH_OVER);
 
     if (s.phase == SF_MATCH_OVER) {
       if (!overAt) overAt = now;
@@ -314,6 +374,7 @@ static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2]) {
       d.setFont(ArialMT_Plain_16);
       d.setTextAlignment(TEXT_ALIGN_CENTER);
       d.drawString(64, 22, s.matchWinner == 0 ? "You win!" : "You lose");
+      pbCueFlash(d);   // the win bonus can be what beats the best
       d.display();
       if (now - overAt > 1800) break;
     }
@@ -339,6 +400,7 @@ static int satFighterRun(SSD1306Wire &d) {
   d.setFont(ArialMT_Plain_10);
   d.drawString(64, 26, "Tap: shoot   Hold: jump");
   d.drawString(64, 39, "Jump sats score more!");
+  pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
   d.display();
 
   // Your pet with what it wears; the computer's is another kind, plain
@@ -346,6 +408,15 @@ static int satFighterRun(SSD1306Wire &d) {
   PetKind mine = petKindNow();
   PetKind theirs = mine == PET_CAT ? PET_DOG : PET_CAT;
   bool ok = makePic(mine, ganamosConfig.wearing.c_str(), pics[0], shopFeatherOn()) && makePic(theirs, "", pics[1], false);
+  // For the crown: where your pet is in its picture, and whether what it
+  // wears sits on its head (reaches above the plain pet)
+  SfCue cue;
+  cue.b = picBounds(pics[0]);
+  if (ok && pbCueActive()) {
+    SfPic *plain = new (std::nothrow) SfPic;
+    if (plain && makePic(mine, "", *plain, false)) cue.hatOn = picBounds(*plain).top - cue.b.top >= 2;
+    delete plain;
+  }
   for (unsigned long t = millis(); millis() - t < 2000;) {
     esp_task_wdt_reset();
     soundUpdate();
@@ -355,7 +426,7 @@ static int satFighterRun(SSD1306Wire &d) {
     Serial.println(F("Sat Fighter: no memory for the pets"));
     return 0;
   }
-  return (int)satFighterMatch(d, pics);
+  return (int)satFighterMatch(d, pics, cue);
 }
 
 int handleSatFighterGame(SSD1306Wire &display) {
@@ -365,6 +436,7 @@ int handleSatFighterGame(SSD1306Wire &display) {
     return 0;
   }
   if (!spendCoinsLocal(ganamosConfig.gameCost, "game")) return 0;
+  pbCueBegin(GAME_SATFIGHTER);
   int score = satFighterRun(display);
   return finishGameWithScore(display, GAME_SATFIGHTER, score);
 }
