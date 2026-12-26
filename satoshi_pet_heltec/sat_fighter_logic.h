@@ -9,11 +9,23 @@
 // Two pets face each other, one on each side; they don't walk. A tap shoots a
 // sat at the other pet, a hold jumps (shots can be fired in the air: they
 // slant down toward the other pet). Shots that meet cancel out. 3 hearts
-// each, best of 3 rounds. After a shot there's a short cooldown, so mashing
-// doesn't win. Now and then a power-up floats down over one pet and hovers
+// each, best of 3 rounds. After a shot there's a short cooldown (taps in it
+// do nothing). Now and then a power-up floats down over one pet and hovers
 // above its head: jump into it to catch it. A lightning bolt makes your shots
 // big and fast for a while (a big shot runs through a small one); a shield
 // blocks the next hit.
+//
+// Mashing doesn't win (0.1.30): the computer's pet (guardSide) puts its guard
+// up after SF_GUARD_AFTER standing sats hit it in a row. The guard stops
+// small sats shot from the ground, and each one it stops gets a big sat shot
+// straight back (a counter: only a jump clears it). A sat shot from the air,
+// or a big one (the bolt), goes over or through the guard, hits, and drops
+// it. A sat the computer jumps over gets a quick shot back too.
+//
+// Score (solo, per match; the leaderboard keeps a pet's best match): points
+// for each hit, more for a jump sat and for switching moves, a bonus for
+// each round won (hearts left, a perfect round, a quick round) and one for
+// winning the match. See sfScoreHit and sfRoundBonus.
 //
 // One step = one frame of SF_FRAME_MS. Side 0 is the left pet, 1 the right.
 
@@ -52,6 +64,20 @@
 #define SF_POWER_GAP_MAX 360
 #define SF_ROUND_INTRO 48         // "Round 1" (1.2 s)
 #define SF_ROUND_END 56           // after a round (1.4 s)
+#define SF_GUARD_AFTER 2          // standing sats in a row that hit before the guard goes up
+#define SF_COUNTER_GAP 60         // frames between counter sats (1.5 s)
+#define SF_WHIFF_BACK 8           // a sat it jumped over: it shoots back within this many frames
+
+// Points
+#define SF_PTS_HIT 100            // a sat shot from the ground hits
+#define SF_PTS_JUMP_HIT 200       // a sat shot from the air hits
+#define SF_PTS_MIX 100            // the hit was the other move from your last hit
+#define SF_PTS_POWER 50           // a power-up caught
+#define SF_PTS_HEART 100          // round won: each heart left
+#define SF_PTS_PERFECT 300        // round won without losing a heart
+#define SF_PTS_SECOND 10          // round won: each second under SF_PAR_SECONDS
+#define SF_PAR_SECONDS 30
+#define SF_PTS_WIN 1000           // match won
 
 enum SfPhase : uint8_t { SF_ROUND_START = 0, SF_FIGHT, SF_ROUND_OVER, SF_MATCH_OVER };
 enum SfPowerKind : uint8_t { SF_POWER_BOLT = 0, SF_POWER_SHIELD = 1 };
@@ -66,6 +92,9 @@ struct SfPet {
   uint16_t hurt = 0;           // frames of blinking left
   uint16_t bolt = 0;           // frames of the bolt left
   bool shield = false;
+  uint8_t sameHits = 0;        // standing sats that hit it in a row (guardSide only)
+  bool guard = false;          // its guard is up
+  uint16_t counterIn = 0;      // frames until it can counter again
 };
 
 struct SfShot {
@@ -76,6 +105,7 @@ struct SfShot {
   float vx = 0, vy = 0;
   uint16_t age = 0;
   bool judged = false;         // the computer has decided whether to dodge it
+  bool air = false;            // shot from the air (a jump sat)
 };
 
 struct SfPower {
@@ -93,34 +123,23 @@ struct SfSkill {               // the computer's (sfSkillFor)
   uint8_t fireGapMin, fireGapMax;   // frames it waits between its shots
   uint8_t aimPct;              // chance it waits for a good moment instead of firing anyway
   uint8_t powerPct;            // chance it jumps for a power-up over it
+  uint8_t counterPct;          // chance its guard sends a counter sat back
 };
 
 // 0 easy, 1 medium, 2 hard
 inline SfSkill sfSkillFor(uint8_t level) {
   static const SfSkill T[3] = {
-    {20, 45, 5, 50, 90, 10, 30},
-    {12, 70, 3, 32, 60, 50, 60},
-    {9, 80, 2, 24, 44, 75, 85},
+    {20, 45, 5, 50, 90, 10, 30, 70},
+    {12, 70, 3, 32, 60, 50, 60, 90},
+    {9, 80, 2, 24, 44, 75, 85, 100},
   };
   return T[level > 2 ? 1 : level];
 }
 
-// In a run the computer gets a little sharper with every match you win (up
-// to 10), so a streak ends sooner or later on every level
-inline SfSkill sfSkillForRun(uint8_t level, uint16_t streak) {
-  SfSkill k = sfSkillFor(level);
-  int n = streak > 10 ? 10 : (int)streak;
-  auto lo = [](int v, int m) { return (uint8_t)(v < m ? m : v); };
-  auto hi = [](int v, int m) { return (uint8_t)(v > m ? m : v); };
-  k.reactFrames = lo(k.reactFrames - n, 5);
-  k.dodgePct = hi(k.dodgePct + 4 * n, 95);
-  k.jumpJitter = lo(k.jumpJitter - n / 3, 1);
-  k.fireGapMin = lo(k.fireGapMin - 2 * n, 16);
-  k.fireGapMax = lo(k.fireGapMax - 3 * n, k.fireGapMin + 10);
-  k.aimPct = hi(k.aimPct + 5 * n, 95);
-  k.powerPct = hi(k.powerPct + 5 * n, 95);
-  return k;
-}
+struct SfBonus {               // what a round won added
+  uint16_t hearts = 0, perfect = 0, speed = 0;
+  uint16_t total() const { return hearts + perfect + speed; }
+};
 
 struct SfState {
   SfPet pet[2];
@@ -140,6 +159,13 @@ struct SfState {
   uint16_t cpuJumpIn = 0;                // > 0: jump when it reaches 1
   bool cpuPowerDecided = false;
   SfSkill skill;
+  uint8_t guardSide = 1;                 // the pet that guards (the computer); 2 = none
+  // Points, per pet (sfScoreHit, sfRoundBonus)
+  uint32_t points[2] = {0, 0};
+  int8_t lastMove[2] = {-1, -1};         // the move of its last hit: 0 standing, 1 jump
+  uint16_t roundFrames = 0;              // frames fought this round
+  uint8_t heartsLost[2] = {0, 0};        // this round
+  SfBonus bonus;                         // the last round won's bonus
 };
 
 struct SfInput { bool shoot[2] = {false, false}; bool jump[2] = {false, false}; };
@@ -149,6 +175,10 @@ struct SfEvents {
   bool jumped[2] = {false, false};
   bool hit[2] = {false, false};          // that pet lost a heart
   bool blocked[2] = {false, false};      // its shield took a hit
+  bool guarded[2] = {false, false};      // its guard stopped a sat
+  bool counter[2] = {false, false};      // it sent a counter sat back
+  bool guardUp[2] = {false, false};      // its guard just went up
+  uint16_t points[2] = {0, 0};           // points it got this frame (not the round bonus)
   bool cancel = false;                   // two shots met
   int8_t caught = -1;                    // who caught the power-up
   uint8_t caughtKind = 0;
@@ -184,14 +214,27 @@ inline void sfHitBox(const SfState &s, uint8_t side, float &x, float &y, float &
 }
 inline float sfShotSize(const SfShot &sh) { return sh.big ? (float)SF_SHOT_BIG : (float)SF_SHOT; }
 
-// Solo scoring: a win streak. A run is matches against the computer one
-// after another; each match won adds 1, the first match lost ends the run,
-// and the streak (matches won in a row) is the score. One game coin a run.
-struct SfRun { uint16_t streak = 0; bool over = false; };
-inline void sfRunNoteMatch(SfRun &r, bool won) {
-  if (r.over) return;
-  if (won) r.streak++;
-  else r.over = true;
+// Points for a hit by pet `side` with a sat shot from the ground (air =
+// false) or the air: more for a jump sat, and a bonus for switching from the
+// move of its last hit. Returns the points.
+inline uint16_t sfScoreHit(SfState &s, uint8_t side, bool air) {
+  int8_t move = air ? 1 : 0;
+  uint16_t pts = air ? SF_PTS_JUMP_HIT : SF_PTS_HIT;
+  if (s.lastMove[side] >= 0 && s.lastMove[side] != move) pts += SF_PTS_MIX;
+  s.lastMove[side] = move;
+  s.points[side] += pts;
+  return pts;
+}
+
+// The bonus for a round won by `side` (hearts left, a perfect round, a quick
+// round); the match bonus is added when the match is won
+inline SfBonus sfRoundBonus(const SfState &s, uint8_t side) {
+  SfBonus b;
+  b.hearts = (uint16_t)(s.pet[side].hearts * SF_PTS_HEART);
+  if (s.heartsLost[side] == 0) b.perfect = SF_PTS_PERFECT;
+  int secs = (int)((uint32_t)s.roundFrames * SF_FRAME_MS / 1000);
+  if (secs < SF_PAR_SECONDS) b.speed = (uint16_t)((SF_PAR_SECONDS - secs) * SF_PTS_SECOND);
+  return b;
 }
 
 inline void sfStartRound(SfState &s) {
@@ -204,7 +247,12 @@ inline void sfStartRound(SfState &s) {
     p.hurt = 0;
     p.bolt = 0;
     p.shield = false;
+    p.sameHits = 0;
+    p.guard = false;
+    p.counterIn = 0;
+    s.heartsLost[i] = 0;
   }
+  s.roundFrames = 0;
   for (auto &sh : s.shots) sh.on = false;
   s.power.on = false;
   s.powerIn = (uint16_t)sfRand(s, SF_POWER_GAP_MIN, SF_POWER_GAP_MAX);
@@ -226,9 +274,9 @@ inline void sfSetupSkill(SfState &s, const SfSkill &skill, uint32_t seed) {
 }
 inline void sfSetup(SfState &s, uint8_t level, uint32_t seed) { sfSetupSkill(s, sfSkillFor(level), seed); }
 
-inline bool sfFire(SfState &s, uint8_t side) {
+// A sat from pet `side`: big or small, at speed v
+inline bool sfLaunch(SfState &s, uint8_t side, bool big, float v) {
   SfPet &p = s.pet[side];
-  if (p.cooldown > 0) return false;
   int slot = -1, mine = 0;
   for (int i = 0; i < 2 * SF_MAX_SHOTS; i++) {
     if (s.shots[i].on) mine += s.shots[i].owner == side;
@@ -239,9 +287,9 @@ inline bool sfFire(SfState &s, uint8_t side) {
   sh = SfShot();
   sh.on = true;
   sh.owner = side;
-  sh.big = p.bolt > 0;
+  sh.big = big;
+  sh.air = p.inAir;
   float size = sfShotSize(sh);
-  float v = sh.big ? SF_SHOT_V_BIG : SF_SHOT_V;
   float top = sfPetTop(s, side);
   float cy = top + SF_SHOT_Y;                       // the shot's middle
   float groundCy = SF_GROUND - SF_PET_H + SF_SHOT_Y;  // where a standing pet's shot flies
@@ -253,7 +301,15 @@ inline bool sfFire(SfState &s, uint8_t side) {
   float dist = side == 0 ? (sfPetX(1) + SF_HIT_INSET_X) - (sh.x + size) : (sh.x) - (sfPetX(0) + SF_PET_W - SF_HIT_INSET_X);
   if (dist < 8) dist = 8;
   sh.vy = (groundCy - cy) * v / dist;
-  p.cooldown = p.bolt > 0 ? SF_COOLDOWN_BOLT : SF_COOLDOWN;
+  return true;
+}
+
+inline bool sfFire(SfState &s, uint8_t side) {
+  SfPet &p = s.pet[side];
+  if (p.cooldown > 0) return false;   // a tap in the cooldown does nothing
+  bool big = p.bolt > 0;
+  if (!sfLaunch(s, side, big, big ? SF_SHOT_V_BIG : SF_SHOT_V)) return false;
+  p.cooldown = big ? SF_COOLDOWN_BOLT : SF_COOLDOWN;
   return true;
 }
 
@@ -337,6 +393,7 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
       if (s.pet[0].rounds >= SF_ROUNDS_TO_WIN || s.pet[1].rounds >= SF_ROUNDS_TO_WIN) {
         s.phase = SF_MATCH_OVER;
         s.matchWinner = s.pet[0].rounds >= SF_ROUNDS_TO_WIN ? 0 : 1;
+        s.points[s.matchWinner] += SF_PTS_WIN;
         ev.matchOver = true;
       } else {
         s.round++;
@@ -347,6 +404,7 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
   }
 
   // ---- the fight ----
+  s.roundFrames++;
   for (uint8_t i = 0; i < 2; i++) {
     if (in.jump[i] && sfJump(s, i)) ev.jumped[i] = true;
     if (in.shoot[i] && sfFire(s, i)) ev.shot[i] = true;
@@ -359,6 +417,7 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
       if (p.y <= 0) { p.y = 0; p.vy = 0; p.inAir = false; }
     }
     if (p.cooldown) p.cooldown--;
+    if (p.counterIn) p.counterIn--;
     if (p.hurt) p.hurt--;
     if (p.bolt) p.bolt--;
   }
@@ -370,7 +429,11 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
     sh.y += sh.vy;
     sh.age++;
     float size = sfShotSize(sh);
-    if (sh.x + size < 0 || sh.x > SF_W || sh.y > SF_GROUND) sh.on = false;
+    if (sh.x + size < 0 || sh.x > SF_W || sh.y > SF_GROUND) {
+      sh.on = false;
+      // The guarding computer jumped it: it shoots back soon
+      if (sh.owner != s.guardSide && s.guardSide < 2 && s.cpuFireIn > SF_WHIFF_BACK) s.cpuFireIn = SF_WHIFF_BACK;
+    }
   }
   // Shots that meet cancel out; a big one runs through a small one
   for (int a = 0; a < 2 * SF_MAX_SHOTS; a++) {
@@ -395,10 +458,32 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
     sh.on = false;
     SfPet &p = s.pet[t];
     if (p.hurt) continue;                 // still blinking: no damage
+    bool guards = t == s.guardSide;
+    bool blockable = !sh.air && !sh.big;  // a small sat shot from the ground
+    if (guards && p.guard && blockable) {
+      ev.guarded[t] = true;
+      // ...and a big sat goes straight back (only a jump clears it)
+      if (p.counterIn == 0 && (int)(sfRandU(s) % 100) < s.skill.counterPct &&
+          sfLaunch(s, t, true, SF_SHOT_V)) {
+        p.counterIn = SF_COUNTER_GAP;
+        ev.counter[t] = true;
+      }
+      continue;
+    }
     if (p.shield) { p.shield = false; ev.blocked[t] = true; continue; }
     if (p.hearts > 0) p.hearts--;
     p.hurt = SF_HURT_FRAMES;
     ev.hit[t] = true;
+    if (s.heartsLost[t] < 255) s.heartsLost[t]++;
+    ev.points[sh.owner] += sfScoreHit(s, sh.owner, sh.air);
+    if (guards) {
+      if (blockable) {
+        if (++p.sameHits >= SF_GUARD_AFTER && !p.guard) { p.guard = true; ev.guardUp[t] = true; }
+      } else {
+        p.sameHits = 0;                   // a jump sat or a big one: the guard drops
+        p.guard = false;
+      }
+    }
   }
 
   // Power-ups: one at a time, taking turns between the pets
@@ -435,6 +520,8 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
       pw.on = false;
       ev.caught = (int8_t)i;
       ev.caughtKind = pw.kind;
+      s.points[i] += SF_PTS_POWER;
+      ev.points[i] += SF_PTS_POWER;
       if (pw.kind == SF_POWER_BOLT) s.pet[i].bolt = SF_BOLT_FRAMES;
       else s.pet[i].shield = true;
     }
@@ -455,6 +542,8 @@ inline SfEvents sfStep(SfState &s, const SfInput &in) {
       uint8_t w = out1 ? 0 : 1;
       s.roundWinner = (int8_t)w;
       s.pet[w].rounds++;
+      s.bonus = sfRoundBonus(s, w);
+      s.points[w] += s.bonus.total();
     }
     for (auto &sh : s.shots) sh.on = false;
     s.power.on = false;

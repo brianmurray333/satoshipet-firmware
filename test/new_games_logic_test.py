@@ -1,4 +1,4 @@
-"""Host checks of the Pong and Sat Fighter rules (0.1.23).
+"""Host checks of the Pong and Sat Fighter rules (0.1.23, Sat Fighter 0.1.30).
 Run: python3 test/new_games_logic_test.py (requires clang++ or g++).
 
 pong_logic.h
@@ -13,9 +13,14 @@ sat_fighter_logic.h
 - the jump arc; the cooldown; shots that meet cancel (a big one wins); a hit
   costs a heart, then a short blink with no damage; the shield blocks one hit;
   a jump clears a ground shot; a power-up is only caught by jumping
-- best of 3 with 3 hearts; the score is the win streak (a loss ends the
-  run, and the computer sharpens with each win); it dodges more on Hard
-  than on Easy
+- best of 3 with 3 hearts; it dodges more on Hard than on Easy
+- mashing doesn't win (0.1.30): after 2 standing hits in a row the computer
+  guards, stops standing sats and counters with a big sat; a jump sat (or a
+  big one) gets through and drops the guard. A masher loses every match on
+  every level; a player who jumps and mixes moves wins
+- points (0.1.30): 100 a standing hit, 200 a jump hit, +100 for switching
+  moves, 50 a power-up; a round won adds hearts left, perfect and speed
+  bonuses; the match winner gets 1000
 - a tap vs a hold on the button
 """
 from pathlib import Path
@@ -363,29 +368,6 @@ static void sfMatchesAndDifficulty() {
   sfMatch(1, 5, 0, &score, &winner, &cpuHits, &shots);
   assert(winner == 1 && score == 0);
 
-  // Score: the win streak. Each match won adds 1; the first loss ends the
-  // run, and nothing after it counts
-  SfRun run;
-  sfRunNoteMatch(run, true);
-  sfRunNoteMatch(run, true);
-  assert(run.streak == 2 && !run.over);
-  sfRunNoteMatch(run, false);
-  assert(run.streak == 2 && run.over);
-  sfRunNoteMatch(run, true);
-  assert(run.streak == 2);
-  SfRun none;
-  sfRunNoteMatch(none, false);
-  assert(none.streak == 0 && none.over);
-  // The computer sharpens with the streak, up to 10 wins, within bounds
-  for (uint8_t lvl = 0; lvl < 3; lvl++) {
-    SfSkill a = sfSkillForRun(lvl, 0), b = sfSkillForRun(lvl, 5), c = sfSkillForRun(lvl, 10), d = sfSkillForRun(lvl, 500);
-    SfSkill base = sfSkillFor(lvl);
-    assert(a.reactFrames == base.reactFrames && a.dodgePct == base.dodgePct);
-    assert(b.reactFrames <= a.reactFrames && b.dodgePct >= a.dodgePct && c.dodgePct >= b.dodgePct);
-    assert(c.reactFrames == d.reactFrames && c.dodgePct == d.dodgePct);
-    assert(d.reactFrames >= 5 && d.dodgePct <= 95 && d.fireGapMax > d.fireGapMin && d.fireGapMin >= 16);
-  }
-
   // Easy lets more of the player's sats through than Hard
   float rate[3];
   for (uint8_t lvl = 0; lvl < 3; lvl++) {
@@ -399,6 +381,139 @@ static void sfMatchesAndDifficulty() {
   }
   printf("sat fighter: player's sats that hit the computer easy %.2f, medium %.2f, hard %.2f\n", rate[0], rate[1], rate[2]);
   assert(rate[0] > rate[1] && rate[1] > rate[2]);
+}
+
+// A player: 0 mashes (a tap every 6 frames, never jumps); 1 plays well
+// (jumps the computer's sats, jump-shoots while its guard is up)
+static void sfPlay(uint8_t lvl, uint32_t seed, int policy, SfState &s, int *guardBlocks, int *counters) {
+  sfSetup(s, lvl, seed);
+  int f = 0, airShotAt = -1;
+  *guardBlocks = *counters = 0;
+  while (s.phase != SF_MATCH_OVER && f < 200000) {
+    SfInput in;
+    if (policy == 0) {
+      in.shoot[0] = f % 6 == 0;
+    } else {
+      bool jump = false;
+      for (auto &sh : s.shots) {
+        if (!sh.on || sh.owner != 1) continue;
+        float hx, hy, hw, hh;
+        sfHitBox(s, 0, hx, hy, hw, hh);
+        float d = sh.x - (hx + hw);
+        if (d > 0 && d / fabsf(sh.vx) < 9 && !s.pet[0].inAir) jump = true;
+      }
+      if (s.pet[1].guard && !s.pet[0].inAir && s.pet[0].cooldown == 0) jump = true;
+      if (jump) { in.jump[0] = true; airShotAt = f + 8; }
+      if (s.pet[0].inAir && f == airShotAt) in.shoot[0] = true;
+      else if (!s.pet[0].inAir && f % 4 == 0 && !s.pet[1].guard && !s.pet[1].inAir) in.shoot[0] = true;
+    }
+    sfCpuThink(s, 1, in);
+    SfEvents ev = sfStep(s, in);
+    *guardBlocks += ev.guarded[1];
+    *counters += ev.counter[1];
+    f++;
+  }
+  assert(s.phase == SF_MATCH_OVER);
+}
+
+static void sfNoMashing() {
+  // The guard: two standing hits in a row put it up; a third standing sat is
+  // stopped (no heart lost) and a big counter sat comes back
+  SfState s = fightNow(1, 21);
+  s.skill.counterPct = 100;
+  s.skill.dodgePct = 0;
+  s.cpuFireIn = 60000;
+  s.powerIn = 60000;
+  SfInput shoot; shoot.shoot[0] = true;
+  SfInput none;
+  auto hitOnce = [&](SfInput first) {
+    SfEvents ev = sfStep(s, first);
+    for (int i = 0; i < 120; i++) {
+      if (ev.hit[1] || ev.guarded[1]) return ev;
+      ev = sfStep(s, none);
+    }
+    return ev;
+  };
+  auto settle = [&]() { while (s.pet[1].hurt || s.pet[0].cooldown || s.pet[0].inAir) sfStep(s, none); };
+  SfEvents ev = hitOnce(shoot);
+  assert(ev.hit[1] && !s.pet[1].guard && s.points[0] == SF_PTS_HIT);
+  settle();
+  ev = hitOnce(shoot);
+  assert(ev.hit[1] && ev.guardUp[1] && s.pet[1].guard && s.pet[1].hearts == 1);
+  settle();
+  ev = hitOnce(shoot);
+  assert(ev.guarded[1] && !ev.hit[1] && ev.counter[1] && s.pet[1].hearts == 1);
+  bool bigBack = false;
+  for (auto &x : s.shots) bigBack |= x.on && x.owner == 1 && x.big;
+  assert(bigBack);
+  // Jumping clears the counter
+  int lost = 0;
+  for (int i = 0; i < 160; i++) {
+    SfInput in;
+    for (auto &x : s.shots) {
+      if (!x.on || x.owner != 1) continue;
+      float hx, hy, hw, hh;
+      sfHitBox(s, 0, hx, hy, hw, hh);
+      if (x.x - (hx + hw) < 14 && !s.pet[0].inAir) in.jump[0] = true;
+    }
+    lost += sfStep(s, in).hit[0];
+  }
+  assert(lost == 0);
+  settle();
+  // A jump sat goes over the guard: a hit, the guard drops, and it scores
+  // 200 + 100 for switching from standing
+  SfInput jump; jump.jump[0] = true;
+  sfStep(s, jump);
+  for (int i = 0; i < 10; i++) sfStep(s, none);
+  ev = hitOnce(shoot);
+  assert(ev.hit[1] && !s.pet[1].guard && s.pet[1].sameHits == 0);
+  assert(ev.points[0] == SF_PTS_JUMP_HIT + SF_PTS_MIX);
+  // That was its last heart: the round bonus is in too (1 heart lost to
+  // nothing: perfect)
+  assert(ev.roundOver && s.roundWinner == 0 && s.bonus.perfect == SF_PTS_PERFECT && s.bonus.hearts == 3 * SF_PTS_HEART);
+  assert(s.points[0] == 2 * SF_PTS_HIT + SF_PTS_JUMP_HIT + SF_PTS_MIX + s.bonus.total());
+
+  // Whole matches: a masher loses every one on every level; a player who
+  // jumps and mixes moves wins most, and scores far more
+  for (uint8_t lvl = 0; lvl < 3; lvl++) {
+    int mashWins = 0, goodWins = 0;
+    long mashPts = 0, goodPts = 0;
+    for (uint32_t seed = 1; seed <= 60; seed++) {
+      SfState m, g;
+      int gb, ct;
+      sfPlay(lvl, seed * 7919, 0, m, &gb, &ct);
+      mashWins += m.matchWinner == 0;
+      mashPts += m.points[0];
+      assert(gb > 0);
+      sfPlay(lvl, seed * 7919, 1, g, &gb, &ct);
+      goodWins += g.matchWinner == 0;
+      goodPts += g.points[0];
+    }
+    printf("sat fighter level %d: masher wins %d/60 (%ld pts avg), good player %d/60 (%ld pts avg)\n",
+           lvl, mashWins, mashPts / 60, goodWins, goodPts / 60);
+    assert(mashWins == 0);
+    assert(goodWins >= (lvl == 2 ? 25 : 55));
+    assert(goodPts > 4 * mashPts);
+  }
+}
+
+static void sfPoints() {
+  SfState s;
+  sfSetup(s, 1, 1);
+  // Hits: standing 100, jump 200, +100 when the move changes
+  assert(sfScoreHit(s, 0, false) == SF_PTS_HIT);
+  assert(sfScoreHit(s, 0, false) == SF_PTS_HIT);
+  assert(sfScoreHit(s, 0, true) == SF_PTS_JUMP_HIT + SF_PTS_MIX);
+  assert(sfScoreHit(s, 0, true) == SF_PTS_JUMP_HIT);
+  assert(sfScoreHit(s, 0, false) == SF_PTS_HIT + SF_PTS_MIX);
+  assert(s.points[0] == 900 && s.points[1] == 0);
+  // A round won: hearts left, perfect, speed (10 a second under 30)
+  s.pet[0].hearts = 3; s.heartsLost[0] = 0; s.roundFrames = 12000 / SF_FRAME_MS;   // 12 s
+  SfBonus b = sfRoundBonus(s, 0);
+  assert(b.hearts == 300 && b.perfect == SF_PTS_PERFECT && b.speed == 180 && b.total() == 780);
+  s.pet[0].hearts = 1; s.heartsLost[0] = 2; s.roundFrames = 40000 / SF_FRAME_MS;    // slow and hurt
+  b = sfRoundBonus(s, 0);
+  assert(b.hearts == 100 && b.perfect == 0 && b.speed == 0);
 }
 
 static void sfPress() {
@@ -422,6 +537,8 @@ int main() {
   sfHitsShieldDodge();
   sfPowerUps();
   sfMatchesAndDifficulty();
+  sfNoMashing();
+  sfPoints();
   sfPress();
   puts("new games logic: ok");
   return 0;

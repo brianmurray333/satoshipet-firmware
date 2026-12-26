@@ -1064,7 +1064,7 @@ void renderMorningSummary(SSD1306Wire &display) {
     }
     if (t >= 500) {
       display.setFont(ArialMT_Plain_16);
-      display.drawString(64, t < 700 ? -2 : 0, "Good morning!");
+      display.drawString(64, t < 700 ? 0 : 1, "Good morning!");   // y >= 0: a negative y drops the top of the letters
     }
   } else if (t < PART3) {
     unsigned long c = t - PART2;
@@ -3176,18 +3176,51 @@ static const ToneNote GAME_OVER_WOMP[] = {
 // unprompted alert.
 
 
+// `line` cut to fit in maxW px with "..." on the end (whole UTF-8 characters
+// only), or as it is if it fits
+static String fitWithDots(SSD1306Wire &d, String line, int maxW) {
+  if (d.getStringWidth(line) <= maxW) return line;
+  while (line.length() > 0) {
+    int i = (int)line.length() - 1;
+    while (i > 0 && ((uint8_t)line[i] & 0xC0) == 0x80) i--;   // back to the character's first byte
+    line.remove(i);
+    String trimmed = line;
+    trimmed.trim();
+    if (d.getStringWidth(trimmed + "...") <= maxW) return trimmed + "...";
+  }
+  return line;
+}
+
+// A leaderboard row: the rank and name on the left, cut with "..." to leave
+// room for the score on the right (a long name used to run into a 4-digit
+// score)
+static void leaderboardRow(SSD1306Wire &display, int y, const String &line, int score) {
+  String num = String(score);
+  int room = 124 - display.getStringWidth(num) - 5 - 4;
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.drawString(4, y, fitWithDots(display, line, room));
+  display.setTextAlignment(TEXT_ALIGN_RIGHT);
+  display.drawString(124, y, num);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+}
+
 static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &response) {
   display.clear();
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   display.drawString(64, 0, "Top Scores");
-  display.drawLine(0, 14, 127, 14);
+  display.drawLine(0, 13, 127, 13);
 
   display.setFont(ArialMT_Plain_10);
   display.setTextAlignment(TEXT_ALIGN_LEFT);
 
-  int y = 18;
-  for (int i = 0; i < response.leaderboardCount && i < 5; i++) {
+  // Everything on the 64 rows: 5 rows 10 apart, or with your own row below
+  // a line, 4 rows 9 apart (before, a 5th row lost its bottom and your row
+  // was drawn off the screen)
+  int rows = response.hasPersonalEntry ? 4 : 5;
+  int pitch = response.hasPersonalEntry ? 9 : 10;
+  int y = 13;
+  for (int i = 0; i < response.leaderboardCount && i < rows; i++) {
     const LeaderboardEntry &entry = response.leaderboard[i];
     String line = String(entry.rank) + ". ";
     // Every row shows the pet's name, this pet's own too (the server sends
@@ -3197,14 +3230,8 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
     } else {
       line += entry.isYou && ganamosConfig.petName.length() > 0 ? ganamosConfig.petName : "Pet";
     }
-    if (line.length() > 18) {
-      line = line.substring(0, 18);
-    }
-    display.drawString(4, y, line);
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(124, y, String(entry.score));
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
-    y += 10;
+    leaderboardRow(display, y, line, entry.score);
+    y += pitch;
   }
 
   if (response.leaderboardCount == 0 && !response.hasPersonalEntry) {
@@ -3215,18 +3242,15 @@ static void renderLeaderboard(SSD1306Wire &display, const GameScoreResponse &res
   }
 
   if (response.hasPersonalEntry) {
+    y = 51;
     display.drawLine(0, y, 127, y);
-    y += 4;
+    y += 1;
     const LeaderboardEntry &me = response.personalEntry;
     String name = me.petName.length() > 0 && me.petName != "Pet" && me.petName != "You"
                       ? me.petName
                       : (ganamosConfig.petName.length() > 0 ? ganamosConfig.petName : String("Pet"));
     String line = "#" + String(me.rank) + " " + name;
-    if (line.length() > 18) line = line.substring(0, 18);
-    display.drawString(4, y, line);
-    display.setTextAlignment(TEXT_ALIGN_RIGHT);
-    display.drawString(124, y, String(me.score));
-    display.setTextAlignment(TEXT_ALIGN_LEFT);
+    leaderboardRow(display, y, line, me.score);
   }
 
   display.display();
@@ -4135,10 +4159,12 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
     // Score: a coin with a big readable count beside it. On a catch the coin
     // spins and the number hops up a pixel so the change is easy to see.
     bool justCaught = caughtAt && now - caughtAt < 300;
-    display.drawXbm(0, 4, 8, 8, bitcoin_spin_frames[justCaught ? (now / 60) % 4 : 0]);
+    // (Never drawn above y = 0: the display library drops the top 8 rows of a
+    // glyph drawn at a negative y, which cut the digits in half before 0.1.30.)
+    display.drawXbm(0, 6, 8, 8, bitcoin_spin_frames[justCaught ? (now / 60) % 4 : 0]);
     display.setFont(ArialMT_Plain_16);
     display.setTextAlignment(TEXT_ALIGN_LEFT);
-    display.drawString(11, justCaught ? -3 : -2, String(score));
+    display.drawString(11, justCaught ? 0 : 1, String(score));
     display.setFont(ArialMT_Plain_10);
     display.setTextAlignment(TEXT_ALIGN_CENTER);
     for (int p = 0; p < MAX_POPS; p++) {
