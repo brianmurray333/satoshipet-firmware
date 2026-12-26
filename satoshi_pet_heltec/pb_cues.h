@@ -33,6 +33,8 @@ void pbBestsFromScore(uint8_t game, const char *json, size_t len);
 void pbBestsNoteScore(uint8_t game, int score);
 // The pet's best in a game (0: none)
 int32_t pbBestFor(uint8_t game);
+// A game's whole entry (best, rank, ladder) as kept; false for no such game
+bool pbBestsGame(uint8_t game, PbGameBest &out);
 // Forget it all (factory reset, or the server unpaired the pet)
 void pbBestsClearLocal();
 

@@ -208,6 +208,7 @@
 
   // Menu system state
   bool inMenuMode = false;
+  bool gamesMenuOpen = false;  // the games, their menus or a room are running (runGamesMenu)
   int currentMenuOption = 0; // 0=Feed, 1=Play, 2=Home
   unsigned long lastMenuCycle = 0;
 
@@ -2336,6 +2337,157 @@ void runShopMenu() {
   }
 }
 
+// The Play menu: choose game -> Solo / Multiplayer (or how hard) -> the
+// game, and back. jumpTo: a game (PetGame) to open straight away instead of
+// the list ("Hold: play" on "<Rival> beat your score!"), -1 for the list.
+void runGamesMenu(int jumpTo) {
+  // Every game in menu order. Pong and Sat Fighter show only once the
+  // server has released them (released_games.h), and are solo only
+  // for now (no Solo / Multiplayer step, no rooms).
+  static const char* const ALL_GAME_NAMES[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Pong", "Sat Fighter"};
+  static const uint8_t ALL_GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER, GAME_PONG, GAME_SATFIGHTER};
+  static const int ALL_GAME_COUNT = 5;
+  static const char* const MODE_OPTIONS[] = {"Solo", "Multiplayer", "Back"};
+  // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
+  // level; Back on the game list (or a menu timing out) goes home.
+  // After a solo game: "Play again" (the same game) or "Back" (to the games)
+  // (the game list). Back on the Multiplayer menu returns to its Solo /
+  // Multiplayer list; Leave after a game with friends returns to
+  // the game list; a menu left to time out goes home.
+  bool goHome = false;
+  int game = 0, mode = 0;  // where each menu's cursor starts
+  gamesMenuOpen = true;
+  while (!goHome) {
+    // Game time: checked each time the game list opens, never mid-round
+    if (!gameTimeGate(display)) break;
+    String gameTitle = gameTimeLimited() ? "Games: " + gameTimeLeftLabel() : String("Choose game");
+    // The list is built each time it opens: a release can arrive meanwhile
+    const char* gameOptions[ALL_GAME_COUNT + 1];
+    uint8_t gameIds[ALL_GAME_COUNT];
+    int gameCount = 0;
+    for (int i = 0; i < ALL_GAME_COUNT; i++) {
+      if (!gameReleased(ALL_GAME_IDS[i])) continue;
+      gameOptions[gameCount] = ALL_GAME_NAMES[i];
+      gameIds[gameCount++] = ALL_GAME_IDS[i];
+    }
+    gameOptions[gameCount] = "Back";
+    if (game > gameCount) game = 0;
+    // "Hold: play" on "<Rival> beat your score!": straight to that game (if
+    // it's in the list); Back from it comes up to the list as usual
+    int jumped = -1;
+    for (int i = 0; jumpTo >= 0 && i < gameCount; i++)
+      if (gameIds[i] == (uint8_t)jumpTo) jumped = i;
+    jumpTo = -1;
+    if (jumped >= 0) game = jumped;
+    else game = runListMenu(gameTitle.c_str(), gameOptions, gameCount + 1, game);
+    if (game < 0) break;
+    const uint8_t gameId = gameIds[game];
+    const char* const gameName = gameOptions[game];
+    const bool soloOnly = gameId == GAME_PONG || gameId == GAME_SATFIGHTER;
+    mode = 0;
+    while (true) {
+      // Play alone, or a room with friends (solo-only games skip this)
+      int pick = 0;
+      if (!soloOnly) {
+        pick = runListMenu(gameName, MODE_OPTIONS, 3, mode);
+        if (pick == LIST_BACK) break;  // up to the game list
+        if (pick < 0) { goHome = true; break; }
+      }
+      mode = pick;
+      // Flappy Pet and Sat Catcher alone: how hard? (Picked once;
+      // Play again keeps it.) The cursor always starts on Easy, so
+      // taps go Easy, Medium, Hard, Back in the order they're listed
+      if (mode == 0 && gameId != GAME_PICKLEBALL) {
+        static const char* const DIFF_OPTIONS[] = {"Easy", "Medium", "Hard", "Back"};
+        extern void setGameDifficulty(uint8_t level);
+        int diff = runListMenu(gameName, DIFF_OPTIONS, 4, 0);
+        if (diff == LIST_BACK && soloOnly) break;   // back to the game list
+        if (diff == LIST_BACK) continue;     // back to Solo / Multiplayer
+        if (diff < 0) { goHome = true; break; }
+        setGameDifficulty((uint8_t)diff);
+      }
+      playMenuSelectToneBlocking();  // Games run their own blocking loops
+      bool backToMenu = false;
+      bool toGameList = false;
+      gameTimeSessionStart();
+      if (mode == 0) {
+        // Solo: each applies its own happiness and leaderboard
+        static const char* const AFTER_OPTIONS[] = {"Play again", "Back"};
+        bool firstRound = true;
+        while (true) {
+          bool played;
+          char title[24];
+          if (gameId == GAME_PICKLEBALL) {
+            // Costs coins like every game; charged once the rally
+            // has started (nobody pressing Ready costs nothing)
+            extern void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available);
+            if (getLocalCoins() < ganamosConfig.gameCost) {
+              renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, getLocalCoins());
+              played = false;
+            } else {
+              int streak = 0;
+              handlePickleballPractice(display, firstRound, &streak, &played);
+              if (played) spendCoinsLocal(ganamosConfig.gameCost, "pickleball");
+              snprintf(title, sizeof(title), "Rally over: %d", streak);
+            }
+          } else {
+            // 0: not enough coins (that screen was shown)
+            int happy = gameId == GAME_FLAPPY ? handleLightningGame(display)
+                      : gameId == GAME_SATCATCHER ? handleSatCatcherGame(display)
+                      : gameId == GAME_PONG ? handlePongGame(display)
+                      : handleSatFighterGame(display);
+            played = happy > 0;
+            snprintf(title, sizeof(title), "%s", gameName);
+          }
+          firstRound = false;
+          // Not played (no coins, or nobody pressed Ready): back to the games
+          if (!played) { toGameList = true; break; }
+          if (gameTimeUp()) break;  // the "time's up" screen comes next
+          holdPressSwallow();  // a press already down when the menu opens doesn't count
+          int pick = runListMenu(title, AFTER_OPTIONS, 2);
+          if (pick == 0) {
+            playMenuSelectToneBlocking();  // the game runs its own blocking loop
+            continue;
+          }
+          toGameList = pick == LIST_BACK;  // "Back" to the games; a timeout goes home
+          break;
+        }
+      } else {
+#ifdef WOKWI_SIMULATOR
+        display.clear();
+        display.setTextAlignment(TEXT_ALIGN_CENTER);
+        display.drawString(64, 22, "Friends games need");
+        display.drawString(64, 38, "physical devices");
+        display.display();
+        delay(1800);
+#else
+        uint8_t exitTo = FRIENDS_EXIT_HOME;
+        applyGameHappinessBonus(runFriendsGame(display, gameId, &exitTo));
+        backToMenu = exitTo == FRIENDS_EXIT_BACK;
+        toGameList = exitTo == FRIENDS_EXIT_GAME_LIST;
+#endif
+      }
+      gameTimeSessionEnd();
+      if (gameTimeUp()) {
+        // Used up the last of today's game time: say so, then home
+        gameTimeAfterSession(display);
+        goHome = true;
+        break;
+      }
+      if (toGameList) break;
+      if (!backToMenu) { goHome = true; break; }
+    }
+  }
+  // These screens ran their own loops for minutes without touching
+  // lastButtonPress, so the idle timers in loop() would otherwise see
+  // the pet as idle the whole time and dim, show facts and turn the
+  // display off in one pass: a black screen right after the game.
+  gamesMenuOpen = false;
+  lastButtonPress = millis();
+  int batteryPct = getBatteryPercentage();
+  renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+}
+
   void loop() {
     esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
     serialCommands();
@@ -2351,6 +2503,23 @@ void runShopMenu() {
     // "Top earner!": this week's feather (the same rules, after "Friend joined!")
     serviceFeatherNotice(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
                          isLowBatteryWarningActive || petWarning || showRejection);
+    // "<Rival> beat your score!": pushed down a leaderboard (the same rules,
+    // after "Top earner!"; one per wake). "Hold: play" opens that game.
+    if (rankDropAlertAllowed(buttonPressed || consumeButtonUntilRelease || homeHoldUi || notificationActive ||
+                             isLowBatteryWarningActive || petWarning || showRejection)) {
+      bool pressed;
+      int game = playRankDropAlert(display, pressed);
+      consumeButtonUntilRelease = true;   // the press that ended it isn't a press on the home screen
+      // A press means someone is looking: stay awake, as a press on any notice does
+      if (pressed) notificationActive = notificationReturnToSleep = false;
+      if (game >= 0) {
+        playMenuSelectToneBlocking();
+        runGamesMenu(game);
+      }
+      lastButtonPress = millis();
+      invalidateRender();
+      renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+    }
     // This month's new shop item, once: a press opens the Shop
     if (shopAlertPending() && shopAlertAllowed()) {
       wakeForNotification();
@@ -3055,142 +3224,7 @@ void runShopMenu() {
             int batteryPct = getBatteryPercentage();
             renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
           } else if (selectedOption == 1) {
-            // Every game in menu order. Pong and Sat Fighter show only once the
-            // server has released them (released_games.h), and are solo only
-            // for now (no Solo / Multiplayer step, no rooms).
-            static const char* const ALL_GAME_NAMES[] = {"Flappy Pet", "Pickleball", "Sat Catcher", "Pong", "Sat Fighter"};
-            static const uint8_t ALL_GAME_IDS[] = {GAME_FLAPPY, GAME_PICKLEBALL, GAME_SATCATCHER, GAME_PONG, GAME_SATFIGHTER};
-            static const int ALL_GAME_COUNT = 5;
-            static const char* const MODE_OPTIONS[] = {"Solo", "Multiplayer", "Back"};
-            // Choose game -> Solo / Multiplayer -> the game. "Back" goes up one
-            // level; Back on the game list (or a menu timing out) goes home.
-            // After a solo game: "Play again" (the same game) or "Back" (to the games)
-            // (the game list). Back on the Multiplayer menu returns to its Solo /
-            // Multiplayer list; Leave after a game with friends returns to
-            // the game list; a menu left to time out goes home.
-            bool goHome = false;
-            int game = 0, mode = 0;  // where each menu's cursor starts
-            while (!goHome) {
-              // Game time: checked each time the game list opens, never mid-round
-              if (!gameTimeGate(display)) break;
-              String gameTitle = gameTimeLimited() ? "Games: " + gameTimeLeftLabel() : String("Choose game");
-              // The list is built each time it opens: a release can arrive meanwhile
-              const char* gameOptions[ALL_GAME_COUNT + 1];
-              uint8_t gameIds[ALL_GAME_COUNT];
-              int gameCount = 0;
-              for (int i = 0; i < ALL_GAME_COUNT; i++) {
-                if (!gameReleased(ALL_GAME_IDS[i])) continue;
-                gameOptions[gameCount] = ALL_GAME_NAMES[i];
-                gameIds[gameCount++] = ALL_GAME_IDS[i];
-              }
-              gameOptions[gameCount] = "Back";
-              if (game > gameCount) game = 0;
-              game = runListMenu(gameTitle.c_str(), gameOptions, gameCount + 1, game);
-              if (game < 0) break;
-              const uint8_t gameId = gameIds[game];
-              const char* const gameName = gameOptions[game];
-              const bool soloOnly = gameId == GAME_PONG || gameId == GAME_SATFIGHTER;
-              mode = 0;
-              while (true) {
-                // Play alone, or a room with friends (solo-only games skip this)
-                int pick = 0;
-                if (!soloOnly) {
-                  pick = runListMenu(gameName, MODE_OPTIONS, 3, mode);
-                  if (pick == LIST_BACK) break;  // up to the game list
-                  if (pick < 0) { goHome = true; break; }
-                }
-                mode = pick;
-                // Flappy Pet and Sat Catcher alone: how hard? (Picked once;
-                // Play again keeps it.) The cursor always starts on Easy, so
-                // taps go Easy, Medium, Hard, Back in the order they're listed
-                if (mode == 0 && gameId != GAME_PICKLEBALL) {
-                  static const char* const DIFF_OPTIONS[] = {"Easy", "Medium", "Hard", "Back"};
-                  extern void setGameDifficulty(uint8_t level);
-                  int diff = runListMenu(gameName, DIFF_OPTIONS, 4, 0);
-                  if (diff == LIST_BACK && soloOnly) break;   // back to the game list
-                  if (diff == LIST_BACK) continue;     // back to Solo / Multiplayer
-                  if (diff < 0) { goHome = true; break; }
-                  setGameDifficulty((uint8_t)diff);
-                }
-                playMenuSelectToneBlocking();  // Games run their own blocking loops
-                bool backToMenu = false;
-                bool toGameList = false;
-                gameTimeSessionStart();
-                if (mode == 0) {
-                  // Solo: each applies its own happiness and leaderboard
-                  static const char* const AFTER_OPTIONS[] = {"Play again", "Back"};
-                  bool firstRound = true;
-                  while (true) {
-                    bool played;
-                    char title[24];
-                    if (gameId == GAME_PICKLEBALL) {
-                      // Costs coins like every game; charged once the rally
-                      // has started (nobody pressing Ready costs nothing)
-                      extern void renderInsufficientCoinsForGame(SSD1306Wire &display, int required, int available);
-                      if (getLocalCoins() < ganamosConfig.gameCost) {
-                        renderInsufficientCoinsForGame(display, ganamosConfig.gameCost, getLocalCoins());
-                        played = false;
-                      } else {
-                        int streak = 0;
-                        handlePickleballPractice(display, firstRound, &streak, &played);
-                        if (played) spendCoinsLocal(ganamosConfig.gameCost, "pickleball");
-                        snprintf(title, sizeof(title), "Rally over: %d", streak);
-                      }
-                    } else {
-                      // 0: not enough coins (that screen was shown)
-                      int happy = gameId == GAME_FLAPPY ? handleLightningGame(display)
-                                : gameId == GAME_SATCATCHER ? handleSatCatcherGame(display)
-                                : gameId == GAME_PONG ? handlePongGame(display)
-                                : handleSatFighterGame(display);
-                      played = happy > 0;
-                      snprintf(title, sizeof(title), "%s", gameName);
-                    }
-                    firstRound = false;
-                    // Not played (no coins, or nobody pressed Ready): back to the games
-                    if (!played) { toGameList = true; break; }
-                    if (gameTimeUp()) break;  // the "time's up" screen comes next
-                    holdPressSwallow();  // a press already down when the menu opens doesn't count
-                    int pick = runListMenu(title, AFTER_OPTIONS, 2);
-                    if (pick == 0) {
-                      playMenuSelectToneBlocking();  // the game runs its own blocking loop
-                      continue;
-                    }
-                    toGameList = pick == LIST_BACK;  // "Back" to the games; a timeout goes home
-                    break;
-                  }
-                } else {
-#ifdef WOKWI_SIMULATOR
-                  display.clear();
-                  display.setTextAlignment(TEXT_ALIGN_CENTER);
-                  display.drawString(64, 22, "Friends games need");
-                  display.drawString(64, 38, "physical devices");
-                  display.display();
-                  delay(1800);
-#else
-                  uint8_t exitTo = FRIENDS_EXIT_HOME;
-                  applyGameHappinessBonus(runFriendsGame(display, gameId, &exitTo));
-                  backToMenu = exitTo == FRIENDS_EXIT_BACK;
-                  toGameList = exitTo == FRIENDS_EXIT_GAME_LIST;
-#endif
-                }
-                gameTimeSessionEnd();
-                if (gameTimeUp()) {
-                  // Used up the last of today's game time: say so, then home
-                  gameTimeAfterSession(display);
-                  goHome = true;
-                  break;
-                }
-                if (toGameList) break;
-                if (!backToMenu) { goHome = true; break; }
-              }
-            }
-            // These screens ran their own loops for minutes without touching
-            // lastButtonPress, so the idle timers in loop() would otherwise see
-            // the pet as idle the whole time and dim, show facts and turn the
-            // display off in one pass: a black screen right after the game.
-            lastButtonPress = millis();
-            int batteryPct = getBatteryPercentage();
-            renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, batteryPct);
+            runGamesMenu(-1);
                   } else if (selectedOption == 2) {
             runShopMenu();
             int batteryPct = getBatteryPercentage();

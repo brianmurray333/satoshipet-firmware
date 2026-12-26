@@ -70,6 +70,11 @@ bool featherAlertWaiting(FeatherNotice &out);
 void featherAlertShown();
 // Keep ganamosConfig.feather in flash (the Shop's Feather row changed it)
 void saveFeatherLook();
+// "<Rival> beat your score!" (config "rankDrop", rank_drop_logic.h): the
+// same, with X-RankDrop-Seen: <at>
+struct RankDropNotice;
+bool rankDropAlertWaiting(RankDropNotice &out);
+void rankDropAlertShown();
 bool fetchGanamosConfig(); // Returns false on 404 (device not found)
 
 // Background config sync (net_worker.h): add the config request to a batch

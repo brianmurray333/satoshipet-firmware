@@ -8,6 +8,7 @@
 #include "setup_logic.h"
 #include "released_games.h"
 #include "referral_logic.h"
+#include "rank_drop_logic.h"
 #include "pb_cues.h"
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -696,6 +697,45 @@ void featherAlertShown() {
   Serial.printf("Feather alert shown: acknowledging %s\n", featherState.acked);
 }
 
+// ---- "<Rival> beat your score!" (rank_drop_logic.h) ----
+// The notice's `at` acknowledged, kept in "satoshi-pet" (so an unpaired pet
+// forgets it with the rest), as the feather's week
+static RankDropState rankDropState;
+static bool rankDropLoaded = false;
+
+static RankDropState &rankDropStateNow() {
+  if (!rankDropLoaded) {
+    rankDropLoaded = true;
+    Preferences p;
+    if (p.begin("satoshi-pet", true)) {
+      String a = p.getString("rankDropSeen", "");
+      if (rankDropAtValid(a.c_str())) strcpy(rankDropState.acked, a.c_str());
+      p.end();
+    }
+  }
+  return rankDropState;
+}
+
+static void saveRankDropAck() {
+  Preferences p;
+  if (!p.begin("satoshi-pet", false)) return;
+  if (rankDropState.acked[0]) p.putString("rankDropSeen", rankDropState.acked);
+  else p.remove("rankDropSeen");
+  p.end();
+}
+
+bool rankDropAlertWaiting(RankDropNotice &out) {
+  RankDropState &s = rankDropStateNow();
+  if (!s.alertWaiting) return false;
+  out = s.waiting;
+  return true;
+}
+
+void rankDropAlertShown() {
+  if (rankDropOnShown(rankDropStateNow())) saveRankDropAck();
+  Serial.printf("Rank drop shown: acknowledging %s\n", rankDropState.acked);
+}
+
 // The config request's extra headers, for either connection
 template <typename AddHeader>
 static void configRequestHeaders(AddHeader add) {
@@ -718,6 +758,9 @@ static void configRequestHeaders(AddHeader add) {
   // "Top earner!" too
   char featherSeen[FEATHER_WEEK_LEN + 1];
   if (featherAckHeader(featherStateNow(), featherSeen)) add("X-Feather-Seen", String(featherSeen));
+  // "<Rival> beat your score!" too (the `at` exactly as it came)
+  char rankDropSeen[RD_AT_MAX + 1];
+  if (rankDropAckHeader(rankDropStateNow(), rankDropSeen)) add("X-RankDrop-Seen", String(rankDropSeen));
   // Claim our game-room secret until the server has accepted it
   if (!hasGameSecret()) add("X-Game-Secret-Claim", gameSecret());
   // Our version: the server offers a newer signed release (ota_update.h)
@@ -780,7 +823,7 @@ static void configFilter(JsonDocument &filter) {
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
     "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness",
-    "releasedGames", "referralCount", "referral", "feather", "featherAward", "bests"
+    "releasedGames", "referralCount", "referral", "feather", "featherAward", "bests", "rankDrop"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -908,6 +951,16 @@ static bool applyConfigDoc(JsonDocument &doc) {
     FeatherNotice n = featherNoticeFrom(a.is<JsonObjectConst>(), a["week"] | "", a["sats"] | 0L);
     if (featherOnConfig(featherStateNow(), n)) saveFeatherAck();
     if (n.present) Serial.printf("Feather award: week %s, %ld sats\n", n.week, n.sats);
+  }
+  // Pushed down a leaderboard: "<Rival> beat your score!" while unseen (the
+  // newest, up to 3 days old; absent once it's acknowledged)
+  {
+    JsonVariantConst r = config["rankDrop"];
+    RankDropNotice n = rankDropNoticeFrom(r.is<JsonObjectConst>(), r["game"] | "", r["name"] | "", r["score"] | 0L,
+                                          r["rank"] | 0L, r["n"] | 1L, r["at"] | "");
+    if (rankDropOnConfig(rankDropStateNow(), n)) saveRankDropAck();
+    if (n.present) Serial.printf("Rank drop: %s passed us in %s (%ld), now #%ld, %ld time(s)%s\n", n.name, r["game"] | "?",
+                                 (long)n.score, (long)n.rank, (long)n.n, n.game < 0 ? ": not a game here" : "");
   }
   // Games released by the server (shipped hidden in this firmware): an array
   // of ids such as ["pong","satfighter"]. Missing or not a list: none. One
@@ -1220,6 +1273,9 @@ void clearDeviceConfig() {
   featherState = FeatherState();
   featherLoaded = true;
   ganamosConfig.feather = FeatherLook();
+  // and the rank drop acknowledged
+  rankDropState = RankDropState();
+  rankDropLoaded = true;
   clearGameSecret();  // a new pairing gets a new one
   pairingCodeForget();  // and a new code: the server has used the old one
 }

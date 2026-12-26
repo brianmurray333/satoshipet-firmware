@@ -35,6 +35,21 @@ int shopWornDrop(const String &itemId, int petX, int petY);
 void drawPetInBox(SSD1306Wire &d, int x0, int state, int frame, const String &wearing, int lift, int &cx, int &cy,
                   int referrals = -1, int feather = -1);
 
+// Where the face is on the pet drawPetInBox(x0, ..., wearing, lift) draws:
+// the head's middle, the eye row (the glasses' anchor), the top of the head,
+// and whether it wears a hat or glasses
+struct PetFace {
+  int cx = 0, eye = 0, top = 0;
+  bool hat = false, glasses = false;
+};
+PetFace shopFaceInBox(int x0, const String &wearing, int lift);
+// How far that pet (lift 0) can be raised with it and its item all still on
+// the screen
+int shopHeadroom(const String &wearing);
+// The same face in shopCompositePetFrame's picture (bw x bh) of `kind`
+// wearing itemId
+PetFace shopFaceInComposite(PetKind kind, const char *itemId, int bw, int bh);
+
 // A pet of any kind wearing a shop item (or none), drawn into buf (bw x bh
 // bytes, 1 = on): centred, standing on the bottom row (the versus screen;
 // a long neck item lifts it so the item ends on the bottom row instead).
