@@ -96,7 +96,7 @@ void releasedGamesClearLocal() {
 // pops in big on the right with twinkles, then gives way to the game's
 // picture with its name under it.
 
-static const unsigned long NG_ALERT_MS = 5200;
+static const unsigned long NG_ALERT_MS = 9000;   // long enough to look over after hearing it
 static const unsigned long NG_NAME_AT = 1900;   // the words give way to the game
 static const ToneNote NEW_GAME_TUNE[] = {
   {784, 80}, {0, 20}, {988, 80}, {0, 20}, {1175, 80}, {0, 20}, {1568, 160}, {0, 40}, {1319, 90}, {1568, 220}

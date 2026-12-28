@@ -987,6 +987,9 @@ static void alertFrame(SSD1306Wire &d, unsigned long c) {
   d.display();
 }
 
+// "New in the Shop!" stays up long enough to look over after hearing it
+static const unsigned long SHOP_ALERT_MS = 9000;
+
 static const ToneNote SHOP_CHIME[] = {{1047, 90}, {0, 30}, {1319, 90}, {0, 30}, {1568, 90}, {0, 30}, {2093, 200}};
 
 bool runShopNewAlert(SSD1306Wire &d) {
@@ -995,7 +998,7 @@ bool runShopNewAlert(SSD1306Wire &d) {
   soundPlay(SHOP_CHIME, sizeof(SHOP_CHIME) / sizeof(SHOP_CHIME[0]));
   holdPressSwallow();
   bool pressed = false;
-  for (unsigned long st = millis(); millis() - st < 5200;) {
+  for (unsigned long st = millis(); millis() - st < SHOP_ALERT_MS;) {
     esp_task_wdt_reset();
     soundUpdate();
     unsigned long c = millis() - st;

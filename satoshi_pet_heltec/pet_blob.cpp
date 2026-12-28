@@ -122,7 +122,7 @@ String celebrationMessage = "";
 // New job notification state
 bool showNewJobNotification = false;
 unsigned long newJobNotificationStart = 0;
-const unsigned long NEW_JOB_NOTIFICATION_DURATION = 10000; // "New job!", the chest, then 5 s of the job itself
+const unsigned long NEW_JOB_NOTIFICATION_DURATION = 12000; // "New job!", the chest, then 7 s of the job itself
 // This one's length (fixed now: long titles wrap instead of scrolling)
 unsigned long newJobDuration = NEW_JOB_NOTIFICATION_DURATION;
 String newJobTitle = "";
