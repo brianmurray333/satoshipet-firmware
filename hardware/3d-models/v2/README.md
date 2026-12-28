@@ -28,6 +28,7 @@ what didn't work in v1.
 | `stl/pebble-front.stl`, `stl/pebble-back.stl` | Same internals, rounded front/back edges and corners |
 | `stl/pebble-front-prg-key.stl` | Pebble front with a flexing key over the Heltec's own PRG button instead of a wired button (use with `stl/pebble-back.stl`). **Recommended.** |
 | `stl/pebble-front-prg-key-keyring-end.stl`, `stl/pebble-back-keyring-end.stl` | The same pair with both keyring openings on the end wall |
+| `stl/pebble-front-prg-key-right-handed.stl`, `stl/pebble-back-right-handed.stl` | Right-handed pair: the same case held the other way round, so the key is under the right thumb and the keyring end is on the left. Only the Bitcoin logo and the paw turn 180° to read upright; every fit dimension is identical. Needs firmware that flips the screen. Source: `-D 'RIGHT_HANDED=true'` ([outline](previews/right-handed-outline.png)) |
 | `stl/classic-front-prg-key.stl` | Same, in the classic box shape (use with `stl/classic-back.stl`) |
 | `stl/prg-test-A.stl`, `-B`, `-C` | The USB-C end of that front (~12 min each), with the key's nub 0.3 / 0.6 / 0.9 mm above the button. Pick the one that clicks when pressed and not at rest |
 | `stl/pebble-back-button-stopper.stl` | Pebble back with a post that holds the wired button's switch against the front wall, so it can't sink (use with `stl/pebble-front.stl`) |

@@ -11,6 +11,7 @@
 //   STYLE: classic | pebble
 //   PRG_KEY: false | true   (openscad -D 'PRG_KEY=true' ...)
 //   BTN_BACKSTOP: false | true  (back half: post that holds the wired button)
+//   RIGHT_HANDED: false | true  (artwork turned 180 degrees: button on the right)
 
 include <artwork.scad>
 
@@ -18,6 +19,11 @@ PART  = "assembly";
 STYLE = "classic";
 BTN_BACKSTOP = false;  // true: a post on the back half presses the wired button's
                        // switch against the front wall so it can't sink
+// Right-handed: the same case held the other way round (button on the right,
+// keyring end on the left). Nothing inside moves, so the board fits exactly as
+// before; only the engraved artwork turns 180 degrees to read upright. The
+// pet's firmware flips its screen to match.
+RIGHT_HANDED = false;
 PRG_KEY = true;    // true: a flexing key in the front wall presses the Heltec's own
                    // PRG button (no wired button, no button hole or socket)
 
@@ -665,7 +671,7 @@ module front_half() {
     // Bitcoin logo, engraved in the front face
     // (with the PRG key the logo moves right and shrinks a little to clear the key)
     translate([W/2 + (PRG_KEY ? logo_shift_prg : 0), L/2 + (PRG_KEY ? logo_dy_prg : 0), -eps])
-      linear_extrude(engrave) translate([0, 25.2]) scale(PRG_KEY ? logo_scale_prg : 1) translate([0, -25.2]) btc_logo();  // scale about the logo's centre
+      linear_extrude(engrave) translate([0, 25.2]) rotate(RIGHT_HANDED ? 180 : 0) scale(PRG_KEY ? logo_scale_prg : 1) translate([0, -25.2]) btc_logo();  // scale (and turn) about the logo's centre
   }
   if (PRG_KEY) key_nub();
   usb_corner_posts();
@@ -822,7 +828,7 @@ module back_half() {
     }
     if (RING_TUNNEL) tun_hole(); else translate([key_c[0], key_c[1], -1]) cylinder(d = key_d, h = T + 2);
     // paw + heart, engraved in the back face
-    translate([W/2, L/2, T - engrave + eps]) linear_extrude(engrave) paw_heart();
+    translate([W/2, L/2, T - engrave + eps]) linear_extrude(engrave) rotate(RIGHT_HANDED ? 180 : 0) paw_heart();
   }
 }
 
