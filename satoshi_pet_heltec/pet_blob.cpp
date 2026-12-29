@@ -2269,7 +2269,7 @@ void renderPet(SSD1306Wire &display, int btcPrice, int satoshis, int batteryPerc
   if (ganamosConfig.btcPrice > 0) {
     float usdValue = (sats / 100000000.0) * ganamosConfig.btcPrice;
     int roundedUsd = (int)(usdValue + 0.5);  // Round to nearest dollar
-    satsText += " \xB7 $" + String(roundedUsd);  // \xB7 is the interpunct (·)
+    satsText += " \xC2\xB7 $" + String(roundedUsd);  // UTF-8 interpunct (·): the display library drops a bare 0xB7
   }
 
   // Offline: every other 3 s the bottom line says how to get back on Wi-Fi
