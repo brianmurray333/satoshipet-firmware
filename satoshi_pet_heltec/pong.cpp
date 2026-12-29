@@ -55,6 +55,8 @@ static int pongRun(SSD1306Wire &d) {
   Serial.println(F("Starting Pong"));
   DebouncedButton bExt, bPrg;
 
+  // A top score to aim for first (pb_cues.h; a press skips it), then the tips
+  pbTargetCard(d, "Get ready...");
   d.clear();
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   d.setFont(ArialMT_Plain_16);
@@ -62,7 +64,7 @@ static int pongRun(SSD1306Wire &d) {
   d.setFont(ArialMT_Plain_10);
   d.drawString(64, 26, "Tap to turn around");
   d.drawString(64, 39, "Get it past the CPU");
-  pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
+  if (!pbTargetDrawTipsLine(d, 52)) pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
   d.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
     esp_task_wdt_reset();

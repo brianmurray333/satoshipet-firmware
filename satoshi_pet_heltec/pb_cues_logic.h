@@ -21,6 +21,12 @@
 //
 // Cues only on a pet that has a best in that game, and never in Easy (it
 // stays off the leaderboard; Pickleball has no levels).
+//
+// 0.1.34: each game's entry also has `top`: { score, name } (the game's #1
+// pet on the best-per-pet leaderboard), null when nobody has a score, left
+// out when the server didn't look it up (older servers, unreleased games, a
+// failed lookup: the pet keeps the one it had). It drives the pre-game
+// "Beat <name>" card (pbTargetFor below), never shown in Easy.
 
 #include <stdint.h>
 #include <stddef.h>
@@ -54,18 +60,65 @@ struct PbGameBest {
   uint8_t n;          // rungs on the ladder
   uint8_t flags;      // PB_EXACT, PB_CUTOFF
   PbRung rung[PB_LADDER_MAX];
+  PbRung top;         // the game's #1 (0.1.34); score 0: none known
 };
 
-#define PB_STORE_VERSION 1
+// Version 2 (0.1.34) added `top`; version 1 is read and kept (pbLoadStore)
+#define PB_STORE_VERSION 2
 struct PbBests {
   uint8_t version;
   uint8_t pad[3];
   PbGameBest g[PB_GAME_COUNT];
 };
 
+// The version 1 layout (0.1.31 - 0.1.33), to carry its bests over
+struct PbGameBestV1 {
+  int32_t pb;
+  int16_t rank;
+  uint8_t n;
+  uint8_t flags;
+  PbRung rung[PB_LADDER_MAX];
+};
+struct PbBestsV1 {
+  uint8_t version;
+  uint8_t pad[3];
+  PbGameBestV1 g[PB_GAME_COUNT];
+};
+
 inline void pbClear(PbBests &b) {
   memset(&b, 0, sizeof(b));
   b.version = PB_STORE_VERSION;
+}
+
+// What flash held (len bytes) into b: the current version as it is, version 1
+// with no tops yet. False (b cleared) for anything else.
+inline bool pbLoadStore(const void *data, size_t len, PbBests &b) {
+  pbClear(b);
+  if (!data || len < 1) return false;
+  uint8_t v = *(const uint8_t *)data;
+  if (v == PB_STORE_VERSION && len == sizeof(PbBests)) {
+    memcpy(&b, data, sizeof(b));
+  } else if (v == 1 && len == sizeof(PbBestsV1)) {
+    PbBestsV1 old;
+    memcpy(&old, data, sizeof(old));
+    for (int g = 0; g < PB_GAME_COUNT; g++) {
+      b.g[g].pb = old.g[g].pb;
+      b.g[g].rank = old.g[g].rank;
+      b.g[g].n = old.g[g].n;
+      b.g[g].flags = old.g[g].flags;
+      memcpy(b.g[g].rung, old.g[g].rung, sizeof(b.g[g].rung));
+    }
+  } else {
+    return false;
+  }
+  b.version = PB_STORE_VERSION;
+  // Names were stored with their NUL; make sure of it
+  for (auto &g : b.g) {
+    if (g.n > PB_LADDER_MAX) g.n = PB_LADDER_MAX;
+    for (auto &r : g.rung) r.name[PB_NAME_BYTES - 1] = 0;
+    g.top.name[PB_NAME_BYTES - 1] = 0;
+  }
+  return true;
 }
 
 // The game (PetGame) for a server id, -1 for one this firmware doesn't have
@@ -128,11 +181,14 @@ inline void pbFitWithDots(char *text, int maxW, WidthOf widthOf) {
 // ---------------------------------------------------------------------------
 
 // One game's entry as the server sent it (names already cut)
+enum : uint8_t { PB_TOP_MISSING = 0, PB_TOP_NULL = 1, PB_TOP_SET = 2 };
 struct PbServerBest {
   int32_t pb;         // 0: null
   int32_t rank;       // 0: null
   uint8_t n;
   PbRung rung[PB_LADDER_MAX];
+  uint8_t topState;   // PB_TOP_*: left out (keep the last), null (clear) or sent
+  PbRung top;
 };
 
 // The ladder's flags for a best at `rank` with n rungs
@@ -150,7 +206,11 @@ inline uint8_t pbLadderFlags(int32_t rank, uint8_t n) {
 // the higher of the two
 inline void pbMergeServer(PbGameBest &g, const PbServerBest &s) {
   int32_t pb = s.pb > g.pb ? s.pb : g.pb;
+  PbRung top = g.top;
+  if (s.topState == PB_TOP_SET && s.top.score > 0) top = s.top;
+  else if (s.topState != PB_TOP_MISSING) memset(&top, 0, sizeof(top));
   memset(&g, 0, sizeof(g));
+  g.top = top;
   g.pb = pb > 0 ? pb : 0;
   g.rank = (int16_t)(s.rank > 0 && s.rank < 32767 ? s.rank : 0);
   // Rungs in score order, above 0, at most PB_LADDER_MAX (the server sends
@@ -354,7 +414,7 @@ inline bool pbjRung(PbJson &j, PbRung &r) {
   return haveScore && !j.bad;
 }
 
-// One game's entry: { "pb": 12, "rank": 4, "ladder": [ ... ] }
+// One game's entry: { "pb": 12, "rank": 4, "ladder": [ ... ], "top": { ... } | null }
 inline bool pbjGame(PbJson &j, PbServerBest &s) {
   memset(&s, 0, sizeof(s));
   if (!pbjEat(j, '{')) { pbjSkip(j); return false; }
@@ -367,6 +427,19 @@ inline bool pbjGame(PbJson &j, PbServerBest &s) {
       s.pb = pbjIntOrNull(j);
     } else if (klen == 4 && !memcmp(key, "rank", 4)) {
       s.rank = pbjIntOrNull(j);
+    } else if (klen == 3 && !memcmp(key, "top", 3)) {
+      pbjWs(j);
+      if (j.p < j.end && *j.p == '{') {
+        PbRung r;
+        bool ok = pbjRung(j, r);
+        if (j.bad) return false;
+        if (ok && r.score > 0) { s.top = r; s.topState = PB_TOP_SET; }
+        else s.topState = PB_TOP_NULL;   // no score: nobody to beat
+      } else if (pbjLiteral(j, "null")) {
+        s.topState = PB_TOP_NULL;
+      } else {
+        pbjSkip(j);   // the wrong type: as if left out
+      }
     } else if (klen == 6 && !memcmp(key, "ladder", 6)) {
       if (pbjEat(j, '[')) {
         if (!pbjEat(j, ']')) {
@@ -392,7 +465,7 @@ inline bool pbjGame(PbJson &j, PbServerBest &s) {
 }
 
 // The check-in's `bests`: every game. A game it leaves out has no scores on
-// the server: its ladder is emptied, the pet's own best is kept. Returns
+// the server: its ladder and top are emptied, the pet's own best is kept. Returns
 // false (nothing changed) for text that isn't a whole object.
 inline bool pbParseAllBests(const char *json, size_t len, PbBests &b) {
   PbJson j = {json, json + len, false};
@@ -418,8 +491,10 @@ inline bool pbParseAllBests(const char *json, size_t len, PbBests &b) {
     }
   }
   if (j.bad) return false;
-  for (int g = 0; g < PB_GAME_COUNT; g++) pbMergeServer(b.g[g], got[g]);   // unseen: all zero
-  (void)seen;
+  for (int g = 0; g < PB_GAME_COUNT; g++) {
+    if (!seen[g]) got[g].topState = PB_TOP_NULL;   // unseen: all zero, nobody on top
+    pbMergeServer(b.g[g], got[g]);
+  }
   return true;
 }
 
@@ -580,6 +655,111 @@ inline void pbLineText(const PbGameBest &g, const PbLine &l, int maxW, WidthOf w
   snprintf(name, sizeof(name), "%s%s", r.name, r.cut ? "..." : "");
   pbFitWithDots(name, maxW - widthOf(rest), widthOf);
   pbFormatLine(l, name, out, cap);
+}
+
+// ---------------------------------------------------------------------------
+// The pre-game target card (0.1.34): "Beat <name>", the #1 score big, the
+// pet's own best below. Pickleball and Flappy show it as their ready screen;
+// Sat Catcher, Pong and Sat Fighter for about 1.4 s (a press skips it) before
+// their tips, whose last line then reads "Best N · Top M".
+// ---------------------------------------------------------------------------
+
+// v with a comma every three digits ("2,550"); returns the length written
+inline int pbFormatThousands(int32_t v, char *out, size_t cap) {
+  if (!cap) return 0;
+  char digits[16];
+  bool neg = v < 0;
+  uint32_t u = neg ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
+  int n = 0;
+  do { digits[n++] = (char)('0' + u % 10); u /= 10; } while (u && n < 15);
+  size_t k = 0;
+  auto put = [&](char c) { if (k + 1 < cap) out[k] = c; k++; };
+  if (neg) put('-');
+  for (int i = n - 1; i >= 0; i--) {
+    put(digits[i]);
+    if (i > 0 && i % 3 == 0) put(',');
+  }
+  out[k < cap ? k : cap - 1] = 0;
+  return (int)k;
+}
+
+enum : uint8_t {
+  PB_TARGET_NONE = 0,   // no card: today's screens (no top known, offline with none stored, Easy)
+  PB_TARGET_CHASE,      // "Beat Chewy" / 2,550 / "Your best: 18 · #12"
+  PB_TARGET_ME,         // "You're #1!" / my best / "Beat your own best"
+  PB_TARGET_FIRST,      // "Beat Chewy" / 2,550 / "Set your first score!"
+};
+
+// Which card a run gets. Never in Easy (off the leaderboard; Pickleball has
+// no levels). #1: the server ranks the pet first, or its best (maybe raised
+// since, offline) reaches the top score.
+inline uint8_t pbTargetFor(uint8_t game, uint8_t difficulty, const PbGameBest &g) {
+  if (game >= PB_GAME_COUNT || g.top.score <= 0) return PB_TARGET_NONE;
+  if (difficulty == 0 && game != PB_PICKLEBALL) return PB_TARGET_NONE;
+  if (g.pb <= 0) return PB_TARGET_FIRST;
+  if (g.rank == 1 || g.pb >= g.top.score) return PB_TARGET_ME;
+  return PB_TARGET_CHASE;
+}
+
+// The card's words. heading: "Beat <name>" (the name cut by width so the
+// heading fits headW px, the crown beside it) or "You're #1!"; big: the score
+// to beat; sub: the line under it. widthOf as pbFitWithDots (Arial 10).
+#define PB_MIDDOT "\xC2\xB7"   // · in UTF-8 (the display maps it to the font's 0xB7)
+struct PbTargetText {
+  char heading[48];
+  char big[16];
+  char sub[40];
+};
+template <typename WidthOf>
+inline void pbTargetText(uint8_t state, const PbGameBest &g, int headW, WidthOf widthOf, PbTargetText &t) {
+  memset(&t, 0, sizeof(t));
+  if (state == PB_TARGET_NONE) return;
+  char num[16];
+  if (state == PB_TARGET_ME) {
+    snprintf(t.heading, sizeof(t.heading), "You're #1!");
+    pbFormatThousands(g.pb > g.top.score ? g.pb : g.top.score, t.big, sizeof(t.big));
+    snprintf(t.sub, sizeof(t.sub), "Beat your own best");
+    return;
+  }
+  char name[PB_NAME_BYTES + 4];
+  snprintf(name, sizeof(name), "%s%s", g.top.name, g.top.cut ? "..." : "");
+  pbFitWithDots(name, headW - widthOf("Beat "), widthOf);
+  snprintf(t.heading, sizeof(t.heading), "Beat %s", name);
+  pbFormatThousands(g.top.score, t.big, sizeof(t.big));
+  if (state == PB_TARGET_FIRST) {
+    snprintf(t.sub, sizeof(t.sub), "Set your first score!");
+    return;
+  }
+  pbFormatThousands(g.pb, num, sizeof(num));
+  if (g.rank > 0) snprintf(t.sub, sizeof(t.sub), "Your best: %s " PB_MIDDOT " #%d", num, (int)g.rank);
+  else snprintf(t.sub, sizeof(t.sub), "Your best: %s", num);
+}
+
+// The tips screen's last line for a run with a card: "Best 9 · Top 41", or
+// "Top 41" before a first score. "" for none (the screen keeps its old line).
+inline void pbTargetTipsLine(uint8_t state, const PbGameBest &g, char *out, size_t cap) {
+  if (!cap) return;
+  out[0] = 0;
+  if (state == PB_TARGET_NONE) return;
+  char best[16], top[16];
+  pbFormatThousands(g.top.score, top, sizeof(top));
+  if (g.pb <= 0) { snprintf(out, cap, "Top %s", top); return; }
+  pbFormatThousands(g.pb, best, sizeof(best));
+  snprintf(out, cap, "Best %s " PB_MIDDOT " Top %s", best, top);
+}
+
+// The timed card (Sat Catcher, Pong, Sat Fighter): shown for showMs, a fresh
+// press skips it (one held from the menu doesn't: it must be let go first;
+// and not in the first minMs, so the press that started the game can't).
+struct PbCardTimer {
+  bool armed;
+};
+inline void pbCardStart(PbCardTimer &c, bool downNow) { c.armed = !downNow; }
+// t: ms since the card went up. True when it's done.
+inline bool pbCardDone(PbCardTimer &c, unsigned long t, bool down, unsigned long showMs = 1400, unsigned long minMs = 200) {
+  if (t >= showMs) return true;
+  if (!down) { c.armed = true; return false; }
+  return c.armed && t >= minMs;
 }
 
 #endif

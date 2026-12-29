@@ -393,6 +393,8 @@ static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2], const SfCue
 // One match; returns its points
 static int satFighterRun(SSD1306Wire &d) {
   Serial.println(F("Starting Sat Fighter"));
+  // A top score to aim for first (pb_cues.h; a press skips it), then the tips
+  pbTargetCard(d, "Get ready...");
   d.clear();
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   d.setFont(ArialMT_Plain_16);
@@ -400,7 +402,7 @@ static int satFighterRun(SSD1306Wire &d) {
   d.setFont(ArialMT_Plain_10);
   d.drawString(64, 26, "Tap: shoot   Hold: jump");
   d.drawString(64, 39, "Jump sats score more!");
-  pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
+  if (!pbTargetDrawTipsLine(d, 52)) pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
   d.display();
 
   // Your pet with what it wears; the computer's is another kind, plain

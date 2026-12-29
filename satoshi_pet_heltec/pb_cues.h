@@ -78,6 +78,24 @@ String pbCueLine(int score, uint8_t pause, SSD1306Wire &d, int maxW = 124);
 // whether there was a line.
 bool pbCueDrawLine(SSD1306Wire &d, int score, uint8_t pause, int y, int maxW = 124);
 
+// ---- the target card (0.1.34) ----
+// Before a leaderboard game outside Easy, when the server has told the pet
+// that game's top score: "Beat <name>" with a crown, the score to beat big,
+// "Your best: 18 · #12" (or "You're #1!" / "Beat your own best", or "Set
+// your first score!" before a first score). No top known (old server,
+// offline with none stored): nothing, and each game shows its old screen.
+// Valid between pbCueBegin and pbCueEnd; PB_TARGET_NONE otherwise.
+uint8_t pbTargetState();
+// The card's content (no clear, no display()): the prompt ("Press to start")
+// at the bottom when promptOn (blinking is the caller's). False for no card.
+bool pbTargetDraw(SSD1306Wire &d, const char *prompt, bool promptOn);
+// Sat Catcher, Pong, Sat Fighter: the card for showMs before the tips; a
+// fresh press skips it. False (at once) for no card.
+bool pbTargetCard(SSD1306Wire &d, const char *prompt, unsigned long showMs = 1400);
+// The tips screen's last line, "Best 9 · Top 41", centred at y. False for
+// none (draw the old line instead).
+bool pbTargetDrawTipsLine(SSD1306Wire &d, int y);
+
 // Pause ids
 enum : uint8_t { PB_PAUSE_READY = 1, PB_PAUSE_GAME_OVER = 2, PB_PAUSE_MATCH_CARD = 3, PB_PAUSE_ROUND = 10 };
 

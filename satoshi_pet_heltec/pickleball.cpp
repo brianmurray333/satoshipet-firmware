@@ -519,6 +519,11 @@ static bool pbWaitFreshPress(unsigned long timeoutMs, void (*frame)(SSD1306Wire 
 
 static void pbReadyFrame(SSD1306Wire &display, unsigned long t) {
   display.clear();
+  // A top score to aim for (pb_cues.h): "Beat Chewy" / 2,550 / your best
+  if (pbTargetDraw(display, "Press to start", (t / 500) % 2 == 0)) {
+    display.display();
+    return;
+  }
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   display.setFont(ArialMT_Plain_16);
   display.drawString(64, 2, "Ready to play?");
