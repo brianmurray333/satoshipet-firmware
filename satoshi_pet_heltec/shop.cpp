@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include "config.h"
 #include "net_worker.h"
 #include "hold_press.h"
@@ -503,7 +504,7 @@ static void message(SSD1306Wire &d, const char *title, const char *line1, const 
 static void showFor(SSD1306Wire &d, unsigned long ms, const char *title, const char *line1, const char *line2) {
   holdPressSwallow();
   for (unsigned long st = millis(); millis() - st < ms;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     message(d, title, line1, line2, millis());
     if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) break;   // a press skips it
@@ -550,7 +551,7 @@ static bool confirmBuy(SSD1306Wire &d, const ShopEntry &e) {
   holdPressSwallow();
   unsigned long opened = millis(), drawnAt = 0;
   while (millis() - opened < 10000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (ev == PRESS_HOLD) return true;
@@ -600,7 +601,7 @@ static void celebrate(SSD1306Wire &d, const char *id, int happy) {
   playSatsEarnedSound();
   holdPressSwallow();
   for (unsigned long st = millis(), t = 0; (t = millis() - st) < 3200; delay(40)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     d.clear();
     drawPetWearing(d, id, 0, t);
@@ -999,7 +1000,7 @@ bool runShopNewAlert(SSD1306Wire &d) {
   holdPressSwallow();
   bool pressed = false;
   for (unsigned long st = millis(); millis() - st < SHOP_ALERT_MS;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long c = millis() - st;
     digitalWrite(RGB_LED, (c / 250) % 2 ? HIGH : LOW);   // blinks like the job alert

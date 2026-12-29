@@ -3,7 +3,10 @@
 #include "net_worker.h"
 #include "known_networks.h"
 #include "setup_logic.h"
+#include "portal_logic.h"
 #include <WiFi.h>
+#include <lwip/sockets.h>
+#include <errno.h>
 #include <DNSServer.h>
 #include <algorithm>
 #include <cstring>
@@ -27,10 +30,24 @@ static const int MAX_CONNS = 10;
 static const int LISTEN_QUEUE = 12;
 static const size_t MAX_REQUEST = 2048;  // headers + form body; ours are tiny
 static const unsigned long CONN_IDLE_MS = 4000;
+// Replies never block the server. The network list page (about 8 KB) is
+// bigger than a connection's send buffer (5.7 KB), so part of it can only go
+// once the phone acknowledges the start. WiFiClient::write() waited for that
+// inside select(), up to a second at a time and ten times over, and the whole
+// portal stood still meanwhile (pages took 8-10 s on an iPhone, and its setup
+// sheet stayed blank or gave up). Now each connection keeps what's left of its
+// reply and the loop hands the socket more whenever there's room, serving
+// everyone else in between. A phone that stops taking it is dropped after:
+static const unsigned long SEND_LIMIT_MS = 8000;
 
 struct Conn {
   WiFiClient client;
   std::string buf;
+  std::string out;            // the reply
+  size_t outPos = 0;          // how much of it the socket has taken
+  bool replied = false;
+  unsigned long replyAt = 0;
+  unsigned long pageT0 = 0;   // the network list, timed for the log (0: not that)
   unsigned long lastData = 0;
   bool open = false;
 };
@@ -123,60 +140,57 @@ static void pollScan() {
   if (n >= 0) collectScan(n);
 }
 
-static void writeAll(WiFiClient &c, const std::string &data) {
-  size_t sent = 0;
-  unsigned long start = millis();
-  while (sent < data.size() && c.connected() && millis() - start < 3000) {
-    size_t n = c.write((const uint8_t *)data.data() + sent, std::min<size_t>(1024, data.size() - sent));
-    if (n == 0) {
-      delay(2);
+// Hands the socket as much of the reply as it takes right now, never waiting.
+// True once it's all gone (or the connection failed): then it can be closed,
+// and the network stack still delivers what it holds.
+static bool flushReply(Conn &k) {
+  int fd = k.client.fd();
+  while (k.outPos < k.out.size()) {
+    if (fd < 0) return true;
+    int n = send(fd, k.out.data() + k.outPos, k.out.size() - k.outPos, MSG_DONTWAIT);
+    if (n > 0) {
+      k.outPos += n;
       continue;
     }
-    sent += n;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;  // full: the rest on a later pass
+    return true;  // the phone went
   }
+  return true;
 }
 
-static void sendPage(WiFiClient &c, const std::string &html) {
+static void queueReply(Conn &c, const std::string &data) {
+  c.out = data;
+  c.outPos = 0;
+  c.replied = true;
+  c.replyAt = millis();
+  flushReply(c);
+}
+
+static void sendPage(Conn &c, const std::string &html) {
   std::string h = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
                   "Connection: close\r\nContent-Length: " + std::to_string(html.size()) + "\r\n\r\n";
-  writeAll(c, h + html);
+  queueReply(c, h + html);
 }
 
-static void sendStatus(WiFiClient &c) {
+static void sendStatus(Conn &c) {
   const char *st = s_joinState == JOIN_OK ? "ok" : s_joinState == JOIN_FAILED ? "fail" : s_joinState == JOIN_RUNNING ? "joining" : "idle";
   if (s_joinState == JOIN_OK && !s_okSentAt) s_okSentAt = millis();
   std::string body = std::string("{\"s\":\"") + st + "\"}";
-  writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+  queueReply(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
                   std::to_string(body.size()) + "\r\n\r\n" + body);
 }
 
 // Milliseconds since the phone joined the setup network, for the logs
 static unsigned long sinceJoined() { return s_phoneJoinedAt ? millis() - s_phoneJoinedAt : 0; }
 
-// The addresses phones and computers load to ask "is there internet?". The
-// answer decides when the setup sheet opens (iPhone: anything but its
-// "Success" page; Android: anything but 204), so they get a tiny redirect
-// straight away, never the full page.
-static bool isProbe(const std::string &path) {
-  static const char *const PROBES[] = {
-      "/hotspot-detect.html", "/library/test/success.html",  // Apple
-      "/generate_204", "/gen_204",                            // Android, Chrome
-      "/connecttest.txt", "/ncsi.txt", "/redirect",          // Windows
-      "/success.txt", "/canonical.html", "/check_network_status.txt"};
-  for (const char *p : PROBES) {
-    if (path == p) return true;
-  }
-  return false;
-}
-
-static void sendRedirectHome(WiFiClient &c) {
+static void sendRedirectHome(Conn &c) {
   std::string loc = std::string("http://") + s_ip.toString().c_str() + "/";
-  writeAll(c, "HTTP/1.1 302 Found\r\nLocation: " + loc + "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  queueReply(c, "HTTP/1.1 302 Found\r\nLocation: " + loc + "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 }
 
 // One complete request: method, path, query string and (for POST) form body.
-static void route(WiFiClient &c, const std::string &method, const std::string &path, const std::string &query,
-                  const std::string &body, bool captiveJson) {
+static void route(Conn &c, const std::string &method, const std::string &path, const std::string &query,
+                  const std::string &body, bool captiveJson, const std::string &host) {
   s_lastActivity = millis();
   // Timestamped so a slow setup sheet can be traced (path only, never the body)
   Serial.printf("Portal %lu ms: %s %s\n", millis(), method.c_str(), path.c_str());
@@ -186,9 +200,15 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
     // from this answer without waiting for their own internet check
     std::string j = s_joinState == JOIN_OK ? "{\"captive\":false}"
                                            : std::string("{\"captive\":true,\"user-portal-url\":\"http://") + s_ip.toString().c_str() + "/\"}";
-    writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: application/captive+json\r\nCache-Control: private\r\nConnection: close\r\nContent-Length: " +
+    queueReply(c, "HTTP/1.1 200 OK\r\nContent-Type: application/captive+json\r\nCache-Control: private\r\nConnection: close\r\nContent-Length: " +
                     std::to_string(j.size()) + "\r\n\r\n" + j);
     Serial.printf("Portal %lu ms: captive API answered (%lu ms after the phone joined)\n", millis(), sinceJoined());
+    return;
+  }
+  if (portalIsCertCheck(host)) {
+    // A certificate check (OCSP), not an internet check: a quick empty answer
+    // instead of a redirect to the page
+    queueReply(c, "HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     return;
   }
   if (s_joinState == JOIN_OK && path != "/status") {
@@ -198,14 +218,14 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
     // network list again.
     if (path == "/hotspot-detect.html" || path == "/library/test/success.html") {
       const std::string ok = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
-      writeAll(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+      queueReply(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
                       std::to_string(ok.size()) + "\r\n\r\n" + ok);
     } else if (path == "/generate_204" || path == "/gen_204") {
-      writeAll(c, "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      queueReply(c, "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     } else {
       sendPage(c, portalPageConnecting(s_joinSsid, true));
     }
-  } else if (isProbe(path)) {
+  } else if (portalIsProbe(path)) {
     sendRedirectHome(c);
     if (!s_probeLogged) {
       s_probeLogged = true;
@@ -214,17 +234,15 @@ static void route(WiFiClient &c, const std::string &method, const std::string &p
   } else if (path == "/favicon.ico" || path.compare(0, 17, "/apple-touch-icon") == 0) {
     // Icons the browser asks for on its own: none here. Without this they
     // were redirected to the full page, sent again for nothing.
-    writeAll(c, "HTTP/1.1 404 Not Found\r\nCache-Control: max-age=600\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    queueReply(c, "HTTP/1.1 404 Not Found\r\nCache-Control: max-age=600\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   } else if (path == "/" && method == "GET") {
     s_pageServed = true;
     pollScan();
     unsigned long t0 = millis();
-    std::string page = portalPageNetworks(s_nets, s_scanning, s_error);
-    sendPage(c, page);
+    sendPage(c, portalPageNetworks(s_nets, s_scanning, s_error));
     if (!s_pageLogged) {
       s_pageLogged = true;
-      Serial.printf("Portal %lu ms: page served (%u bytes in %lu ms, %lu ms after the phone joined)\n", millis(),
-                    (unsigned)page.size(), millis() - t0, sinceJoined());
+      c.pageT0 = t0 ? t0 : 1;  // logged once the socket has taken all of it (serviceHttp)
     }
   } else if (path == "/status" && method == "GET") {
     sendStatus(c);
@@ -268,7 +286,20 @@ static void closeConn(Conn &k) {
   k.client.stop();
   k.buf.clear();
   k.buf.shrink_to_fit();
+  k.out.clear();
+  k.out.shrink_to_fit();
+  k.outPos = 0;
+  k.replied = false;
+  k.pageT0 = 0;
   k.open = false;
+}
+
+// The network list's timing line, once all of it is with the socket
+static void logPageDone(Conn &k) {
+  if (!k.pageT0 || k.outPos < k.out.size()) return;
+  Serial.printf("Portal %lu ms: page served (%u bytes in %lu ms, %lu ms after the phone joined)\n", millis(),
+                (unsigned)k.out.size(), millis() - k.pageT0, sinceJoined());
+  k.pageT0 = 0;
 }
 
 // Returns true once the buffered request is complete (and handled).
@@ -297,7 +328,7 @@ static bool tryHandle(Conn &k) {
 
   std::string body = k.buf.substr(headEnd + 4, contentLength);
   bool captiveJson = lower.find("application/captive+json") != std::string::npos;
-  route(k.client, method, path, query, body, captiveJson);
+  route(k, method, path, query, body, captiveJson, portalHost(lower));
   return true;
 }
 
@@ -314,10 +345,12 @@ static void serviceHttp(WiFiServer &server) {
       }
     }
     if (slot < 0) {
-      // Full: drop the longest-idle connection to make room
+      // Full: drop the longest-idle connection to make room (one still
+      // sending its reply only if every slot is)
       slot = 0;
       for (int i = 1; i < MAX_CONNS; i++) {
-        if (s_conns[i].lastData < s_conns[slot].lastData) slot = i;
+        const Conn &a = s_conns[i], &b = s_conns[slot];
+        if (a.replied != b.replied ? !a.replied : a.lastData < b.lastData) slot = i;
       }
       closeConn(s_conns[slot]);
     }
@@ -330,6 +363,13 @@ static void serviceHttp(WiFiServer &server) {
 
   for (Conn &k : s_conns) {
     if (!k.open) continue;
+    if (k.replied) {
+      // Answered: pass on more of the reply, close once it's all gone
+      bool done = flushReply(k);
+      logPageDone(k);
+      if (done || millis() - k.replyAt > SEND_LIMIT_MS) closeConn(k);
+      continue;
+    }
     int avail = k.client.available();
     if (avail > 0) {
       char tmp[256];
@@ -341,7 +381,9 @@ static void serviceHttp(WiFiServer &server) {
       }
       k.lastData = millis();
       if (tryHandle(k) || k.buf.size() >= MAX_REQUEST) {
-        closeConn(k);
+        logPageDone(k);
+        // Close now unless part of the reply is still to go
+        if (!k.replied || k.outPos >= k.out.size()) closeConn(k);
         continue;
       }
     }

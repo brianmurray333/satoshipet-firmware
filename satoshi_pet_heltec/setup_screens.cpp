@@ -3,6 +3,7 @@
 #include <math.h>
 #include <esp_sleep.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <driver/gpio.h>
 #include "qrcodegen.h"
 #include "hold_press.h"
@@ -243,7 +244,7 @@ void drawPairingQrScreen(SSD1306Wire &d, const String &code) {
 bool setupSleepNotice(SSD1306Wire &d) {
   holdPressSwallow();
   for (unsigned long st = millis(); millis() - st < 3000;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long t = millis() - st;
     d.clear();
@@ -352,7 +353,7 @@ void runSetupWelcome(SSD1306Wire &d) {
   unsigned long shownAt = millis(), lastInput = millis(), drawnAt = 0;
   holdPressSwallow();
   while (true) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long now = millis();
     if (now - lastInput > SETUP_SLEEP_MS) {
@@ -429,7 +430,7 @@ void playHatchAnimation(SSD1306Wire &d) {
   static const ToneNote POP[] = {{784, 70}, {1047, 70}, {1568, 160}};
   int lastCrack = 0;
   for (unsigned long st = millis(), t = 0; (t = millis() - st) < 2800; delay(30)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     int crack = min(3, (int)(t / 500));
     if (crack != lastCrack && t < 2000) {
@@ -452,7 +453,7 @@ void showUnpairedNotice(SSD1306Wire &d) {
   static const ToneNote SAD[] = {{659, 160}, {523, 260}};
   soundPlay(SAD, 2);
   for (unsigned long st = millis(), t = 0; (t = millis() - st) < 4500; delay(30)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     d.clear();
     drawSetupEgg(d, 20, 32, 13, ((t / 1400) % 2) ? 0.1f * sinf(t / 120.0f) : 0, 0, 0);

@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <stddef.h>
 #include <string.h>
 #include "config.h"
@@ -615,7 +616,7 @@ int getPendingSpendCount() {
 }
 
 void clearSyncedSpends() {
-  esp_task_wdt_reset();
+  feedWatchdog();
   soundUpdate();  // keep a playing chirp advancing during sync
   if (spendState.hdr.count > MAX_PENDING_SPENDS) spendState.hdr.count = MAX_PENDING_SPENDS;
 
@@ -632,7 +633,7 @@ void clearSyncedSpends() {
 
   if (removed > 0) {
     Serial.printf("Economy: cleared %d synced spends\n", removed);
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();  // keep a playing chirp advancing during sync
     persistEconomy(true, false);
   }

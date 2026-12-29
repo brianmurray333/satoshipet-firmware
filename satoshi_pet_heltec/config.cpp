@@ -16,6 +16,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <esp_random.h>
 #include <time.h>
 
@@ -803,7 +804,7 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
 static bool requestConfig(HTTPClient& http, const String& path) {
   if (requestConfigOnce(http, path)) return true;
   if (lastHttpCode >= 0 || WiFi.status() != WL_CONNECTED) return false;
-  esp_task_wdt_reset();
+  feedWatchdog();
   Serial.println(F("Retrying config request on a new connection"));
   return requestConfigOnce(http, path);
 }
@@ -1134,7 +1135,7 @@ bool fetchGanamosConfig() {
   }
   if (!ok && pairingCode.length() > 0 &&
       (!haveDeviceId || (lastHttpCode == 404 && !isPaired))) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     ok = requestConfig(http, "/api/device/config?pairingCode=" + pairingCode);
   }
   if (!ok) {

@@ -8,6 +8,7 @@
 #include "economy.h"
 #include "pb_cues.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include <HTTPClient.h>
@@ -177,7 +178,7 @@ static void pbWait(unsigned long ms) {
   unsigned long start = millis();
   while (millis() - start < ms) {
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(5);
   }
 }
@@ -469,7 +470,7 @@ static bool pbWaitWatch(PbInput &input, unsigned long ms) {
   while (millis() - start < ms) {
     if (pbInputPressed(input, millis())) pressed = true;
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(5);
   }
   return pressed;
@@ -511,7 +512,7 @@ static bool pbWaitFreshPress(unsigned long timeoutMs, void (*frame)(SSD1306Wire 
     long step = (long)(t / 50);
     if (step != lastStep) { lastStep = step; frame(display, t); }
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(5);
   }
   return false;
@@ -607,7 +608,7 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
       if (!down) armed = true;
       else if (armed && t > 400) break;  // skip to the Ready screen
       long step = (long)(t / 40);
-      if (step == lastStep) { soundUpdate(); esp_task_wdt_reset(); delay(5); continue; }
+      if (step == lastStep) { soundUpdate(); feedWatchdog(); delay(5); continue; }
       lastStep = step;
       if (t < PAGE_A) {
         display.clear();
@@ -641,7 +642,7 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
         display.display();
       }
       soundUpdate();
-      esp_task_wdt_reset();
+      feedWatchdog();
       delay(5);
     }
   }
@@ -655,7 +656,7 @@ static bool pbPracticeIntro(SSD1306Wire &display, bool showDemo) {
   display.display();
   playCountdownGo();
   unsigned long goAt = millis();
-  while (millis() - goAt < 600) { soundUpdate(); esp_task_wdt_reset(); delay(5); }
+  while (millis() - goAt < 600) { soundUpdate(); feedWatchdog(); delay(5); }
   return true;
 }
 
@@ -725,7 +726,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
   }
 
   while (pbRawButtonDown()) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(10);
   }
   pbInputInit(input);
@@ -804,7 +805,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
       }
       if (pressCount > requiredPresses) break;
       soundUpdate();
-      esp_task_wdt_reset();
+      feedWatchdog();
       delay(5);
     }
 
@@ -823,7 +824,7 @@ static int pbPracticeRally(SSD1306Wire &display, int &streakOut, bool showDemo, 
   pbWait(900);
   soundStop();
   while (pbRawButtonDown()) {  // don't carry a held press into the result screens
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(10);
   }
   streakOut = streak;
@@ -1007,7 +1008,7 @@ int handlePickleballRoomMatch(SSD1306Wire &display, const PbRosterEntry *roster,
 
   while (gameRunning) {
     unsigned long now = millis();
-    esp_task_wdt_reset(); // Feed watchdog
+    feedWatchdog(); // Feed watchdog
     soundUpdate();
 
     // --- Apply ESP-NOW packets queued by the WiFi-task callback ---

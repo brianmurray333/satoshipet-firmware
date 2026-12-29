@@ -98,7 +98,7 @@ assert 'runGamesMenu(-1);' in ino
 run = block(rd, 'int runRankDropNotice(SSD1306Wire &d, const RankDropNotice &n, bool &pressed)')
 assert 'rankDropPrepare(*v, n, n.game >= 0 && gameReleased((uint8_t)n.game));' in run
 assert 'if (e == PRESS_HOLD && v->playable) open = v->n.game;' in run and 'break;' in run
-assert 'esp_task_wdt_reset();' in run and 'digitalWrite(RGB_LED' in run and 'soundPlay(RD_TUNE' in run
+assert 'feedWatchdog();' in run and 'digitalWrite(RGB_LED' in run and 'soundPlay(RD_TUNE' in run
 assert 'soundPlay(RD_TICK' in run and 'delete v;' in run
 # Every sound keeps soundPlay's quiet-hours rule (no third argument): silent at night
 plays = re.findall(r'soundPlay\(([^;]*)\);', rd)

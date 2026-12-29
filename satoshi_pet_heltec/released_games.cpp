@@ -3,6 +3,7 @@
 #include "released_games.h"
 #include <Preferences.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <math.h>
 #include "config.h"
 #include "economy.h"
@@ -153,7 +154,7 @@ void runNewGameAlert(SSD1306Wire &d) {
   soundPlay(NEW_GAME_TUNE, sizeof(NEW_GAME_TUNE) / sizeof(NEW_GAME_TUNE[0]));
   holdPressSwallow();
   for (unsigned long st = millis(); millis() - st < NG_ALERT_MS;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long t = millis() - st;
     digitalWrite(RGB_LED, (t / 250) % 2 ? HIGH : LOW);

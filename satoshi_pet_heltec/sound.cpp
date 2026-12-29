@@ -1,5 +1,6 @@
 #include "sound.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -138,12 +139,11 @@ bool soundBusy() {
 }
 
 void soundFinish() {
-  // Feed the watchdog only if this task is on it (setup and the Wi-Fi
-  // portal run with it off, and resetting then just logs an error)
-  bool onWatchdog = esp_task_wdt_status(NULL) == ESP_OK;
+  // (feedWatchdog: only if this task is on it; setup and the Wi-Fi portal
+  // run with it off)
   while (s_active) {
     soundUpdate();
-    if (onWatchdog) esp_task_wdt_reset();
+    feedWatchdog();
     delay(2);
   }
 }

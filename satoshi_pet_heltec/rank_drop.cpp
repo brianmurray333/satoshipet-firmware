@@ -3,6 +3,7 @@
 
 #include "rank_drop.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <math.h>
 #include <new>
 #include "config.h"
@@ -426,7 +427,7 @@ int runRankDropNotice(SSD1306Wire &d, const RankDropNotice &n, bool &pressed) {
   soundPlay(RD_TUNE, sizeof(RD_TUNE) / sizeof(RD_TUNE[0]));   // muted in quiet hours
   holdPressSwallow();
   for (unsigned long st = millis(); millis() - st < len;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long t = millis() - st;
     digitalWrite(RGB_LED, (t / 250) % 2 ? HIGH : LOW);   // blinks like the other notices

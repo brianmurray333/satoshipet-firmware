@@ -31,6 +31,7 @@
 #include "screen_orientation.h"
   #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
+  #include "watchdog.h"
   #include <esp_idf_version.h>
   #include <esp_sleep.h>
   #include <esp_system.h>  // esp_reset_reason()
@@ -934,7 +935,7 @@
       wifiService();
       if (wifiReady()) return true;
       if (!wifiConnecting) return false;
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       delay(50);
     }
@@ -1057,7 +1058,7 @@
         return back ? LIST_BACK : selected;
       }
       holdPressDrawBar(display);
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       delay(20);
     }
@@ -1598,7 +1599,7 @@
     const char *why = "plugged in";
     holdPressSwallow();
     while (true) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       unsigned long now = millis();
       if (now - lastRead >= 2000) {
@@ -2277,7 +2278,7 @@ void runShopMenu() {
   renderFoodSelectionMenu(display, selectedFood, 0);
 
   while (inFoodMenu) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     unsigned long now = millis();
 
     if (now - lastFoodCycle > 30000) { // 30 seconds timeout (was 10)
@@ -2498,7 +2499,7 @@ void runGamesMenu(int jumpTo) {
 }
 
   void loop() {
-    esp_task_wdt_reset();  // Feed watchdog at start of every loop iteration
+    feedWatchdog();  // Feed watchdog at start of every loop iteration
     serialCommands();
     soundUpdate();
     serviceNewJobQueue();  // announce queued jobs one at a time
@@ -3386,11 +3387,11 @@ void runGamesMenu(int jumpTo) {
       esp_sleep_enable_timer_wakeup((uint64_t)sleepMs * 1000ULL);
       // An intentional sleep can exceed the 15 s task-watchdog timeout:
       // unsubscribe for its duration and re-subscribe on wake.
-      esp_task_wdt_reset();
+      feedWatchdog();
       esp_task_wdt_delete(NULL);
       esp_light_sleep_start();
       esp_task_wdt_add(NULL);
-      esp_task_wdt_reset();
+      feedWatchdog();
     } else {
       delay(10);
     }
@@ -3475,7 +3476,7 @@ void runGamesMenu(int jumpTo) {
     renderFactoryResetPrompt(selectedOption);
 
     while (millis() - lastInteraction < timeoutMs) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       bool prgState, externalState;
       readButtons(prgState, externalState);

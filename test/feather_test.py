@@ -86,7 +86,7 @@ assert 'upgradeNoticeMayShow(g)' in svc and 'referralAlertWaiting(r)' in svc and
 assert svc.index('featherAlertShown();') < svc.index('newJobIsFeather = true;')
 assert 'newJobDuration = FEATHER_ALERT_MS;' in svc and 'wakeForNotification();' in svc
 render = block(pet, 'static void renderFeatherNotice(SSD1306Wire &display) {')
-assert 'esp_task_wdt_reset();' in render
+assert 'feedWatchdog();' in render
 assert 'drawPetInBox(display, -2, ANIM_DEFAULT, frame, ganamosConfig.wearing, lift, cx, cy, -1, 0);' in render
 for words in ['"Top"', '"earner!"', '"Top earner!"', '"A feather"', '"in your cap!"']:
     assert words in render, words

@@ -5,6 +5,7 @@
 
 #include "versus.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include "hold_press.h"
 #include "sound.h"
 #include "ui_bits.h"
@@ -202,7 +203,7 @@ void runVersusScreen(SSD1306Wire &d, const VsPlayer *players, int count) {
     bool thumped = false;
     unsigned long st = millis();
     while (true) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       unsigned long t = millis() - st;
       if (t >= VS_DUR) break;

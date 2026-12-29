@@ -4,6 +4,7 @@
 
 #include "stickers.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include "hold_press.h"
 #include "menu_icons.h"
 #include "sound.h"
@@ -162,7 +163,7 @@ int runStickerPicker(SSD1306Wire &d) {
   int sel = 0;
   unsigned long lastInput = millis(), shownAt = millis(), drawnAt = 0;
   while (millis() - lastInput < 30000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (holdPressActive()) lastInput = millis();

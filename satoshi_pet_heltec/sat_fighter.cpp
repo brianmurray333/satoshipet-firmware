@@ -14,6 +14,7 @@
 
 #include "new_games.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <esp_random.h>
 #include <new>
 #include "sat_fighter_logic.h"
@@ -291,14 +292,14 @@ static void scoreCard(SSD1306Wire &d, uint32_t points, const String &top, unsign
   d.display();
   bool armed = !anyButtonDown();
   for (unsigned long st = millis(); millis() - st < ms;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     bool down = anyButtonDown();
     if (!down) armed = true;
     else if (armed && millis() - st > 500) break;
     delay(20);
   }
-  while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+  while (anyButtonDown()) { feedWatchdog(); soundUpdate(); delay(10); }
 }
 
 // Plays one match; returns your points
@@ -334,7 +335,7 @@ static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2], const SfCue
     }
     int steps = (now - lastFrame) >= 2 * SF_FRAME_MS ? 2 : 1;
     lastFrame = now;
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
 
     for (int k = 0; k < steps; k++) {
@@ -381,7 +382,7 @@ static uint32_t satFighterMatch(SSD1306Wire &d, const SfPic pics[2], const SfCue
   }
 
   while (soundBusy() || anyButtonDown()) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(10);
   }
@@ -420,7 +421,7 @@ static int satFighterRun(SSD1306Wire &d) {
     delete plain;
   }
   for (unsigned long t = millis(); millis() - t < 2000;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(20);
   }
