@@ -30,6 +30,7 @@ void VextON(){powered=1;} void VextOFF(){powered=0;}
 void digitalWrite(int,int v){led=v;}
 void setOLEDContrast(int){}
 struct {void init(){}} display;
+template <class D> void applyScreenOrientation(D &){}  // the flip after init (0.1.35)
 struct Radio {bool off=false; void disconnect(bool){off=true;} void mode(int){off=true;}} WiFi;
 void wifiRadioOff(){WiFi.disconnect(true);WiFi.mode(WIFI_OFF);}
 '''

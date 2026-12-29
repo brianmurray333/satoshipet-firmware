@@ -28,6 +28,7 @@
 #include "released_games.h"
 #include "pb_cues.h"
 #include "new_games.h"
+#include "screen_orientation.h"
   #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include <esp_idf_version.h>
@@ -263,6 +264,7 @@
       VextON();
       delay(100);
       display.init();
+      applyScreenOrientation(display);
     }
     isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
     setOLEDContrast(NORMAL_BRIGHTNESS);
@@ -1198,6 +1200,7 @@
       VextON();
       delay(100);
       display.init();
+      applyScreenOrientation(display);
     }
     
     // Disconnect from any existing connection
@@ -1353,6 +1356,7 @@
       VextON();
       delay(50);
       display.init();
+      applyScreenOrientation(display);
     }
     setOLEDContrast(NORMAL_BRIGHTNESS);
     display.clear();
@@ -1502,6 +1506,7 @@
       VextON();
       delay(100);
       display.init();
+      applyScreenOrientation(display);
       setOLEDContrast(NORMAL_BRIGHTNESS);
     }
     pinMode(BUTTON_PIN_PRG, INPUT_PULLUP);
@@ -1533,14 +1538,14 @@
           if (quiet) {
             sleepUntilCharged(v, false);  // shows the empty screen briefly, then sleeps
           }
-          if (!screenOn) { VextON(); delay(50); display.init(); }
+          if (!screenOn) { VextON(); delay(50); display.init(); applyScreenOrientation(display); }
           sleepUntilCharged(v, true);  // doesn't return
         }
       }
       bool pressed = digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
       if (pressed) {
         shownAt = now;
-        if (!screenOn) { VextON(); delay(50); display.init(); screenOn = true; }
+        if (!screenOn) { VextON(); delay(50); display.init(); applyScreenOrientation(display); screenOn = true; }
       }
       if (screenOn && now - shownAt >= 60000) {
         display.clear();
@@ -1682,11 +1687,13 @@
       pinMode(Vext, OUTPUT);
       digitalWrite(Vext, HIGH);
       display.init();
+      applyScreenOrientation(display);
     } else {
       VextON();
       delay(100);
 
       display.init();
+      applyScreenOrientation(display);
       setOLEDContrast(NORMAL_BRIGHTNESS);  // Setup and pairing screens at full brightness
     #ifdef DEBUG_LOGGING
       Serial.println(F("Display initialized"));
@@ -1735,6 +1742,7 @@
         VextON();
         delay(100);
         display.init();
+        applyScreenOrientation(display);
         setOLEDContrast(NORMAL_BRIGHTNESS);
       }
       // The buttons work from here on (the welcome and the setup screens)
@@ -2036,6 +2044,7 @@
             VextON();
             delay(100);
             display.init();
+            applyScreenOrientation(display);
           }
           isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
           radioCleanup.wasSleeping = false;
@@ -2744,6 +2753,7 @@ void runGamesMenu(int jumpTo) {
             VextON();
             delay(100);
             display.init();
+            applyScreenOrientation(display);
             isDisplayOff = false;
           }
           playHatchAnimation(display);
@@ -3105,6 +3115,7 @@ void runGamesMenu(int jumpTo) {
           VextON();
           delay(100);
           display.init();
+          applyScreenOrientation(display);
           display.setFont(ArialMT_Plain_10);
           display.setTextAlignment(TEXT_ALIGN_LEFT);
           
