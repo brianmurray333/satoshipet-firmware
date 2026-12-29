@@ -10,6 +10,7 @@
 #include "referral_logic.h"
 #include "rank_drop_logic.h"
 #include "pb_cues.h"
+#include "screen_orientation.h"
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
@@ -823,7 +824,8 @@ static void configFilter(JsonDocument &filter) {
     "newJobTitle", "newJobReward", "newJobs", "timezone", "tz", "gameSecretAccepted", "openRooms", "openJobCount", "shopNew",
     // Read below too: a field missing here is dropped before parsing
     "quietStartHour", "quietEndHour", "gameLimitMin", "gameBonusMin", "gameSecondsToday", "overnightJobs", "credits", "creditsCursor", "firmware", "foodCosts", "jobHappiness",
-    "releasedGames", "referralCount", "referral", "feather", "featherAward", "bests", "rankDrop"
+    "releasedGames", "referralCount", "referral", "feather", "featherAward", "bests", "rankDrop",
+    "buttonRight"
   };
   for (const char* field : fields) {
     f[field] = true;
@@ -925,6 +927,18 @@ static bool applyConfigDoc(JsonDocument &doc) {
     assignIfChanged(ganamosConfig.shopNew, config["shopNew"]);
     extern void shopNewArrived(const String &id);
     if (ganamosConfig.shopNew.length() && ganamosConfig.shopNew != was) shopNewArrived(ganamosConfig.shopNew);
+  }
+  // "Button on the right" (right-handed case): the screen flipped 180
+  // degrees. Only a real boolean counts; left out (older servers) or the
+  // wrong type keeps what's stored. Applied at once when it changes.
+  {
+    JsonVariantConst b = config["buttonRight"];
+    ScreenFlipField f = b.isNull() ? SF_MISSING : !b.is<bool>() ? SF_OTHER : b.as<bool>() ? SF_TRUE : SF_FALSE;
+    if (screenFlipSet(screenFlipFromField(f, screenFlipped()))) {
+      extern SSD1306Wire display;
+      applyScreenOrientation(display);
+      Serial.printf("Button on the right: %s\n", screenFlipped() ? "on (screen flipped)" : "off");
+    }
   }
   // Referrals: the number on the rosette (always sent by servers that have
   // them, 0 for none), and "Friend joined!" while rewards are unseen

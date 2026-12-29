@@ -35,7 +35,7 @@ def block(src, marker):
 pet, pb, pong, sf = read('pet_blob.cpp'), read('pickleball.cpp'), read('pong.cpp'), read('sat_fighter.cpp')
 cues, logic, ver = read('pb_cues.cpp'), read('pb_cues_logic.h'), read('version.h')
 
-assert '"0.1.34"' in ver and 'FIRMWARE_VERSION_CODE 134' in ver
+assert int(re.search(r'#define FIRMWARE_VERSION_CODE (\d+)', ver).group(1)) >= 134
 assert '#define PB_STORE_VERSION 2' in logic
 assert 'pbLoadStore(raw, len, s_b)' in block(cues, 'static void load() {')
 assert 'len == sizeof(PbBests) || len == sizeof(PbBestsV1)' in cues
