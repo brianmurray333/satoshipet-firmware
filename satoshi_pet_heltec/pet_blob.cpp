@@ -3824,13 +3824,19 @@ static int flappyRun(SSD1306Wire &display) {
   
     // Ready screen (non-blocking release; don’t hold PRG to auto-flap)
   display.clear();
-  display.setFont(ArialMT_Plain_16);
-  display.setTextAlignment(TEXT_ALIGN_CENTER);
-  display.drawString(64, 20, "Ready?");
-  display.setFont(ArialMT_Plain_10);
-  display.drawString(64, 40, "Press to flap!");
-  // "Your best: 24" above it on a run with cues (a little longer to read it)
-  bool cueShown = pbCueDrawLine(display, 0, PB_PAUSE_READY, 4);
+  bool cueShown;
+  if (pbTargetDraw(display, "Press to flap!", true)) {
+    // A top score to aim for (pb_cues.h), as long as the "Your best" line
+    cueShown = true;
+  } else {
+    display.setFont(ArialMT_Plain_16);
+    display.setTextAlignment(TEXT_ALIGN_CENTER);
+    display.drawString(64, 20, "Ready?");
+    display.setFont(ArialMT_Plain_10);
+    display.drawString(64, 40, "Press to flap!");
+    // "Your best: 24" above it on a run with cues (a little longer to read it)
+    cueShown = pbCueDrawLine(display, 0, PB_PAUSE_READY, 4);
+  }
   display.display();
   delay(cueShown ? 1400 : 800);
 
@@ -4116,6 +4122,8 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   debounceInit(bExt, BUTTON_PIN_EXTERNAL);
   debounceInit(bPrg, BUTTON_PIN_PRG);
 
+  // A top score to aim for first (pb_cues.h; a press skips it), then the tips
+  pbTargetCard(display, "Get ready...");
   display.clear();
   display.setTextAlignment(TEXT_ALIGN_CENTER);
   display.setFont(ArialMT_Plain_16);
@@ -4123,7 +4131,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   display.setFont(ArialMT_Plain_10);
   display.drawString(64, 26, "Tap to turn around");
   display.drawString(64, 39, "Catch sats, dodge skulls");
-  pbCueDrawLine(display, 0, PB_PAUSE_READY, 52);
+  if (!pbTargetDrawTipsLine(display, 52)) pbCueDrawLine(display, 0, PB_PAUSE_READY, 52);
   display.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
     esp_task_wdt_reset();

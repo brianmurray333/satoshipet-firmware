@@ -2,11 +2,13 @@
 
 #include "pb_cues.h"
 #include <Preferences.h>
+#include <esp_task_wdt.h>
 #include "pet_blob.h"
 #include "sound.h"
 #include "ui_bits.h"
 
 extern uint8_t gameDifficulty();
+extern bool anyButtonDown();
 
 // ---- the data: RAM copy of what's in flash ----
 static const char *NVS_NS = "sp-bests";
@@ -20,13 +22,12 @@ static void load() {
   pbClear(s_b);
   Preferences p;
   if (p.begin(NVS_NS, true)) {
-    PbBests got;
-    if (p.getBytesLength(NVS_KEY) == sizeof(got) && p.getBytes(NVS_KEY, &got, sizeof(got)) == sizeof(got) &&
-        got.version == PB_STORE_VERSION) {
-      s_b = got;
-      // Names were stored with their NUL; make sure of it
-      for (auto &g : s_b.g)
-        for (auto &r : g.rung) r.name[PB_NAME_BYTES - 1] = 0;
+    // This version's layout, or 0.1.31-0.1.33's (no tops yet): kept either way
+    size_t len = p.getBytesLength(NVS_KEY);
+    if (len == sizeof(PbBests) || len == sizeof(PbBestsV1)) {
+      uint8_t *raw = (uint8_t *)malloc(len);
+      if (raw && p.getBytes(NVS_KEY, raw, len) == len) pbLoadStore(raw, len, s_b);
+      free(raw);
     }
     p.end();
   }
@@ -105,6 +106,8 @@ struct PbRun {
   bool flash = false;        // invert the next frame
   bool led = false;
   uint8_t newBestPause = 0;  // the pause that showed "NEW BEST!"
+  bool target = false;       // a leaderboard run outside Easy: may get the target card
+  uint8_t targetGame = 0;
 };
 static PbRun s_run;
 
@@ -118,6 +121,9 @@ void pbCueBegin(uint8_t game) {
   load();
   s_run = PbRun();
   if (game >= PB_GAME_COUNT) return;
+  // The target card wants a top score, not a best of the pet's own
+  s_run.target = pbTargetFor(game, gameDifficulty(), s_b.g[game]) != PB_TARGET_NONE;
+  s_run.targetGame = game;
   int32_t pb = s_b.g[game].pb;
   if (!pbCuesAllowed(game, gameDifficulty(), pb)) return;
   s_run.on = true;
@@ -239,5 +245,85 @@ bool pbCueDrawLine(SSD1306Wire &d, int score, uint8_t pause, int y, int maxW) {
   d.setFont(ArialMT_Plain_10);
   d.setTextAlignment(TEXT_ALIGN_CENTER);
   d.drawString(64, y, line);
+  return true;
+}
+
+// ---- the target card (0.1.34) ----
+
+uint8_t pbTargetState() {
+  if (!s_run.target) return PB_TARGET_NONE;
+  return pbTargetFor(s_run.targetGame, gameDifficulty(), s_b.g[s_run.targetGame]);
+}
+
+// The heading's crown: 11 x 6, a bigger cut of crownBits' shape
+static void crownHeading(SSD1306Wire &d, int x, int y) {
+  static const char *const ROWS[6] = {"#....#....#", "##..###..##", "###.###.###",
+                                      "###########", "###########", "###########"};
+  for (int r = 0; r < 6; r++)
+    for (int c = 0; c < 11; c++)
+      if (ROWS[r][c] == '#') d.setPixel(x + c, y + r);
+}
+
+bool pbTargetDraw(SSD1306Wire &d, const char *prompt, bool promptOn) {
+  uint8_t state = pbTargetState();
+  if (state == PB_TARGET_NONE) return false;
+  d.setFont(ArialMT_Plain_10);
+  PbTargetText t;
+  pbTargetText(state, s_b.g[s_run.targetGame], 128 - 16,
+               [&](const char *s) { return (int)d.getStringWidth(String(s)); }, t);
+  // Crown + heading, centred together: crown 11 px, a 4 px gap
+  int w = 11 + 4 + (int)d.getStringWidth(String(t.heading));
+  int x = 64 - w / 2;
+  crownHeading(d, x, 3);
+  d.setTextAlignment(TEXT_ALIGN_LEFT);
+  d.drawString(x + 15, 0, t.heading);
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.setFont(ArialMT_Plain_24);
+  // A number too wide for Arial 24 (past about 9 digits) drops to 16
+  if (d.getStringWidth(String(t.big)) > 128) {
+    d.setFont(ArialMT_Plain_16);
+    d.drawString(64, 13, t.big);
+  } else {
+    d.drawString(64, 9, t.big);
+  }
+  d.setFont(ArialMT_Plain_10);
+  d.drawString(64, 38, uiFitWithDots(d, String(t.sub), 128));
+  if (promptOn && prompt) d.drawString(64, 51, prompt);
+  return true;
+}
+
+bool pbTargetCard(SSD1306Wire &d, const char *prompt, unsigned long showMs) {
+  if (pbTargetState() == PB_TARGET_NONE) return false;
+  PbCardTimer c;
+  pbCardStart(c, anyButtonDown());
+  unsigned long start = millis();
+  long lastStep = -1;
+  for (;;) {
+    unsigned long t = millis() - start;
+    if (pbCardDone(c, t, anyButtonDown(), showMs)) break;
+    long step = (long)(t / 50);
+    if (step != lastStep) {
+      lastStep = step;
+      d.clear();
+      pbTargetDraw(d, prompt, true);
+      d.display();
+    }
+    esp_task_wdt_reset();
+    soundUpdate();
+    delay(10);
+  }
+  return true;
+}
+
+bool pbTargetDrawTipsLine(SSD1306Wire &d, int y) {
+  uint8_t state = pbTargetState();
+  if (state == PB_TARGET_NONE) return false;
+  char line[48];
+  pbTargetTipsLine(state, s_b.g[s_run.targetGame], line, sizeof(line));
+  if (!line[0]) return false;
+  d.setFont(ArialMT_Plain_10);
+  String text = uiFitWithDots(d, String(line), 124);
+  d.setTextAlignment(TEXT_ALIGN_CENTER);
+  d.drawString(64, y, text);
   return true;
 }
