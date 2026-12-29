@@ -938,6 +938,12 @@ static bool applyConfigDoc(JsonDocument &doc) {
     if (screenFlipSet(screenFlipFromField(f, screenFlipped()))) {
       extern SSD1306Wire display;
       applyScreenOrientation(display);
+      // The chip's segment remap only applies to data written after it, and
+      // the library sends only the parts of a frame that changed: without a
+      // full rewrite, unchanged columns stay in the old orientation (cut-off
+      // scraps at one edge until the next wake). resetDisplay() blanks the
+      // screen and rewrites all of it; the next frame draws on top.
+      display.resetDisplay();
       Serial.printf("Button on the right: %s\n", screenFlipped() ? "on (screen flipped)" : "off");
     }
   }

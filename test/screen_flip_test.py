@@ -240,3 +240,15 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         print('ArduinoJson not found: the real-JSON check was skipped')
 print(f'screen_flip_test: ok ({sites} init sites)')
+
+
+# A live change (from a check-in) must rewrite the whole screen: the chip's
+# segment remap only applies to data written after it, and the library sends
+# only changed parts of a frame, so unchanged columns would stay in the old
+# orientation until the next wake.
+_cfg = (root / 'config.cpp').read_text()
+_i = _cfg.index('if (screenFlipSet(')
+_blk = _cfg[_i:_i + 900]
+assert _blk.index('applyScreenOrientation(display);') < _blk.index('display.resetDisplay();'), \
+    'a live flip must call display.resetDisplay() after applyScreenOrientation'
+print('live flip rewrites the whole screen: ok')
