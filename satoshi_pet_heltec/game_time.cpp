@@ -2,6 +2,7 @@
 #include <Preferences.h>
 #include <time.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include "config.h"
 #include <ArduinoJson.h>
 #include "hold_press.h"
@@ -167,7 +168,7 @@ static void message(SSD1306Wire &d, const char *title, const char *l1, const cha
   holdPressSwallow();
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     d.clear();
     d.setTextAlignment(TEXT_ALIGN_CENTER);
@@ -190,7 +191,7 @@ static void moonMessage(SSD1306Wire &d, const char *title, const char *l1, const
   holdPressSwallow();
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long t = millis() - start;
     d.clear();

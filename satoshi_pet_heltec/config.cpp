@@ -16,6 +16,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <esp_random.h>
 #include <time.h>
 
@@ -803,7 +804,7 @@ static bool requestConfigOnce(HTTPClient& http, const String& path) {
 static bool requestConfig(HTTPClient& http, const String& path) {
   if (requestConfigOnce(http, path)) return true;
   if (lastHttpCode >= 0 || WiFi.status() != WL_CONNECTED) return false;
-  esp_task_wdt_reset();
+  feedWatchdog();
   Serial.println(F("Retrying config request on a new connection"));
   return requestConfigOnce(http, path);
 }
@@ -937,6 +938,12 @@ static bool applyConfigDoc(JsonDocument &doc) {
     if (screenFlipSet(screenFlipFromField(f, screenFlipped()))) {
       extern SSD1306Wire display;
       applyScreenOrientation(display);
+      // The chip's segment remap only applies to data written after it, and
+      // the library sends only the parts of a frame that changed: without a
+      // full rewrite, unchanged columns stay in the old orientation (cut-off
+      // scraps at one edge until the next wake). resetDisplay() blanks the
+      // screen and rewrites all of it; the next frame draws on top.
+      display.resetDisplay();
       Serial.printf("Button on the right: %s\n", screenFlipped() ? "on (screen flipped)" : "off");
     }
   }
@@ -1134,7 +1141,7 @@ bool fetchGanamosConfig() {
   }
   if (!ok && pairingCode.length() > 0 &&
       (!haveDeviceId || (lastHttpCode == 404 && !isPaired))) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     ok = requestConfig(http, "/api/device/config?pairingCode=" + pairingCode);
   }
   if (!ok) {

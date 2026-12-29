@@ -90,10 +90,12 @@ int main() {
 # icons get a quick 404 instead of the page again; the captive portal API
 # (DHCP option 114) gets its JSON; several connections at once fit
 portal = (root / 'setup_portal.cpp').read_text()
+# The probe list lives in portal_logic.h (0.1.36; unit tests: portal_speed_test.py)
+portal_logic = (root / 'portal_logic.h').read_text()
 for probe in ['"/hotspot-detect.html"', '"/generate_204"', '"/gen_204"', '"/connecttest.txt"', '"/ncsi.txt"']:
-    assert probe in portal, probe
-assert '} else if (isProbe(path)) {\n    sendRedirectHome(c);' in portal
-assert portal.index('isProbe(path)') < portal.index('path == "/" && method == "GET"')
+    assert probe in portal_logic, probe
+assert '} else if (portalIsProbe(path)) {\n    sendRedirectHome(c);' in portal
+assert portal.index('portalIsProbe(path)') < portal.index('path == "/" && method == "GET"')
 assert '"/favicon.ico"' in portal and '404 Not Found' in portal
 assert 'application/captive+json' in portal and 'user-portal-url' in portal
 assert 'WiFiServer server(80, LISTEN_QUEUE);' in portal and 'static const int MAX_CONNS = 10;' in portal

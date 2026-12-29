@@ -2,6 +2,7 @@
 #include "sound.h"
 #include "pb_cues_logic.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 
 extern bool anyButtonDown();
 
@@ -139,7 +140,7 @@ void uiAnimate(SSD1306Wire &d, unsigned long ms, void (*frame)(SSD1306Wire &, un
     bool down = anyButtonDown();
     if (!down) armed = true;
     else if (armed && t >= minMs) {
-      while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+      while (anyButtonDown()) { feedWatchdog(); soundUpdate(); delay(10); }
       break;
     }
     long step = (long)(t / 40);
@@ -148,7 +149,7 @@ void uiAnimate(SSD1306Wire &d, unsigned long ms, void (*frame)(SSD1306Wire &, un
       frame(d, t, ctx);
     }
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(5);
   }
 }

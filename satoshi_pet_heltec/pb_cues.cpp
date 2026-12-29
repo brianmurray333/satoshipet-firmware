@@ -3,6 +3,7 @@
 #include "pb_cues.h"
 #include <Preferences.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include "pet_blob.h"
 #include "sound.h"
 #include "ui_bits.h"
@@ -308,7 +309,7 @@ bool pbTargetCard(SSD1306Wire &d, const char *prompt, unsigned long showMs) {
       pbTargetDraw(d, prompt, true);
       d.display();
     }
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(10);
   }

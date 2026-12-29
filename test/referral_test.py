@@ -59,7 +59,7 @@ assert 'referralAlertWaiting(waitingReferral)' in block(pet, 'bool newGameAlertA
 loop = block(ino, '  void loop() {')
 assert loop.index('serviceUpgradeNotice(') < loop.index('serviceReferralNotice(') < loop.index('shopAlertPending()')
 render = block(pet, 'static void renderReferralNotice(SSD1306Wire &display) {')
-assert 'esp_task_wdt_reset();' in render
+assert 'feedWatchdog();' in render
 assert 'drawPetInBox(display, -2 + wiggle, ANIM_DEFAULT, frame, SHOP_AMBASSADOR_ID, 0, cx, cy, count);' in render
 
 # The shop: never sold, listed to wear once owned, the number wherever it's worn

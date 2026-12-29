@@ -15,6 +15,7 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 
 // Defined in satoshi_pet_heltec.ino
 extern bool anyButtonDown();
@@ -449,7 +450,7 @@ static const ToneNote SND_LOSE[]  = {{392, 200}, {0, 60}, {330, 220}, {0, 60}, {
 static void serviceWait(unsigned long ms) {
   unsigned long start = millis();
   while (millis() - start < ms) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     screenRedrawTick();
     delay(10);
@@ -461,7 +462,7 @@ static bool waitOrPress(unsigned long ms) {
   holdPressSwallow();
   unsigned long start = millis();
   while (millis() - start < ms) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     screenRedrawTick();
     if (holdPressUpdate(anyButtonDown()) != PRESS_NONE) return true;
@@ -615,7 +616,7 @@ static bool confirmBet(SSD1306Wire &d, uint16_t bet, int32_t balance) {
   const unsigned long shownAt = millis();
   // The hold that picked the room must end first: only a fresh press can bet
   while (anyButtonDown()) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(10);
   }
@@ -624,7 +625,7 @@ static bool confirmBet(SSD1306Wire &d, uint16_t bet, int32_t balance) {
   unsigned long pressStart = 0;
   bool wasDown = false;
   while (millis() - start < 20000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     bool down = anyButtonDown();
     unsigned long now = millis();
@@ -666,7 +667,7 @@ static int pickBet(SSD1306Wire &d, int32_t balance) {
   unsigned long lastInput = millis(), pickedAt = millis();
   holdPressSwallow();
   while (millis() - lastInput < 30000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     // The amount big, sliding in when it changes; a stack of coins beside it
     // that grows with the bet (a smiley for free)
@@ -787,7 +788,7 @@ static int browseRooms(SSD1306Wire &d, uint8_t game, const RoomListing *rooms, i
   int petFor = -1;
   holdPressSwallow();
   while (millis() - lastInput < 30000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     if (petFor != idx) {
       petFor = idx;
@@ -1123,11 +1124,11 @@ bool roomInviteAsk(SSD1306Wire &d, uint8_t &game, char *roomId, size_t roomIdLen
   view.title = rsFit(d, s_inviteListing.host, 128 - d.getStringWidth(" wants to play!"), ArialMT_Plain_10) +
                " wants to play!";
   soundPlay(SND_TURN, NOTES(SND_TURN), false);
-  while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+  while (anyButtonDown()) { feedWatchdog(); soundUpdate(); delay(10); }
   unsigned long start = millis(), pressStart = 0;
   bool wasDown = false, join = false;
   while (millis() - start < 20000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long now = millis(), t = now - start;
     digitalWrite(RGB_LED, t < 3000 && (t / 250) % 2 ? HIGH : LOW);
@@ -1187,7 +1188,7 @@ static bool confirmLeave(SSD1306Wire &d, const Room &room) {
   String l2 = room.youAreHost ? back : String();
   unsigned long start = millis();
   while (millis() - start < 10000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     drawLeave(d, pet, l1, l2, millis() - start);
     PressEvent ev = holdPressUpdate(anyButtonDown());
@@ -1442,7 +1443,7 @@ static LobbyResult runLobby(SSD1306Wire &d, Room &room) {
   view.lastCount = room.count;
   holdPressSwallow();
   while (true) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     unsigned long now = millis();
     if (room.youAreHost && isStatus(room, "open") && room.count < ROOM_MAX_PLAYERS) beacon.tick(now);
@@ -1566,7 +1567,7 @@ static bool chooseAgain(SSD1306Wire &d, ResultDrawFn draw, ResultView &view) {
   // Out of game time: the game just played counted in full; now only Leave
   if (gameTimeUp()) {
     while (millis() - lastInput < 30000) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       if (holdPressActive()) pressed = true;
       view.pills = !view.pillsTop || roomPillsShown(millis() - view.start, pressed);
@@ -1584,7 +1585,7 @@ static bool chooseAgain(SSD1306Wire &d, ResultDrawFn draw, ResultView &view) {
     return false;
   }
   while (millis() - lastInput < 30000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     if (holdPressActive()) pressed = true;
     view.pills = !view.pillsTop || roomPillsShown(millis() - view.start, pressed);
@@ -1690,7 +1691,7 @@ static int showTurnResults(SSD1306Wire &d, const Room &room, bool &again) {
     ScreenRedraw redraw(d, podiumFrame, &v);
     soundPlay(won || tie ? SND_WIN : SND_LOSE, won || tie ? NOTES(SND_WIN) : NOTES(SND_LOSE), false);
     while (soundBusy()) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       screenRedrawTick();
       delay(2);
@@ -1973,7 +1974,7 @@ static int playTurns(SSD1306Wire &d, Room &room, bool &again) {
   unsigned long secsAt = millis();
   holdPressSwallow();
   while (true) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     if (liveSession.on) liveReceive(room, live);
     // In the background (lastPoll = 0 asks for one now)
@@ -2197,7 +2198,7 @@ static bool linkPetForBets(SSD1306Wire &d) {
   unsigned long lastCheck = millis();
   holdPressSwallow();
   while (millis() - start < 300000UL) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     d.clear();
     d.setFont(ArialMT_Plain_10);

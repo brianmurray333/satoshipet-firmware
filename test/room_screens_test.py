@@ -100,7 +100,7 @@ assert 'roomPetFree(*this);' in screens
 # Animated loops feed the watchdog and the sound
 for fn in ['static void serviceWait(', 'static bool waitOrPress(']:
     b = block(rooms, fn)
-    assert 'esp_task_wdt_reset();' in b and 'soundUpdate();' in b and 'screenRedrawTick();' in b
+    assert 'feedWatchdog();' in b and 'soundUpdate();' in b and 'screenRedrawTick();' in b
 
 # The versus countdown box covers "VS"
 assert 'd.fillRect(44, 18, 40, 28);' in versus and 'fillRect(52, 18, 24, 28)' not in versus

@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -200,7 +201,7 @@ bool netWorkerStopAndWait(unsigned long maxMs, void (*idle)()) {
   unsigned long start = millis();
   while (s_running && millis() - start < maxMs) {
     if (idle) idle();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(10);
   }
   return !s_running;
@@ -242,7 +243,7 @@ bool netRunAndWait(NetRequest &req, unsigned long maxMs, NetIdleFn idle, void *c
     if (submitted) netWorkerPoll(NET_KIND_WAIT);
     if (s_waitDone || t >= maxMs) break;
     if (idle && !idle(ctx, t)) break;  // the caller gave up (e.g. a tap to cancel)
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(10);
   }
   if (!submitted) delete b;

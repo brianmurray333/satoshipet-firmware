@@ -7,6 +7,7 @@
 
 #include "new_games.h"
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include <esp_random.h>
 #include "pong_logic.h"
 #include "pb_cues.h"
@@ -67,7 +68,7 @@ static int pongRun(SSD1306Wire &d) {
   if (!pbTargetDrawTipsLine(d, 52)) pbCueDrawLine(d, 0, PB_PAUSE_READY, 52);
   d.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(20);
   }
@@ -96,7 +97,7 @@ static int pongRun(SSD1306Wire &d) {
     // At most two steps to catch up after a slow frame
     int steps = (now - lastFrame) >= 2 * PONG_FRAME_MS ? 2 : 1;
     lastFrame = now;
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
 
     PongInput in;
@@ -171,7 +172,7 @@ static int pongRun(SSD1306Wire &d) {
   // Let the last sound finish, and don't carry a held press onward
   extern bool anyButtonDown();
   while (soundBusy() || anyButtonDown()) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(10);
   }

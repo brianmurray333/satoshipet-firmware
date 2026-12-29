@@ -8,6 +8,7 @@
 #include "game_rng.h"
 #include <Wire.h>
 #include <esp_task_wdt.h>
+#include "watchdog.h"
 #include "pet_blob.h"
 #include "config.h"
 #include <time.h>
@@ -780,7 +781,7 @@ void renderNewJobNotification(SSD1306Wire &display) {
     renderReferralNotice(display);
     return;
   }
-  esp_task_wdt_reset();
+  feedWatchdog();
   unsigned long now = millis();
   unsigned long t = now - newJobNotificationStart;
 
@@ -1017,7 +1018,7 @@ void renderScreensaver(SSD1306Wire &display, int satoshis) {
 // "Good morning!"; (2) the chest opens, coins fly, "3 new jobs" and the sats
 // they're worth count up; (3) where to find them.
 void renderMorningSummary(SSD1306Wire &display) {
-  esp_task_wdt_reset();
+  feedWatchdog();
   unsigned long t = millis() - morningStart;
   digitalWrite(RGB_LED, t % 800 < 400 ? HIGH : LOW);
   long step = (long)(t / 40);
@@ -1143,7 +1144,7 @@ static String celebrationAmountText(SSD1306Wire &display, long sats) {
 // (the tune starts in triggerCelebration).
 
 void renderCelebration(SSD1306Wire &display) {
-  esp_task_wdt_reset(); // Feed watchdog during celebration animation
+  feedWatchdog(); // Feed watchdog during celebration animation
   unsigned long now = millis();
   unsigned long t = now - celebrationStart;
 
@@ -1284,7 +1285,7 @@ void showPetConnected(SSD1306Wire &display, const String &petName) {
   for (;;) {
     unsigned long t = millis() - start;
     if (t >= PET_CONNECTED_MS) break;
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     digitalWrite(RGB_LED, (t % 400) < 200 ? HIGH : LOW);
 
@@ -1418,7 +1419,7 @@ static void drawWand(SSD1306Wire &d, float tx, float ty, unsigned long t) {
 extern void drawTwinkle(SSD1306Wire &d, int x, int y, int size);   // the .ino's boot twinkle
 
 static void renderUpgradeNotice(SSD1306Wire &display) {
-  esp_task_wdt_reset();
+  feedWatchdog();
   unsigned long t = millis() - newJobNotificationStart;
   digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
 
@@ -1590,7 +1591,7 @@ static ReferralNotice shownReferral;
 static bool referralTicked = false;
 
 static void renderReferralNotice(SSD1306Wire &display) {
-  esp_task_wdt_reset();
+  feedWatchdog();
   unsigned long t = millis() - newJobNotificationStart;
   digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
   long step = (long)(t / 40);   // about 25 frames a second
@@ -1705,7 +1706,7 @@ void serviceReferralNotice(bool screenBusy) {
 static bool featherLanded = false;
 
 static void renderFeatherNotice(SSD1306Wire &display) {
-  esp_task_wdt_reset();
+  feedWatchdog();
   unsigned long t = millis() - newJobNotificationStart;
   digitalWrite(RGB_LED, t % 600 < 300 ? HIGH : LOW);
   long step = (long)(t / 40);   // about 25 frames a second
@@ -2837,7 +2838,7 @@ static void runAskForJobs(SSD1306Wire &display) {
   playMenuSelectToneBlocking();
   soundStop();
   for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     renderDoneSending(display, e, "To your parents");
   }
   String who;
@@ -2851,7 +2852,7 @@ static void runAskForJobs(SSD1306Wire &display) {
     renderDoneFailed(display);
     soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
     for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
     }
   }
@@ -2872,7 +2873,7 @@ static bool runMarkJobDone(SSD1306Wire &display, int jobIndex) {
   renderDoneConfirm(display, cachedJobs[jobIndex], 0);
   unsigned long confirmStart = millis();
   while (millis() - confirmStart < 10000) {  // 10 s without a press = no
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (holdPressActive()) confirmStart = millis();
@@ -2898,11 +2899,11 @@ static bool runMarkJobDone(SSD1306Wire &display, int jobIndex) {
 
   // The plane flies in, then keeps flying round while the server answers
   for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     renderDoneSending(display, e, "To the poster");
   }
   renderDoneSending(display, 720, "To the poster");
-  esp_task_wdt_reset();
+  feedWatchdog();
   Job doneJob = cachedJobs[jobIndex];
   bool success = markJobComplete(doneJob.id, doneSendingIdle, &display);
 
@@ -2910,7 +2911,7 @@ static bool runMarkJobDone(SSD1306Wire &display, int jobIndex) {
   if (success) {
     soundPlay(DONE_TUNE, sizeof(DONE_TUNE) / sizeof(DONE_TUNE[0]));
     for (unsigned long st = millis(), e = 0; (e = millis() - st) < DONE_SUCCESS_MS; delay(30)) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
       renderDoneSuccess(display, doneJob, e);
     }
@@ -2918,7 +2919,7 @@ static bool runMarkJobDone(SSD1306Wire &display, int jobIndex) {
     renderDoneFailed(display);
     soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
     for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
     }
   }
@@ -2960,7 +2961,7 @@ void handleJobsMenu(SSD1306Wire &display) {
   uint32_t listSeen = jobsListVersion;
   unsigned long lastInput = millis(), shownAt = millis(), drawnAt = 0;
   while (millis() - lastInput < 30000) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     // The quiet refresh landed: the cards now show it (same card if it's still there)
     jobsRefreshService(true);
@@ -3423,11 +3424,11 @@ static bool waitOrPress(unsigned long ms, unsigned long minMs = 400) {
     bool down = anyButtonDown();
     if (!down) armed = true;
     else if (armed && millis() - start >= minMs) {
-      while (anyButtonDown()) { esp_task_wdt_reset(); soundUpdate(); delay(10); }
+      while (anyButtonDown()) { feedWatchdog(); soundUpdate(); delay(10); }
       return true;
     }
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(10);
   }
   return false;
@@ -3560,7 +3561,7 @@ static bool playGameOver(SSD1306Wire &display, int score, uint8_t game, const St
       drawGameOverFrame(display, t, score, line);
     }
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(5);
   }
   digitalWrite(RGB_LED, LOW);
@@ -3617,7 +3618,7 @@ static void playCelebration(SSD1306Wire &display, int kind, int score, int rank)
     if (t > 4200) break;
     bool down = anyButtonDown();
     if (!down) armed = true;
-    else if (armed && t > 700) { while (anyButtonDown()) { esp_task_wdt_reset(); delay(10); } break; }
+    else if (armed && t > 700) { while (anyButtonDown()) { feedWatchdog(); delay(10); } break; }
     digitalWrite(RGB_LED, (t / 120) % 2 ? HIGH : LOW);
     long step = (long)(t / 40);
     if (step != lastStep) {
@@ -3670,7 +3671,7 @@ static void playCelebration(SSD1306Wire &display, int kind, int score, int rank)
       display.display();
     }
     soundUpdate();
-    esp_task_wdt_reset();
+    feedWatchdog();
     delay(5);
   }
   digitalWrite(RGB_LED, LOW);
@@ -4028,7 +4029,7 @@ static int flappyRun(SSD1306Wire &display) {
 
     soundUpdate();        // a note left playing must still end
     if (roomTurnScoreHook) roomTurnScoreHook(score);
-    esp_task_wdt_reset(); // Feed watchdog during game loop
+    feedWatchdog(); // Feed watchdog during game loop
     delay(16); // ~60 FPS
   }
   
@@ -4134,7 +4135,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
   if (!pbTargetDrawTipsLine(display, 52)) pbCueDrawLine(display, 0, PB_PAUSE_READY, 52);
   display.display();
   for (unsigned long t = millis(); millis() - t < 1800;) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(20);
   }
@@ -4165,7 +4166,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
       continue;
     }
     lastFrame = now;
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     if (roomTurnScoreHook) roomTurnScoreHook(score);
 
@@ -4299,7 +4300,7 @@ static int satCatcherRun(SSD1306Wire &display, bool sharedCourse) {
 
   // Let the last hit sound finish, and don't carry a held press onward
   while (soundBusy() || anyButtonDownForGame()) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     delay(10);
   }
@@ -4838,7 +4839,7 @@ static PressEvent faintLoop(SSD1306Wire &d, unsigned long ms, void (*draw)(SSD13
   unsigned long st = millis(), drawnAt = 0;
   bool first = true;
   while (millis() - st < ms) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     PressEvent ev = holdPressUpdate(anyButtonDown());
     if (ev != PRESS_NONE) { holdPressSwallow(); return ev; }
@@ -4958,7 +4959,7 @@ static bool revivingIdle(void *ctx, unsigned long t) {
 
 static void faintMessage(SSD1306Wire &d, const char *title, const char *l1, const char *l2) {
   for (unsigned long st = millis(), t = 0; (t = millis() - st) < 2800; delay(40)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     soundUpdate();
     d.clear();
     warnPet(d, ANIM_DIE, 100000, true);
@@ -4981,7 +4982,7 @@ static void askFromFainted(SSD1306Wire &display) {
   playMenuSelectToneBlocking();
   soundStop();
   for (unsigned long st = millis(), e = 0; (e = millis() - st) <= 720; delay(30)) {
-    esp_task_wdt_reset();
+    feedWatchdog();
     renderDoneSending(display, e, "To your parents");
   }
   String who;
@@ -4995,7 +4996,7 @@ static void askFromFainted(SSD1306Wire &display) {
     renderDoneFailed(display);
     soundPlay(DONE_FAIL_TUNE, sizeof(DONE_FAIL_TUNE) / sizeof(DONE_FAIL_TUNE[0]));
     for (unsigned long st = millis(); millis() - st < 2500; delay(30)) {
-      esp_task_wdt_reset();
+      feedWatchdog();
       soundUpdate();
     }
   }
