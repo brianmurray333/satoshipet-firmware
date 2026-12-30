@@ -12,7 +12,6 @@
 #include "sound.h"
 #include "button_handler.h"
 #include "economy.h"  // the game ids
-#include "screen_orientation.h"
 
 extern bool anyButtonDown();
 extern void playButtonChirp();
@@ -290,7 +289,6 @@ void setupSleepUntilPress(SSD1306Wire &d) {
   VextON();
   delay(100);
   d.init();
-  applyScreenOrientation(d);
   d.clear();
   d.display();
   holdPressSwallow();  // the waking press isn't a tap
