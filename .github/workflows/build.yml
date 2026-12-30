@@ -87,3 +87,5 @@ jobs:
         run: python3 test/pb_cues_test.py
       - name: Beat-your-score notice
         run: python3 test/rank_drop_test.py
+      - name: Screen flip removed
+        run: python3 test/screen_flip_removed_test.py

@@ -1,6 +1,7 @@
   #include <Wire.h>
   #include <algorithm>
   #include <Preferences.h>
+  #include <nvs.h>
   #include <WiFi.h>
   #include "HT_SSD1306Wire.h"
   #include <HTTPClient.h>
@@ -28,7 +29,6 @@
 #include "released_games.h"
 #include "pb_cues.h"
 #include "new_games.h"
-#include "screen_orientation.h"
   #include <esp_log.h>
   #include <esp_task_wdt.h>  // Watchdog timer support (framework auto-initializes)
   #include "watchdog.h"
@@ -265,7 +265,6 @@
       VextON();
       delay(100);
       display.init();
-      applyScreenOrientation(display);
     }
     isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
     setOLEDContrast(NORMAL_BRIGHTNESS);
@@ -1201,7 +1200,6 @@
       VextON();
       delay(100);
       display.init();
-      applyScreenOrientation(display);
     }
     
     // Disconnect from any existing connection
@@ -1357,7 +1355,6 @@
       VextON();
       delay(50);
       display.init();
-      applyScreenOrientation(display);
     }
     setOLEDContrast(NORMAL_BRIGHTNESS);
     display.clear();
@@ -1507,7 +1504,6 @@
       VextON();
       delay(100);
       display.init();
-      applyScreenOrientation(display);
       setOLEDContrast(NORMAL_BRIGHTNESS);
     }
     pinMode(BUTTON_PIN_PRG, INPUT_PULLUP);
@@ -1539,14 +1535,14 @@
           if (quiet) {
             sleepUntilCharged(v, false);  // shows the empty screen briefly, then sleeps
           }
-          if (!screenOn) { VextON(); delay(50); display.init(); applyScreenOrientation(display); }
+          if (!screenOn) { VextON(); delay(50); display.init(); }
           sleepUntilCharged(v, true);  // doesn't return
         }
       }
       bool pressed = digitalRead(BUTTON_PIN_PRG) == LOW || digitalRead(BUTTON_PIN_EXTERNAL) == LOW;
       if (pressed) {
         shownAt = now;
-        if (!screenOn) { VextON(); delay(50); display.init(); applyScreenOrientation(display); screenOn = true; }
+        if (!screenOn) { VextON(); delay(50); display.init(); screenOn = true; }
       }
       if (screenOn && now - shownAt >= 60000) {
         display.clear();
@@ -1650,6 +1646,26 @@
     holdPressSwallow();
   }
 
+  // Firmware 0.1.35-0.1.36 had "Button on the right" (the screen flipped 180
+  // degrees for a right-handed case), kept in flash under sp-screen/flip. It
+  // was removed in 0.1.37: nothing sends the flip any more, and display.init()
+  // puts the chip back to the normal orientation, so only the stored setting
+  // is left. Drop it. The namespace only exists on a pet that was flipped at
+  // some point, so this does nothing (and writes nothing) on any other pet,
+  // and nothing once the key is gone. Raw NVS rather than Preferences, which
+  // logs an error for a missing namespace or key.
+  static void dropOldScreenFlip() {
+    nvs_handle_t h;
+    if (nvs_open("sp-screen", NVS_READONLY, &h) != ESP_OK) return;  // never flipped
+    uint8_t v;
+    bool has = nvs_get_u8(h, "flip", &v) == ESP_OK;
+    nvs_close(h);
+    if (!has || nvs_open("sp-screen", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_erase_key(h, "flip") == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+    Serial.println(F("Removed the old screen flip setting"));
+  }
+
   void setup() {
     // 80 MHz is ample for the UI, WiFi and TLS and cuts active current.
     setCpuFrequencyMhz(80);
@@ -1661,6 +1677,7 @@
     Serial.println(F("Satoshi Pet boot, firmware " FIRMWARE_VERSION));
     logResetReason();  // why the last run ended (crash, watchdog, low battery...)
     otaBegin();  // a new firmware that keeps failing goes back to the old one here
+    dropOldScreenFlip();  // the stored "Button on the right" from 0.1.35-0.1.36
 
     // Not enough power for Wi-Fi: an empty cell, or the last run ended in a
     // brown-out (Wi-Fi pulled the cell under the board's limit). Plugged in,
@@ -1688,13 +1705,11 @@
       pinMode(Vext, OUTPUT);
       digitalWrite(Vext, HIGH);
       display.init();
-      applyScreenOrientation(display);
     } else {
       VextON();
       delay(100);
 
       display.init();
-      applyScreenOrientation(display);
       setOLEDContrast(NORMAL_BRIGHTNESS);  // Setup and pairing screens at full brightness
     #ifdef DEBUG_LOGGING
       Serial.println(F("Display initialized"));
@@ -1743,7 +1758,6 @@
         VextON();
         delay(100);
         display.init();
-        applyScreenOrientation(display);
         setOLEDContrast(NORMAL_BRIGHTNESS);
       }
       // The buttons work from here on (the welcome and the setup screens)
@@ -2045,7 +2059,6 @@
             VextON();
             delay(100);
             display.init();
-            applyScreenOrientation(display);
           }
           isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
           radioCleanup.wasSleeping = false;
@@ -2754,7 +2767,6 @@ void runGamesMenu(int jumpTo) {
             VextON();
             delay(100);
             display.init();
-            applyScreenOrientation(display);
             isDisplayOff = false;
           }
           playHatchAnimation(display);
@@ -3116,7 +3128,6 @@ void runGamesMenu(int jumpTo) {
           VextON();
           delay(100);
           display.init();
-          applyScreenOrientation(display);
           display.setFont(ArialMT_Plain_10);
           display.setTextAlignment(TEXT_ALIGN_LEFT);
           
