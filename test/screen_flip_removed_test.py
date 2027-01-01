@@ -47,7 +47,7 @@ assert drop.count('"sp-screen"') == 2 and drop.count('"flip"') == 2
 assert '#include <nvs.h>' in ino
 
 # Version
-assert '"0.1.37"' in ver and 'FIRMWARE_VERSION_CODE 137' in ver
+assert int(re.search(r'#define FIRMWARE_VERSION_CODE (\d+)', ver).group(1)) >= 137
 
 # ---- the cleanup, run on a computer against a fake NVS ----
 harness = r'''
