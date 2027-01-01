@@ -1196,12 +1196,16 @@
     esp_task_wdt_delete(NULL);
     Serial.println(F("🐕 Watchdog disabled for config portal"));
     
-    // Turn on display if off
+    // Turn on display if off. Clear the dim/off state too: the portal drew on
+    // a screen the main loop still thought was off, so when it returned the
+    // loop left it blank until a press.
     if (isDisplayOff) {
       VextON();
       delay(100);
       display.init();
     }
+    isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
+    setOLEDContrast(NORMAL_BRIGHTNESS);
     
     // Disconnect from any existing connection
     ganamosHttpReset();
@@ -1231,6 +1235,17 @@
     }
     
     wifiConfigPortalRequested = false;
+
+    // Back to the home screen, awake, with a fresh idle timer: the portal can
+    // take minutes, and the old timer would dim or blank the screen at once
+    lastButtonPress = millis();
+    isDisplayOff = isScreensaverActive = isBitcoinFactsActive = false;
+    setOLEDContrast(NORMAL_BRIGHTNESS);
+    if (connected) lastUpdate = 0;  // check in now on the new network
+    invalidateRender();
+    if (isPaired && onboardingStep == 0) {
+      renderPet(display, ganamosConfig.btcPrice, ganamosConfig.balance, getBatteryPercentage());
+    }
     
     // Re-enable watchdog
     esp_task_wdt_add(NULL);

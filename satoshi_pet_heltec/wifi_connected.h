@@ -9,7 +9,7 @@
 #include "HT_SSD1306Wire.h"
 
 // How long it plays (the plain screen it replaced held for 1.5 s)
-const unsigned long WIFI_CONNECTED_MS = 1800;
+const unsigned long WIFI_CONNECTED_MS = 3000;
 
 // Plays it (blocking, about WIFI_CONNECTED_MS, ~25 fps, watchdog fed); a
 // press after the first part skips the rest. ssid: the network just joined

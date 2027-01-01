@@ -65,7 +65,7 @@ assert 'wifiConnectedLine(d, ssid)' in show
 m = re.search(r'uiAnimate\(d, WIFI_CONNECTED_MS, connectedFrame, &line, (\d+)\)', show)
 assert m and 0 < int(m.group(1)) < 1800
 total = int(re.search(r'WIFI_CONNECTED_MS = (\d+);', wch).group(1))
-assert 1500 <= total <= 2000, total
+assert 2500 <= total <= 3500, total
 # uiAnimate: a frame every 40 ms (25 fps), the watchdog fed in its loop
 anim = block(ui, 'void uiAnimate(')
 loop = block(anim, 'while (true) {')
