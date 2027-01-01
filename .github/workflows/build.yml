@@ -89,3 +89,5 @@ jobs:
         run: python3 test/rank_drop_test.py
       - name: Screen flip removed
         run: python3 test/screen_flip_removed_test.py
+      - name: Connected! screen after Wi-Fi joins
+        run: python3 test/connected_anim_test.py

@@ -13,6 +13,7 @@
   #include "economy.h"
   #include "button_handler.h"
 #include "setup_screens.h"
+#include "wifi_connected.h"
   #include "display_assets.h"
   #include "espnow_comm.h"
   #include "pickleball.h"
@@ -1221,11 +1222,9 @@
       WiFi.setSleep(WIFI_PS_MAX_MODEM);
       lastWifiReconnectAttempt = 0;
       
-      display.clear();
-      display.setFont(ArialMT_Plain_16);
-      display.drawString(64, 25, "Connected!");
-      display.display();
-      delay(1500);
+      // Wi-Fi arcs fill, a ripple and twinkles, "to <network>" (about 1.8 s,
+      // in place of the plain "Connected!" held for 1.5 s)
+      showWifiConnected(display, WiFi.SSID());
     } else {
       Serial.println(F("❌ Config portal timed out"));
       wifiRadioOff();  // Turn off to save power
